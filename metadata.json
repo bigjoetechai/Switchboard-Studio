@@ -1,0 +1,9 @@
+{
+  "name": "VisionMix Studio",
+  "description": "Live multi-camera video production switcher, audio mixer, chroma keyer, overlay engine, and broadcast streaming studio.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": []
+}

@@ -1,0 +1,904 @@
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  Film,
+  Disc,
+  ListVideo,
+  Camera,
+  Monitor,
+  Radio,
+  RotateCcw,
+  Layers,
+  Clock,
+  Image as ImageIcon,
+  Images,
+  Presentation,
+  Palette,
+  Music,
+  Mic,
+  Type,
+  LayoutGrid,
+  Globe,
+  PhoneCall,
+  Video,
+  PenTool,
+  Upload,
+} from 'lucide-react';
+import { BroadcastInput, InputType, TitleTemplate } from '../types/broadcast';
+import {
+  AUDIO_FILE_ACCEPT,
+  DVD_FILE_ACCEPT,
+  IMAGE_FILE_ACCEPT,
+  LIST_FILE_ACCEPT,
+  VIDEO_FILE_ACCEPT,
+} from '../data/initialStudio';
+
+export type AddInputKind =
+  | 'video'
+  | 'dvd'
+  | 'list'
+  | 'camera'
+  | 'ndi_desktop'
+  | 'stream'
+  | 'replay'
+  | 'stinger'
+  | 'delay'
+  | 'image'
+  | 'photos'
+  | 'powerpoint'
+  | 'colour'
+  | 'audio'
+  | 'audio_input'
+  | 'title'
+  | 'virtual_set'
+  | 'browser'
+  | 'videocall'
+  | 'zoom'
+  | 'telestrator';
+
+interface AddInputModalProps {
+  open: boolean;
+  onClose: () => void;
+  existingInputs: BroadcastInput[];
+  nextNumber: number;
+  onAddWebcam: (deviceId: string, label: string, inputNumber?: number) => Promise<void>;
+  onAddAudioInput: (deviceId: string, label: string, inputNumber?: number) => Promise<void>;
+  onAddScreenShare: (inputNumber?: number) => Promise<void>;
+  onAddMediaFile: (
+    file: File,
+    kind: 'video' | 'image' | 'audio' | 'dvd',
+    options?: { inputNumber?: number; alphaChannel?: boolean; interlaced?: boolean }
+  ) => void;
+  onAddMultiMedia: (
+    files: File[],
+    kind: 'list' | 'photos' | 'powerpoint' | 'stinger',
+    options?: { name?: string; intervalMs?: number; inputNumber?: number }
+  ) => void;
+  onAddGeneratedInput: (
+    type: InputType,
+    options?: {
+      name?: string;
+      titleTemplate?: TitleTemplate;
+      solidColor?: string;
+      sourceUrl?: string;
+      delaySourceId?: string;
+      delaySeconds?: number;
+      callLabel?: string;
+      inputNumber?: number;
+    }
+  ) => void;
+}
+
+const INPUT_MENU: {
+  id: AddInputKind;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  prompt: string;
+}[] = [
+  { id: 'video', label: 'Video', icon: Film, prompt: 'Select a Video file to add to the switcher.' },
+  { id: 'dvd', label: 'DVD', icon: Disc, prompt: 'Load a DVD / Disc media file or create a DVD player deck.' },
+  { id: 'list', label: 'List', icon: ListVideo, prompt: 'Add multiple video, audio, or image files as a sequential playlist.' },
+  { id: 'camera', label: 'Camera', icon: Camera, prompt: 'Connect a webcam, HDMI capture card, or USB camera.' },
+  { id: 'ndi_desktop', label: 'NDI / Desktop Capture', icon: Monitor, prompt: 'Capture a desktop window/screen or add an NDI network feed.' },
+  { id: 'stream', label: 'Stream / SRT', icon: Radio, prompt: 'Connect an RTMP, SRT, HLS, or network video stream URL.' },
+  { id: 'replay', label: 'Instant Replay', icon: RotateCcw, prompt: 'Add an Instant Replay A/B channel linked to the replay buffer.' },
+  { id: 'stinger', label: 'Image Sequence / Stinger', icon: Layers, prompt: 'Upload sequential PNG/WebP frames for a stinger or animated loop.' },
+  { id: 'delay', label: 'Video Delay', icon: Clock, prompt: 'Create a delayed mirror input from an existing camera or source.' },
+  { id: 'image', label: 'Image', icon: ImageIcon, prompt: 'Load a PNG, JPG, WebP, or SVG graphic into the switcher.' },
+  { id: 'photos', label: 'Photos', icon: Images, prompt: 'Select multiple images to run as an automated photo slideshow.' },
+  { id: 'powerpoint', label: 'PowerPoint', icon: Presentation, prompt: 'Load presentation slide images or create a presentation deck.' },
+  { id: 'colour', label: 'Colour', icon: Palette, prompt: 'Generate a solid colour matte or SMPTE calibration bars.' },
+  { id: 'audio', label: 'Audio', icon: Music, prompt: 'Add a local WAV, MP3, or AAC audio track (with volume bar).' },
+  { id: 'audio_input', label: 'Audio Input', icon: Mic, prompt: 'Connect a live microphone or audio line-in interface.' },
+  { id: 'title', label: 'Title', icon: Type, prompt: 'Create a lower third, scoreboard, ticker, or countdown graphic.' },
+  { id: 'virtual_set', label: 'Virtual Set', icon: LayoutGrid, prompt: 'Create a MultiView or virtual studio composite scene.' },
+  { id: 'browser', label: 'Web Browser', icon: Globe, prompt: 'Embed a live web URL source for dashboards, overlays, or alerts.' },
+  { id: 'videocall', label: 'Video Call', icon: PhoneCall, prompt: 'Add a remote studio Video Call guest slot.' },
+  { id: 'zoom', label: 'Zoom', icon: Video, prompt: 'Add a Zoom meeting participant input feed.' },
+  { id: 'telestrator', label: 'Telestrator', icon: PenTool, prompt: 'Add a live broadcast Telestrator annotation layer.' },
+];
+
+const COLOUR_PRESETS = ['#0284C7', '#10B981', '#DC2626', '#F59E0B', '#7C3AED', '#18181B', '#FFFFFF'];
+
+export const AddInputModal: React.FC<AddInputModalProps> = ({
+  open,
+  onClose,
+  existingInputs,
+  nextNumber,
+  onAddWebcam,
+  onAddAudioInput,
+  onAddScreenShare,
+  onAddMediaFile,
+  onAddMultiMedia,
+  onAddGeneratedInput,
+}) => {
+  const [selectedKind, setSelectedKind] = useState<AddInputKind>('video');
+  const [inputNumber, setInputNumber] = useState<number>(nextNumber);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Device lists
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedCamId, setSelectedCamId] = useState('');
+  const [selectedMicId, setSelectedMicId] = useState('');
+
+  // File / multi-file state
+  const [singleFile, setSingleFile] = useState<File | null>(null);
+  const [multiFiles, setMultiFiles] = useState<File[]>([]);
+  const [alphaChannel, setAlphaChannel] = useState(false);
+  const [interlaced, setInterlaced] = useState(false);
+  const [slideIntervalSec, setSlideIntervalSec] = useState(3);
+
+  // Source-specific fields
+  const [customName, setCustomName] = useState('');
+  const [sourceUrl, setSourceUrl] = useState('https://');
+  const [solidColor, setSolidColor] = useState('#0284C7');
+  const [titleTemplate, setTitleTemplate] = useState<TitleTemplate>('lower-third-modern');
+  const [delaySourceId, setDelaySourceId] = useState<string>(existingInputs[0]?.id || '');
+  const [delaySeconds, setDelaySeconds] = useState<number>(3);
+  const [ndiMode, setNdiMode] = useState<'desktop' | 'ndi'>('desktop');
+
+  useEffect(() => {
+    if (!open) return;
+    setInputNumber(nextNumber);
+    setErrorMsg(null);
+    if (!delaySourceId && existingInputs[0]?.id) {
+      setDelaySourceId(existingInputs[0].id);
+    }
+  }, [open, nextNumber, existingInputs, delaySourceId]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (selectedKind !== 'camera' && selectedKind !== 'audio_input') return;
+    setErrorMsg(null);
+    if (navigator.mediaDevices?.enumerateDevices) {
+      navigator.mediaDevices
+        .enumerateDevices()
+        .then((list) => {
+          const cams = list.filter((d) => d.kind === 'videoinput');
+          const mics = list.filter((d) => d.kind === 'audioinput');
+          setVideoDevices(cams);
+          setAudioDevices(mics);
+          if (cams.length > 0 && !selectedCamId) setSelectedCamId(cams[0].deviceId);
+          if (mics.length > 0 && !selectedMicId) setSelectedMicId(mics[0].deviceId);
+        })
+        .catch(() => {
+          setVideoDevices([]);
+          setAudioDevices([]);
+        });
+    }
+  }, [open, selectedKind, selectedCamId, selectedMicId]);
+
+  if (!open) return null;
+
+  const currentMeta = INPUT_MENU.find((m) => m.id === selectedKind) || INPUT_MENU[0];
+
+  const resetFiles = () => {
+    setSingleFile(null);
+    setMultiFiles([]);
+    setErrorMsg(null);
+  };
+
+  const handleConfirm = async () => {
+    setErrorMsg(null);
+    try {
+      switch (selectedKind) {
+        case 'video':
+        case 'image':
+        case 'audio': {
+          if (!singleFile) {
+            setErrorMsg(`Please browse and select a ${selectedKind} file first.`);
+            return;
+          }
+          onAddMediaFile(singleFile, selectedKind, {
+            inputNumber,
+            alphaChannel,
+            interlaced,
+          });
+          resetFiles();
+          onClose();
+          return;
+        }
+        case 'dvd': {
+          if (singleFile) {
+            onAddMediaFile(singleFile, 'dvd', { inputNumber });
+          } else {
+            onAddGeneratedInput('dvd', {
+              name: customName.trim() || `DVD · Player ${inputNumber}`,
+              inputNumber,
+            });
+          }
+          resetFiles();
+          onClose();
+          return;
+        }
+        case 'list':
+        case 'photos':
+        case 'powerpoint':
+        case 'stinger': {
+          const intervalMs =
+            selectedKind === 'stinger' ? 60 : Math.max(500, slideIntervalSec * 1000);
+          onAddMultiMedia(multiFiles, selectedKind, {
+            name: customName.trim() || undefined,
+            intervalMs,
+            inputNumber,
+          });
+          resetFiles();
+          onClose();
+          return;
+        }
+        case 'camera': {
+          setBusy(true);
+          const dev = videoDevices.find((d) => d.deviceId === selectedCamId);
+          await onAddWebcam(selectedCamId, dev?.label || `Camera ${inputNumber}`, inputNumber);
+          setBusy(false);
+          onClose();
+          return;
+        }
+        case 'audio_input': {
+          setBusy(true);
+          const dev = audioDevices.find((d) => d.deviceId === selectedMicId);
+          await onAddAudioInput(selectedMicId, dev?.label || `Mic Input ${inputNumber}`, inputNumber);
+          setBusy(false);
+          onClose();
+          return;
+        }
+        case 'ndi_desktop': {
+          if (ndiMode === 'desktop') {
+            setBusy(true);
+            await onAddScreenShare(inputNumber);
+            setBusy(false);
+          } else {
+            onAddGeneratedInput('ndi_sim', {
+              name: customName.trim() || `NDI · Studio Feed ${inputNumber}`,
+              inputNumber,
+            });
+          }
+          onClose();
+          return;
+        }
+        case 'stream': {
+          onAddGeneratedInput('stream', {
+            name: customName.trim() || `Stream ${inputNumber}`,
+            sourceUrl: sourceUrl.trim() || 'srt://live.studio.local:9000',
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+        case 'replay': {
+          onAddGeneratedInput('replay', {
+            name: customName.trim() || `Instant Replay ${inputNumber}`,
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+        case 'delay': {
+          onAddGeneratedInput('delay', {
+            name: customName.trim() || `Delay ${delaySeconds}s`,
+            delaySourceId: delaySourceId || existingInputs[0]?.id,
+            delaySeconds,
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+        case 'colour': {
+          onAddGeneratedInput('colour', {
+            name: customName.trim() || `Colour · ${solidColor.toUpperCase()}`,
+            solidColor,
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+        case 'title': {
+          onAddGeneratedInput('title', {
+            name: customName.trim() || `GFX · Title ${inputNumber}`,
+            titleTemplate,
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+        case 'virtual_set': {
+          onAddGeneratedInput('multiview', {
+            name: customName.trim() || `Virtual Set ${inputNumber}`,
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+        case 'browser': {
+          onAddGeneratedInput('browser', {
+            name: customName.trim() || `Web · Browser ${inputNumber}`,
+            sourceUrl: sourceUrl.trim() || 'https://example.com',
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+        case 'videocall': {
+          onAddGeneratedInput('videocall', {
+            name: customName.trim() || `Call · Guest ${inputNumber}`,
+            callLabel: sourceUrl !== 'https://' ? sourceUrl : `Room ID: VM-${1000 + inputNumber}`,
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+        case 'zoom': {
+          onAddGeneratedInput('zoom', {
+            name: customName.trim() || `Zoom · Participant ${inputNumber}`,
+            callLabel: sourceUrl !== 'https://' ? sourceUrl : `Meeting ID: 842-901-${inputNumber}`,
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+        case 'telestrator': {
+          onAddGeneratedInput('telestrator', {
+            name: customName.trim() || `Telestrator ${inputNumber}`,
+            inputNumber,
+          });
+          onClose();
+          return;
+        }
+      }
+    } catch (err) {
+      setBusy(false);
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to add this input.');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-4xl bg-[#0D0F14]/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.8)] flex flex-col max-h-[90vh]">
+        {/* Modal Header (Dark Studio Theme) */}
+        <div className="shrink-0 flex items-center justify-between px-5 py-3 bg-[#12151C] border-b border-white/[0.08]">
+          <h2 className="text-base font-display text-white">Input Select · Add Broadcast Source</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-[#14326B]/70 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Two-Column Body */}
+        <div className="flex-1 min-h-0 grid grid-cols-[210px_1fr]">
+          {/* Left Vertical List of All 21 Reference Inputs */}
+          <nav className="bg-[#07090D] border-r border-white/[0.07] p-2 overflow-y-auto studio-scroll flex flex-col gap-0.5">
+            {INPUT_MENU.map((item) => {
+              const Icon = item.icon;
+              const active = selectedKind === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedKind(item.id);
+                    resetFiles();
+                    setCustomName('');
+                  }}
+                  className={`flex items-center gap-2.5 px-2.5 py-1.5 text-xs rounded-lg border text-left transition-all shrink-0 ${
+                    active
+                      ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                      : 'border-transparent text-zinc-300 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Configuration Panel */}
+          <div className="flex flex-col justify-between min-h-0 overflow-y-auto studio-scroll p-5 gap-4 bg-[#0B0D12]">
+            <div className="space-y-4">
+              {/* Top instruction banner */}
+              <div className="px-3.5 py-2.5 bg-[#07090D] border border-white/[0.08] rounded-lg">
+                <div className="text-xs text-[#74ACFF]">{currentMeta.label}</div>
+                <p className="text-xs text-zinc-300 mt-0.5">{currentMeta.prompt}</p>
+              </div>
+
+              {errorMsg && (
+                <div className="p-2.5 text-xs bg-red-950/60 border border-red-500/40 text-red-200 rounded-lg">
+                  {errorMsg}
+                </div>
+              )}
+
+              {/* SINGLE FILE PICKERS: Video, DVD, Image, Audio */}
+              {(selectedKind === 'video' ||
+                selectedKind === 'dvd' ||
+                selectedKind === 'image' ||
+                selectedKind === 'audio') && (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-zinc-200 truncate">
+                      {singleFile ? singleFile.name : `No ${currentMeta.label} file selected (click Browse)`}
+                    </div>
+                    <label className="cursor-pointer px-3.5 py-2 text-xs bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 shrink-0 transition-all">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Browse</span>
+                      <input
+                        type="file"
+                        accept={
+                          selectedKind === 'image'
+                            ? IMAGE_FILE_ACCEPT
+                            : selectedKind === 'audio'
+                            ? AUDIO_FILE_ACCEPT
+                            : selectedKind === 'dvd'
+                            ? DVD_FILE_ACCEPT
+                            : VIDEO_FILE_ACCEPT
+                        }
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) {
+                            setSingleFile(f);
+                            setErrorMsg(null);
+                          }
+                        }}
+                      />
+                    </label>
+                    {singleFile && (
+                      <button
+                        type="button"
+                        onClick={() => setSingleFile(null)}
+                        className="px-3 py-2 text-xs bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  {selectedKind === 'video' && (
+                    <div className="flex flex-wrap items-center gap-5 pt-1 text-xs text-zinc-300">
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={alphaChannel}
+                          onChange={(e) => setAlphaChannel(e.target.checked)}
+                          className="accent-sky-500"
+                        />
+                        <span>Video contains Alpha Channel</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={interlaced}
+                          onChange={(e) => setInterlaced(e.target.checked)}
+                          className="accent-sky-500"
+                        />
+                        <span>Video is Interlaced</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {selectedKind === 'dvd' && (
+                    <div>
+                      <label className="block text-xs text-zinc-300 mb-1">
+                        DVD Label (optional if no file selected)
+                      </label>
+                      <input
+                        type="text"
+                        value={customName}
+                        onChange={(e) => setCustomName(e.target.value)}
+                        placeholder="DVD · Disc Chapter 1"
+                        className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* MULTI-FILE PICKERS: List, Photos, PowerPoint, Image Sequence / Stinger */}
+              {(selectedKind === 'list' ||
+                selectedKind === 'photos' ||
+                selectedKind === 'powerpoint' ||
+                selectedKind === 'stinger') && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-zinc-300 mb-1">Input Name</label>
+                      <input
+                        type="text"
+                        value={customName}
+                        onChange={(e) => setCustomName(e.target.value)}
+                        placeholder={`${currentMeta.label} ${inputNumber}`}
+                        className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                      />
+                    </div>
+                    {selectedKind !== 'stinger' && (
+                      <div>
+                        <label className="block text-xs text-zinc-300 mb-1">
+                          Slide / Item Duration (sec)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={60}
+                          value={slideIntervalSec}
+                          onChange={(e) => setSlideIntervalSec(Number(e.target.value) || 3)}
+                          className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="cursor-pointer px-3.5 py-2 text-xs bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 transition-all">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Browse Files</span>
+                      <input
+                        type="file"
+                        multiple
+                        accept={
+                          selectedKind === 'list'
+                            ? LIST_FILE_ACCEPT
+                            : IMAGE_FILE_ACCEPT
+                        }
+                        className="hidden"
+                        onChange={(e) => {
+                          const list = Array.from(e.target.files || []);
+                          if (list.length > 0) setMultiFiles((prev) => [...prev, ...list]);
+                        }}
+                      />
+                    </label>
+                    {multiFiles.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setMultiFiles([])}
+                        className="px-3 py-2 text-xs bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
+                      >
+                        Clear ({multiFiles.length})
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-36 overflow-y-auto bg-zinc-950/80 border border-white/[0.07] rounded-lg p-2 space-y-1 text-xs text-zinc-300">
+                    {multiFiles.length === 0 ? (
+                      <div className="py-4 text-center text-zinc-500">
+                        Optional: browse files above, or click OK to create an empty {currentMeta.label} slot.
+                      </div>
+                    ) : (
+                      multiFiles.map((f, idx) => (
+                        <div key={`${f.name}-${idx}`} className="flex items-center justify-between px-2 py-1 bg-zinc-900 rounded">
+                          <span className="truncate">{idx + 1}. {f.name}</span>
+                          <span className="text-[10px] text-zinc-400 shrink-0 ml-2">
+                            {Math.round(f.size / 1024)} KB
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* CAMERA */}
+              {selectedKind === 'camera' && (
+                <div>
+                  <label className="block text-xs text-zinc-300 mb-1.5">Select Video Device</label>
+                  <select
+                    value={selectedCamId}
+                    onChange={(e) => setSelectedCamId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                  >
+                    {videoDevices.length === 0 && <option value="">Default System Camera</option>}
+                    {videoDevices.map((d, idx) => (
+                      <option key={d.deviceId || idx} value={d.deviceId}>
+                        {d.label || `Camera Device ${idx + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* AUDIO INPUT (MICROPHONE / LINE IN) */}
+              {selectedKind === 'audio_input' && (
+                <div>
+                  <label className="block text-xs text-zinc-300 mb-1.5">Select Audio Capture Device</label>
+                  <select
+                    value={selectedMicId}
+                    onChange={(e) => setSelectedMicId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                  >
+                    {audioDevices.length === 0 && <option value="">Default System Microphone</option>}
+                    {audioDevices.map((d, idx) => (
+                      <option key={d.deviceId || idx} value={d.deviceId}>
+                        {d.label || `Microphone ${idx + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* NDI / DESKTOP CAPTURE */}
+              {selectedKind === 'ndi_desktop' && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNdiMode('desktop')}
+                      className={`p-3 rounded-lg border text-left text-xs transition-all ${
+                        ndiMode === 'desktop'
+                          ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md border-[#4B85EA]/50 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          : 'bg-zinc-950/80 border-white/10 text-zinc-300 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                      }`}
+                    >
+                      <div>Desktop / Window Capture</div>
+                      <div className="text-[11px] opacity-80 mt-0.5">Live OS screen or browser tab</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNdiMode('ndi')}
+                      className={`p-3 rounded-lg border text-left text-xs transition-all ${
+                        ndiMode === 'ndi'
+                          ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md border-[#4B85EA]/50 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          : 'bg-zinc-950/80 border-white/10 text-zinc-300 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                      }`}
+                    >
+                      <div>NDI Network Source</div>
+                      <div className="text-[11px] opacity-80 mt-0.5">Studio NDI remote feed</div>
+                    </button>
+                  </div>
+                  {ndiMode === 'ndi' && (
+                    <input
+                      type="text"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder={`NDI · Studio Feed ${inputNumber}`}
+                      className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    />
+                  )}
+                </div>
+              )}
+
+              {/* STREAM / SRT & WEB BROWSER */}
+              {(selectedKind === 'stream' || selectedKind === 'browser') && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">Input Name</label>
+                    <input
+                      type="text"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder={
+                        selectedKind === 'stream'
+                          ? `Stream · SRT ${inputNumber}`
+                          : `Web · Browser ${inputNumber}`
+                      }
+                      className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">
+                      {selectedKind === 'stream' ? 'Stream / SRT / HLS URL' : 'Web Page URL'}
+                    </label>
+                    <input
+                      type="text"
+                      value={sourceUrl}
+                      onChange={(e) => setSourceUrl(e.target.value)}
+                      placeholder={
+                        selectedKind === 'stream'
+                          ? 'srt://ingest.studio.net:9000'
+                          : 'https://score.studio.live'
+                      }
+                      className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* VIDEO DELAY */}
+              {selectedKind === 'delay' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">Source Input</label>
+                    <select
+                      value={delaySourceId}
+                      onChange={(e) => setDelaySourceId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    >
+                      {existingInputs.map((inp) => (
+                        <option key={inp.id} value={inp.id}>
+                          {inp.number}. {inp.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">Delay (Seconds)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={delaySeconds}
+                      onChange={(e) => setDelaySeconds(Number(e.target.value) || 3)}
+                      className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* COLOUR */}
+              {selectedKind === 'colour' && (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="color"
+                      value={solidColor}
+                      onChange={(e) => setSolidColor(e.target.value)}
+                      className="w-12 h-9 bg-zinc-950 border border-white/10 rounded cursor-pointer"
+                    />
+                    <input
+                      type="text"
+                      value={solidColor}
+                      onChange={(e) => setSolidColor(e.target.value)}
+                      className="w-32 px-3 py-2 text-xs font-mono-tabular bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onAddGeneratedInput('colorbars', {
+                          name: 'REF · SMPTE Bars',
+                          inputNumber,
+                        });
+                        onClose();
+                      }}
+                      className="px-3 py-2 text-xs bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#4B85EA]/45 transition-all"
+                    >
+                      Add SMPTE Colour Bars
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {COLOUR_PRESETS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => setSolidColor(hex)}
+                        style={{ backgroundColor: hex }}
+                        className={`w-7 h-7 rounded-md border ${
+                          solidColor.toLowerCase() === hex.toLowerCase()
+                            ? 'ring-2 ring-sky-400 border-white'
+                            : 'border-white/20'
+                        }`}
+                        title={hex}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* TITLE */}
+              {selectedKind === 'title' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">Title Name</label>
+                    <input
+                      type="text"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder="GFX · Custom Lower Third"
+                      className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">Template</label>
+                    <select
+                      value={titleTemplate}
+                      onChange={(e) => setTitleTemplate(e.target.value as TitleTemplate)}
+                      className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    >
+                      <option value="lower-third-modern">Modern Lower Third</option>
+                      <option value="lower-third-news">News Breaking Lower Third</option>
+                      <option value="scoreboard">Sports Scoreboard Bug</option>
+                      <option value="ticker">Scrolling News Ticker</option>
+                      <option value="social-card">Social Comment Card</option>
+                      <option value="station-bug">Corner Station Bug</option>
+                      <option value="countdown">Show Countdown Slate</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* REPLAY, VIRTUAL SET, VIDEO CALL, ZOOM, TELESTRATOR */}
+              {(selectedKind === 'replay' ||
+                selectedKind === 'virtual_set' ||
+                selectedKind === 'videocall' ||
+                selectedKind === 'zoom' ||
+                selectedKind === 'telestrator') && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">Input Name</label>
+                    <input
+                      type="text"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder={`${currentMeta.label} ${inputNumber}`}
+                      className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    />
+                  </div>
+                  {(selectedKind === 'videocall' || selectedKind === 'zoom') && (
+                    <div>
+                      <label className="block text-xs text-zinc-300 mb-1">
+                        {selectedKind === 'zoom' ? 'Meeting ID / Label' : 'Room / Guest Label'}
+                      </label>
+                      <input
+                        type="text"
+                        value={sourceUrl === 'https://' ? '' : sourceUrl}
+                        onChange={(e) => setSourceUrl(e.target.value)}
+                        placeholder={
+                          selectedKind === 'zoom' ? 'Meeting ID: 842-901-44' : 'Guest Studio B'
+                        }
+                        className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer: Input Number + OK / Cancel */}
+            <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-zinc-400">Number</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={99}
+                  value={inputNumber}
+                  onChange={(e) => setInputNumber(Math.max(1, Number(e.target.value) || nextNumber))}
+                  className="w-16 px-2.5 py-1.5 text-xs font-mono-tabular bg-zinc-950 border border-white/10 rounded-lg text-white"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-1.5 text-xs bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleConfirm}
+                  className="px-5 py-1.5 text-xs bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md disabled:opacity-50 text-white rounded-lg border border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all"
+                >
+                  {busy ? 'Adding...' : 'OK'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

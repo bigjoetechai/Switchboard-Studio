@@ -1,0 +1,817 @@
+import React, { useRef, useState } from 'react';
+import {
+  Grid,
+  Play,
+  RotateCcw,
+  Layers,
+  EyeOff,
+  Maximize2,
+  Radio,
+  Disc,
+  Square,
+  History,
+  Link2,
+  Unlink,
+  Crop,
+  SlidersHorizontal,
+  Smartphone,
+  Pipette,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  BroadcastInput,
+  OverlayChannelNumber,
+  OverlayChannelState,
+  StreamConnectionState,
+  TransitionType,
+  VerticalConfig,
+} from '../types/broadcast';
+import { MediaTransportBar } from './MediaTransportBar';
+
+export interface MediaTimeInfo {
+  currentTime: number;
+  duration: number;
+}
+
+interface MonitorDeckProps {
+  previewCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  programCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  verticalCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  previewInput: BroadcastInput | undefined;
+  programInput: BroadcastInput | undefined;
+  verticalSourceInput: BroadcastInput | undefined;
+  activeTransition: TransitionType | 'auto' | null;
+  transitionDuration: number;
+  setTransitionDuration: (ms: number) => void;
+  tBarValue: number; // 0..1
+  onTBarChange: (val: number) => void;
+  onCut: () => void;
+  onAutoTransition: () => void;
+  onRunTransition: (t: TransitionType) => void;
+  ftbActive: boolean;
+  onToggleFtb: () => void;
+  showGuides: boolean;
+  onToggleGuides: () => void;
+  overlays: OverlayChannelState[];
+  onToggleOverlay: (ch: OverlayChannelNumber) => void;
+  isRecording: boolean;
+  recordingSeconds: number;
+  isStreaming: boolean;
+  streamSeconds: number;
+  isExternalOpen: boolean;
+  onFullscreenExternal: () => void;
+  masterLevels: { left: number; right: number };
+  isReplayActive: boolean;
+  replaySpeed: number;
+  onStopReplay: () => void;
+  mediaTimes: Record<string, MediaTimeInfo>;
+  onMediaRestart: (id: string) => void;
+  onMediaStepSeek: (id: string, deltaSec: number) => void;
+  onMediaSeek: (id: string, sec: number) => void;
+  onMediaPrev: (id: string) => void;
+  onMediaNext: (id: string) => void;
+  onToggleInputPlay: (id: string) => void;
+  onMediaStop: (id: string) => void;
+  onToggleInputLoop: (id: string) => void;
+  productionSeconds: number;
+  isProductionRunning: boolean;
+  systemTimeStr: string;
+  onToggleProductionRunning: () => void;
+  onResetProductionTime: () => void;
+  verticalConfig: VerticalConfig;
+  isVerticalStreaming: boolean;
+  verticalStreamSeconds: number;
+  isVerticalRecording: boolean;
+  verticalRecordingSeconds: number;
+  verticalBacktrackCount: number;
+  onToggleVerticalStreaming: () => void;
+  onToggleVerticalRecording: () => void;
+  onSaveVerticalBacktrack: () => void;
+  onToggleVerticalLink: () => void;
+  onToggleVerticalFit: () => void;
+  onCycleVerticalPlatform: () => void;
+  onOpenVerticalSettings: () => void;
+  eyedropperActive?: boolean;
+  onSamplePreviewColor?: (normX: number, normY: number) => void;
+  onCancelEyedropper?: () => void;
+  fadeAudioOnFtb?: boolean;
+  mainStreamState?: StreamConnectionState;
+  verticalStreamState?: StreamConnectionState;
+}
+
+const TRANSITIONS: { id: TransitionType; label: string }[] = [
+  { id: 'fade', label: 'Fade' },
+  { id: 'merge', label: 'Merge' },
+  { id: 'wipe-left', label: 'Wipe L' },
+  { id: 'wipe-right', label: 'Wipe R' },
+  { id: 'slide-left', label: 'Slide' },
+  { id: 'zoom', label: 'Zoom' },
+];
+
+const DURATIONS: { ms: number; label: string }[] = [
+  { ms: 300, label: '0.3s' },
+  { ms: 500, label: '0.5s' },
+  { ms: 1000, label: '1s' },
+  { ms: 2000, label: '2s' },
+];
+
+function formatTimer(sec: number): string {
+  const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${h}:${m}:${s}`;
+}
+
+export const MonitorDeck: React.FC<MonitorDeckProps> = ({
+  previewCanvasRef,
+  programCanvasRef,
+  verticalCanvasRef,
+  previewInput,
+  programInput,
+  verticalSourceInput,
+  activeTransition,
+  transitionDuration,
+  setTransitionDuration,
+  tBarValue,
+  onTBarChange,
+  onCut,
+  onAutoTransition,
+  onRunTransition,
+  ftbActive,
+  onToggleFtb,
+  showGuides,
+  onToggleGuides,
+  overlays,
+  onToggleOverlay,
+  isRecording,
+  recordingSeconds,
+  isStreaming,
+  streamSeconds,
+  isExternalOpen,
+  onFullscreenExternal,
+  masterLevels,
+  isReplayActive,
+  replaySpeed,
+  onStopReplay,
+  mediaTimes,
+  onMediaRestart,
+  onMediaStepSeek,
+  onMediaSeek,
+  onMediaPrev,
+  onMediaNext,
+  onToggleInputPlay,
+  onMediaStop,
+  onToggleInputLoop,
+  productionSeconds,
+  isProductionRunning,
+  systemTimeStr,
+  onToggleProductionRunning,
+  onResetProductionTime,
+  verticalConfig,
+  isVerticalStreaming,
+  verticalStreamSeconds,
+  isVerticalRecording,
+  verticalRecordingSeconds,
+  verticalBacktrackCount,
+  onToggleVerticalStreaming,
+  onToggleVerticalRecording,
+  onSaveVerticalBacktrack,
+  onToggleVerticalLink,
+  onToggleVerticalFit,
+  onCycleVerticalPlatform,
+  onOpenVerticalSettings,
+  eyedropperActive = false,
+  onSamplePreviewColor,
+  onCancelEyedropper,
+  fadeAudioOnFtb = true,
+  mainStreamState = 'idle',
+  verticalStreamState = 'idle',
+}) => {
+  const tbarTrackRef = useRef<HTMLDivElement>(null);
+  const [draggingTBar, setDraggingTBar] = useState(false);
+
+  React.useEffect(() => {
+    if (!eyedropperActive || !onCancelEyedropper) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancelEyedropper();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [eyedropperActive, onCancelEyedropper]);
+
+  const updateTBarFromClientY = (clientY: number) => {
+    const track = tbarTrackRef.current;
+    if (!track) return;
+    const rect = track.getBoundingClientRect();
+    const raw = (clientY - rect.top) / rect.height;
+    const clamped = Math.max(0, Math.min(1, raw));
+    onTBarChange(clamped);
+  };
+
+  const previewTime = previewInput ? mediaTimes[previewInput.id] : undefined;
+  const programTime = programInput ? mediaTimes[programInput.id] : undefined;
+
+  const platformBadge =
+    verticalConfig.platform === 'tiktok'
+      ? 'TikTok'
+      : verticalConfig.platform === 'instagram'
+      ? 'Instagram'
+      : 'Shorts';
+
+  return (
+    <section className="shrink-0 w-full grid grid-cols-1 lg:grid-cols-[1fr_206px_1fr_214px] items-stretch gap-1 px-1 pt-1 pb-0.5">
+      {/* PREVIEW MONITOR */}
+      <div className="flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
+        <div className="flex items-center justify-between px-2 py-1 bg-emerald-950/95 border-b border-emerald-800/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="px-1.5 py-0.5 text-[10px] font-semibold tracking-wider bg-emerald-600 text-white rounded shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] whitespace-nowrap shrink-0">
+              PREVIEW
+            </span>
+            <span className="text-[11px] font-medium text-emerald-50 truncate">
+              {previewInput ? `${previewInput.number}. ${previewInput.name}` : 'No Input'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleGuides}
+              aria-pressed={showGuides}
+              title="Toggle Safe Area Guides"
+              className={`px-1.5 py-0.5 rounded text-[10px] border flex items-center gap-1 transition-all duration-150 ${
+                showGuides
+                  ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-emerald-900/70 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-emerald-100 hover:text-white border-emerald-700/60'
+              }`}
+            >
+              <Grid className="w-3 h-3" />
+              <span>Safe Area</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 p-1 bg-[#06070A]/85 flex items-center justify-center">
+          <div
+            onClick={(e) => {
+              if (!eyedropperActive || !onSamplePreviewColor) return;
+              const canvas = previewCanvasRef.current;
+              if (!canvas) return;
+              const rect = canvas.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) return;
+              const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+              onSamplePreviewColor(normX, normY);
+            }}
+            className={`relative w-full aspect-video max-h-[250px] bg-black rounded-md overflow-hidden shadow-[inset_0_0_12px_rgba(0,0,0,0.9)] ${
+              eyedropperActive
+                ? 'cursor-crosshair ring-2 ring-[#4B85EA]'
+                : 'ring-1 ring-emerald-500/60'
+            }`}
+          >
+            <canvas
+              ref={previewCanvasRef}
+              width={960}
+              height={540}
+              className="w-full h-full block object-contain"
+            />
+            {previewInput?.chromaKey.enabled && (
+              <div className="absolute top-2 left-2 px-1.5 py-0.5 text-[9px] font-mono-tabular bg-zinc-950/85 backdrop-blur-sm text-emerald-400 border border-emerald-500/40 rounded pointer-events-none">
+                CHROMA KEY ON
+              </div>
+            )}
+            {eyedropperActive && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 px-2.5 py-1 bg-[#091224]/95 backdrop-blur-md border border-[#4B85EA]/60 rounded-md text-[10.5px] text-white shadow-lg"
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <Pipette className="w-3 h-3 text-[#74ACFF] shrink-0" />
+                  <span className="truncate">Click Preview to pick Chroma Key color (Esc to cancel)</span>
+                </span>
+                {onCancelEyedropper && (
+                  <button
+                    type="button"
+                    onClick={onCancelEyedropper}
+                    className="p-0.5 text-zinc-300 hover:text-white rounded hover:bg-white/10 shrink-0"
+                    title="Cancel Eyedropper"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <MediaTransportBar
+          input={previewInput}
+          accent="emerald"
+          currentTime={previewTime?.currentTime ?? 0}
+          duration={previewTime?.duration ?? 0}
+          onRestart={onMediaRestart}
+          onStepSeek={onMediaStepSeek}
+          onSeek={onMediaSeek}
+          onPrev={onMediaPrev}
+          onNext={onMediaNext}
+          onTogglePlay={onToggleInputPlay}
+          onStop={onMediaStop}
+          onToggleLoop={onToggleInputLoop}
+        />
+
+        <div className="flex items-center justify-between px-2.5 py-1 text-[10px] text-zinc-400 font-mono-tabular bg-[#07090D]/90 border-t border-white/[0.06]">
+          <span>
+            {previewInput?.type.toUpperCase() || 'IDLE'} · ZOOM {previewInput?.ptz.zoom.toFixed(2) || '1.00'}x
+          </span>
+          <span className="text-emerald-400/90">READY ON DECK</span>
+        </div>
+      </div>
+
+      {/* CENTER TRANSITION & T-BAR CONSOLE */}
+      <div className="flex flex-col justify-between bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg p-1.5 gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
+        {/* Fullscreen External Display Button on top of Cut & Auto */}
+        <button
+          type="button"
+          onClick={onFullscreenExternal}
+          title="Fullscreen External Program Display"
+          className={`w-full py-1 px-2 text-[11px] rounded-md border flex items-center justify-center gap-1.5 transition-all duration-150 whitespace-nowrap ${
+            isExternalOpen
+              ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+              : 'bg-zinc-950/80 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+          }`}
+        >
+          <Maximize2 className="w-3 h-3" />
+          <span>Fullscreen</span>
+        </button>
+
+        {/* Primary Cut / Auto */}
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onCut();
+            }}
+            className="py-1.5 px-2 bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md active:translate-y-px active:bg-[#1C4591]/85 text-white font-display text-xs tracking-wide rounded-md border border-white/10 hover:border-[#4B85EA]/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all duration-150 whitespace-nowrap"
+          >
+            CUT
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onAutoTransition();
+            }}
+            className={`py-1.5 px-2 active:translate-y-px text-white font-display text-xs tracking-wide rounded-md border backdrop-blur-md transition-all duration-150 whitespace-nowrap ${
+              activeTransition === 'auto'
+                ? 'bg-[#1C4591]/85 border-[#73A7FA]/75 ring-2 ring-[#4B85EA]/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.26),0_2px_8px_rgba(0,0,0,0.45)]'
+                : 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+            }`}
+          >
+            AUTO
+          </button>
+        </div>
+
+        {/* Transition Effects + Duration (directly beneath Transitions) + T-Bar */}
+        <div className="grid grid-cols-[1fr_40px] gap-1 items-stretch">
+          <div className="flex flex-col gap-1">
+            <div className="grid grid-cols-2 gap-1">
+              {TRANSITIONS.map((t) => {
+                const isRunning = activeTransition === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onRunTransition(t.id);
+                    }}
+                    className={`px-1 py-1 text-center text-[10.5px] rounded-md border transition-all duration-150 whitespace-nowrap ${
+                      isRunning
+                        ? 'bg-[#14326B]/80 backdrop-blur-md text-white border-[#4B85EA]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                        : 'bg-zinc-950/70 text-zinc-200 border-white/[0.08] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRunTransition('stinger');
+              }}
+              title="Run Stinger Transition (Configure source in Settings -> Audio & Output)"
+              className={`w-full py-1 px-2 text-center text-[10.5px] rounded-md border flex items-center justify-center gap-1 transition-all duration-150 whitespace-nowrap ${
+                activeTransition === 'stinger'
+                  ? 'bg-[#14326B]/80 backdrop-blur-md text-white border-[#4B85EA]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-zinc-950/70 text-zinc-200 border-white/[0.08] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+              }`}
+            >
+              <Sparkles className="w-3 h-3 text-[#74ACFF]" />
+              <span>Stinger</span>
+            </button>
+
+            <div className="flex flex-col gap-0.5 pt-0.5">
+              <div className="flex items-center justify-between px-0.5 text-[8.5px] font-mono-tabular tracking-wider text-zinc-400">
+                <span>DURATION</span>
+                <span className="text-[#74ACFF]">
+                  {(transitionDuration / 1000).toFixed(1)}s
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {DURATIONS.map((d) => (
+                  <button
+                    key={d.ms}
+                    type="button"
+                    onClick={() => setTransitionDuration(d.ms)}
+                    className={`py-0.5 text-[9.5px] font-mono-tabular rounded border transition-all duration-150 ${
+                      transitionDuration === d.ms
+                        ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'bg-zinc-950/70 text-zinc-400 border-white/[0.07] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Machined Hardware T-Bar */}
+          <div className="flex flex-col items-center justify-between bg-[#06070A]/95 border border-white/[0.07] rounded-md py-1 px-1 select-none shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)]">
+            <span className="text-[8px] font-mono-tabular tracking-wider text-zinc-400">T-BAR</span>
+            <div
+              ref={tbarTrackRef}
+              onPointerDown={(e) => {
+                setDraggingTBar(true);
+                (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                updateTBarFromClientY(e.clientY);
+              }}
+              onPointerMove={(e) => {
+                if (draggingTBar) updateTBarFromClientY(e.clientY);
+              }}
+              onPointerUp={() => setDraggingTBar(false)}
+              className="relative w-6 flex-1 my-1 bg-zinc-900 rounded border border-white/[0.08] cursor-ns-resize flex justify-center shadow-inner"
+            >
+              <div className="w-1 h-full bg-zinc-950 rounded-full" />
+              <div
+                style={{ top: `calc(${tBarValue * 100}% - 8px)` }}
+                className="absolute left-0.5 right-0.5 h-4 bg-gradient-to-b from-zinc-100 via-zinc-300 to-zinc-400 border border-zinc-950 rounded shadow-md flex items-center justify-center"
+              >
+                <div className="w-3 h-[2px] bg-zinc-700 rounded-full" />
+              </div>
+            </div>
+            <span className="text-[9px] font-mono-tabular text-[#74ACFF]">
+              {Math.round(tBarValue * 100)}%
+            </span>
+          </div>
+        </div>
+
+        {/* Overlay Master Quick Toggles + FTB */}
+        <div className="flex flex-col gap-1 pt-1 border-t border-white/[0.07]">
+          <div className="grid grid-cols-4 gap-1">
+            {overlays.map((ovl) => (
+              <button
+                key={ovl.channel}
+                type="button"
+                onClick={() => onToggleOverlay(ovl.channel)}
+                title={`Toggle Overlay ${ovl.channel} (F${ovl.channel})`}
+                className={`py-0.5 text-[9.5px] font-mono-tabular rounded border transition-all duration-150 ${
+                  ovl.active
+                    ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                    : 'bg-zinc-950/70 text-zinc-300 border-white/[0.07] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                }`}
+              >
+                OVL{ovl.channel}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleFtb}
+            title="Fade To Black"
+            className={`w-full py-1 px-2 text-[11px] font-semibold rounded-md border flex items-center justify-center gap-1 transition-all duration-150 ${
+              ftbActive
+                ? 'bg-[#14326B]/80 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-950/70 text-zinc-300 border-white/[0.07] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+            }`}
+          >
+            <EyeOff className="w-3 h-3" />
+            <span>
+              {ftbActive ? (fadeAudioOnFtb ? 'FTB · AUDIO MUTED' : 'FTB ACTIVE') : 'FTB'}
+            </span>
+          </button>
+        </div>
+
+        {/* Centered Production & System Clocks (No labels, Production larger than System + Start/Stop button) */}
+        <div className="mt-auto px-2 py-1 bg-[#06070A]/95 border border-white/[0.07] rounded-md shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)] flex flex-col items-center justify-center text-center gap-0.5 font-mono-tabular">
+          <div className="flex items-center justify-center gap-1.5">
+            <button
+              type="button"
+              onClick={onResetProductionTime}
+              title="Production Time (Click to reset)"
+              className="text-[15px] leading-tight tracking-wider text-[#74ACFF] hover:text-white transition-colors"
+            >
+              {formatTimer(productionSeconds)}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleProductionRunning}
+              title={isProductionRunning ? 'Stop Production Timer' : 'Start Production Timer'}
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-sans font-semibold flex items-center gap-0.5 transition-all duration-150 ${
+                isProductionRunning
+                  ? 'bg-[#14326B]/80 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-zinc-900/90 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+              }`}
+            >
+              {isProductionRunning ? (
+                <>
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>Stop</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                  <span>Start</span>
+                </>
+              )}
+            </button>
+          </div>
+          <span
+            title="System Time"
+            className="text-[10px] leading-tight tracking-wider text-zinc-300"
+          >
+            {systemTimeStr}
+          </span>
+        </div>
+      </div>
+
+      {/* MAIN PROGRAM MONITOR */}
+      <div className="flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
+        <div className="flex items-center justify-between px-2 py-1 bg-red-950/95 border-b border-red-800/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="px-1.5 py-0.5 text-[10px] font-semibold tracking-wider bg-red-600 text-white rounded shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] whitespace-nowrap shrink-0">
+              PROGRAM
+            </span>
+            <span className="text-[11px] font-medium text-red-50 truncate">
+              {isReplayActive
+                ? `INSTANT REPLAY (${replaySpeed}x)`
+                : programInput
+                ? `${programInput.number}. ${programInput.name}`
+                : 'No Output'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isReplayActive && (
+              <button
+                type="button"
+                onClick={onStopReplay}
+                className="px-2 py-0.5 text-[10px] font-medium bg-amber-600 hover:bg-amber-500 text-white rounded flex items-center gap-1 transition-colors"
+              >
+                <RotateCcw className="w-2.5 h-2.5" />
+                Exit Replay
+              </button>
+            )}
+            <span className="text-[10px] font-mono-tabular text-red-200">
+              {overlays.filter((o) => o.active).length > 0 && (
+                <span className="text-amber-300 inline-flex items-center gap-1">
+                  <Layers className="w-2.5 h-2.5" />
+                  {overlays.filter((o) => o.active).length} OVL
+                </span>
+              )}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 p-1 bg-[#06070A]/85 flex items-center gap-1">
+          <div className="relative flex-1 aspect-video max-h-[250px] bg-black rounded-md overflow-hidden ring-1 ring-red-500/70 shadow-[inset_0_0_12px_rgba(0,0,0,0.9)]">
+            <canvas
+              ref={programCanvasRef}
+              width={960}
+              height={540}
+              className="w-full h-full block object-contain"
+            />
+          </div>
+
+          {/* Stereo L/R Peak Meter Ladder */}
+          <div className="w-4 self-stretch bg-[#06070A]/95 border border-white/[0.08] rounded-md p-0.5 flex gap-0.5 shrink-0 shadow-inner">
+            {[masterLevels.left, masterLevels.right].map((lvl, idx) => (
+              <div
+                key={idx}
+                className="flex-1 bg-zinc-900 rounded-sm relative overflow-hidden flex flex-col justify-end"
+              >
+                <div
+                  style={{ height: `${Math.min(100, Math.round(lvl * 100))}%` }}
+                  className={`w-full transition-[height] duration-75 ${
+                    lvl > 0.86
+                      ? 'bg-red-500'
+                      : lvl > 0.65
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-500'
+                  }`}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <MediaTransportBar
+          input={programInput}
+          accent="red"
+          currentTime={programTime?.currentTime ?? 0}
+          duration={programTime?.duration ?? 0}
+          onRestart={onMediaRestart}
+          onStepSeek={onMediaStepSeek}
+          onSeek={onMediaSeek}
+          onPrev={onMediaPrev}
+          onNext={onMediaNext}
+          onTogglePlay={onToggleInputPlay}
+          onStop={onMediaStop}
+          onToggleLoop={onToggleInputLoop}
+        />
+
+        {/* Program Status Bar */}
+        <div className="flex items-center justify-between px-2.5 py-1 text-[10px] text-zinc-400 font-mono-tabular bg-[#07090D]/90 border-t border-white/[0.06] gap-2">
+          <div className="flex items-center gap-2">
+            <span>{programInput?.type.toUpperCase() || 'IDLE'} · PGM OUTPUT</span>
+            {mainStreamState === 'connecting' && (
+              <span className="text-amber-400">CONNECTING...</span>
+            )}
+            {isStreaming && mainStreamState !== 'connecting' && (
+              <span className="text-red-400">ON AIR · LIVE {formatTimer(streamSeconds)}</span>
+            )}
+            {mainStreamState === 'error' && !isStreaming && (
+              <span className="text-rose-400">STREAM ERROR</span>
+            )}
+            {isRecording && (
+              <span className="text-red-400">REC {formatTimer(recordingSeconds)}</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1 text-emerald-400/90">
+            <Play className="w-2.5 h-2.5" />
+            <span>1080p30</span>
+          </div>
+        </div>
+      </div>
+
+      {/* VERTICAL PROGRAM WINDOW (Aitum Vertical 9:16 for TikTok / Instagram Live) */}
+      <div className="flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
+        <div className="flex items-center px-2 py-1 bg-fuchsia-950/90 border-b border-fuchsia-800/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <span className="px-1.5 py-0.5 text-[10px] font-semibold tracking-wider bg-fuchsia-600 text-white rounded shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] whitespace-nowrap shrink-0 flex items-center gap-1">
+            <Smartphone className="w-2.5 h-2.5" />
+            VERTICAL
+          </span>
+        </div>
+
+        {/* 9:16 Portrait Canvas Viewport */}
+        <div className="flex-1 min-h-[210px] lg:min-h-0 p-1 bg-[#06070A]/85 flex items-center justify-center">
+          <div className="relative h-[205px] lg:h-full lg:max-h-[250px] aspect-[9/16] max-w-full bg-black rounded-md overflow-hidden ring-1 ring-fuchsia-500/70 shadow-inner">
+            <canvas
+              ref={verticalCanvasRef}
+              width={540}
+              height={960}
+              className="w-full h-full block object-contain"
+            />
+            {verticalStreamState === 'connecting' && (
+              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[8.5px] font-mono-tabular bg-amber-600 text-white rounded shadow">
+                CONN...
+              </span>
+            )}
+            {isVerticalStreaming && verticalStreamState !== 'connecting' && (
+              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[8.5px] font-mono-tabular bg-red-600 text-white rounded shadow">
+                LIVE {formatTimer(verticalStreamSeconds)}
+              </span>
+            )}
+            {verticalStreamState === 'error' && !isVerticalStreaming && (
+              <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[8.5px] font-mono-tabular bg-rose-700 text-white rounded shadow">
+                ERR
+              </span>
+            )}
+            {isVerticalRecording && (
+              <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 text-[8.5px] font-mono-tabular bg-amber-600 text-white rounded shadow">
+                REC {formatTimer(verticalRecordingSeconds)}
+              </span>
+            )}
+            <span className="absolute bottom-1 right-1 px-1 py-0.5 text-[8px] font-mono-tabular bg-zinc-950/80 text-fuchsia-200 rounded border border-fuchsia-500/30">
+              9:16
+            </span>
+          </div>
+        </div>
+
+        {/* Aitum Vertical Symbol Feature Buttons under the Vertical Window */}
+        <div className="p-1.5 bg-[#080A0E]/95 border-t border-white/[0.07] grid grid-cols-6 gap-1">
+          <button
+            type="button"
+            onClick={onToggleVerticalStreaming}
+            title={
+              isVerticalStreaming
+                ? `Stop ${platformBadge} Vertical Stream (${formatTimer(verticalStreamSeconds)})`
+                : `Start ${platformBadge} Vertical Stream`
+            }
+            aria-label={`Stream Vertical to ${platformBadge}`}
+            className={`h-7 rounded border flex items-center justify-center transition-all ${
+              isVerticalStreaming
+                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+            }`}
+          >
+            <Radio className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleVerticalRecording}
+            title={
+              isVerticalRecording
+                ? `Stop Vertical Recording (${formatTimer(verticalRecordingSeconds)})`
+                : 'Record Vertical 9:16 Video'
+            }
+            aria-label={isVerticalRecording ? 'Stop Vertical Recording' : 'Record Vertical Video'}
+            className={`h-7 rounded border flex items-center justify-center transition-all ${
+              isVerticalRecording
+                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+            }`}
+          >
+            {isVerticalRecording ? (
+              <Square className="w-3 h-3 fill-current" />
+            ) : (
+              <Disc className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onSaveVerticalBacktrack}
+            title={`Save Vertical Backtrack Clip (${Math.round(verticalBacktrackCount / 10)}s buffered)`}
+            aria-label="Save Vertical Backtrack Clip"
+            className="h-7 rounded border bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] flex items-center justify-center transition-all"
+          >
+            <History className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleVerticalLink}
+            title={
+              verticalConfig.linkedToProgram
+                ? 'Linked to Main Program (Click for independent scene)'
+                : `Independent Scene: ${verticalSourceInput?.name || 'None'} (Click to link to Program)`
+            }
+            aria-label="Toggle Link to Main Program"
+            className={`h-7 rounded border flex items-center justify-center transition-all ${
+              verticalConfig.linkedToProgram
+                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+            }`}
+          >
+            {verticalConfig.linkedToProgram ? (
+              <Link2 className="w-3.5 h-3.5" />
+            ) : (
+              <Unlink className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleVerticalFit}
+            title={
+              verticalConfig.fitMode === 'cover'
+                ? 'Fill 9:16 Crop (Click for Fit 16:9)'
+                : 'Fit 16:9 Inside 9:16 (Click for Fill 9:16)'
+            }
+            aria-label="Toggle Vertical Crop or Fit Framing"
+            className={`h-7 rounded border flex items-center justify-center transition-all ${
+              verticalConfig.fitMode === 'cover'
+                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+            }`}
+          >
+            <Crop className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenVerticalSettings}
+            title={`Vertical Settings (${platformBadge} / Scene / RTMP)`}
+            aria-label="Vertical Settings"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onCycleVerticalPlatform();
+            }}
+            className="h-7 rounded border bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10 flex items-center justify-center transition-all"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+};

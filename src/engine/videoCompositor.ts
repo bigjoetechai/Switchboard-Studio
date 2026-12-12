@@ -1,7 +1,9 @@
 import {
+  BibleDisplayState,
   BroadcastInput,
   OverlayChannelState,
   OverlayPlacement,
+  SongsDisplayState,
   TitleConfig,
   TransitionType,
 } from '../types/broadcast';
@@ -89,8 +91,8 @@ function drawSmpteBars(ctx: CanvasRenderingContext2D, w: number, h: number, time
 
 function drawBroadcastClock(ctx: CanvasRenderingContext2D, w: number, h: number, timeMs: number) {
   const grad = ctx.createLinearGradient(0, 0, w, h);
-  grad.addColorStop(0, '#0B111E');
-  grad.addColorStop(1, '#151E32');
+  grad.addColorStop(0, '#161B33');
+  grad.addColorStop(1, '#1E1B4B');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
@@ -149,7 +151,7 @@ function drawBroadcastClock(ctx: CanvasRenderingContext2D, w: number, h: number,
 function drawNdiSimFeed(ctx: CanvasRenderingContext2D, w: number, h: number, timeMs: number, label: string) {
   const grad = ctx.createLinearGradient(0, 0, w, h);
   grad.addColorStop(0, '#091526');
-  grad.addColorStop(0.5, '#0F2540');
+  grad.addColorStop(0.5, '#312E81');
   grad.addColorStop(1, '#09111E');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
@@ -371,7 +373,7 @@ function drawBaseInputSource(
     if (img && img.complete && img.naturalWidth > 0) {
       drawMediaSource(ctx, img, img.naturalWidth, img.naturalHeight, w, h, input, fitMode);
     } else {
-      ctx.fillStyle = '#121722';
+      ctx.fillStyle = '#1E1B4B';
       ctx.fillRect(0, 0, w, h);
     }
     return;
@@ -391,7 +393,7 @@ function drawBaseInputSource(
       return;
     }
     if (input.type === 'video' || input.type === 'webcam' || input.type === 'screen') {
-      ctx.fillStyle = '#0F1522';
+      ctx.fillStyle = '#1E1B4B';
       ctx.fillRect(0, 0, w, h);
       ctx.fillStyle = vid?.error ? '#38BDF8' : '#94A3B8';
       ctx.textAlign = 'center';
@@ -411,7 +413,7 @@ function drawBaseInputSource(
       return;
     }
     // Render broadcast card for DVD / List / Stream when no active HTMLVideoElement is decoded yet
-    ctx.fillStyle = '#090D16';
+    ctx.fillStyle = '#161B33';
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
     ctx.lineWidth = Math.max(1.5, h * 0.004);
@@ -448,7 +450,7 @@ function drawBaseInputSource(
         return;
       }
     }
-    ctx.fillStyle = '#0B111C';
+    ctx.fillStyle = '#161B33';
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = '#38BDF8';
     ctx.textAlign = 'center';
@@ -490,8 +492,18 @@ function drawBaseInputSource(
     return;
   }
 
+  if (input.type === 'bible' && input.bibleDisplay) {
+    renderBibleOverlayToContext(ctx, w, h, input.bibleDisplay, 1);
+    return;
+  }
+
+  if (input.type === 'songs' && input.songsDisplay) {
+    renderSongsOverlayToContext(ctx, w, h, input.songsDisplay, 1);
+    return;
+  }
+
   if (input.type === 'audio' || input.type === 'audio_input') {
-    ctx.fillStyle = '#0D131F';
+    ctx.fillStyle = '#161B33';
     ctx.fillRect(0, 0, w, h);
     ctx.fillStyle = input.type === 'audio_input' ? '#34D399' : '#38BDF8';
     ctx.textAlign = 'center';
@@ -514,7 +526,7 @@ function drawBaseInputSource(
     if (srcInput && !nextVisited.has(srcInput.id)) {
       renderInputToContext(ctx, w, h, srcInput, allInputs, registry, timeMs, nextVisited);
     } else {
-      ctx.fillStyle = '#0A0F18';
+      ctx.fillStyle = '#161B33';
       ctx.fillRect(0, 0, w, h);
     }
     ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
@@ -534,7 +546,7 @@ function drawBaseInputSource(
     input.type === 'zoom' ||
     input.type === 'telestrator'
   ) {
-    ctx.fillStyle = '#090D16';
+    ctx.fillStyle = '#161B33';
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
     ctx.lineWidth = Math.max(1.5, h * 0.004);
@@ -569,7 +581,7 @@ function drawBaseInputSource(
   }
 
   if (input.type === 'multiview' && input.multiViewLayers) {
-    ctx.fillStyle = '#070A10';
+    ctx.fillStyle = '#0F172A';
     ctx.fillRect(0, 0, w, h);
     const nextVisited = new Set(visitedIds);
     nextVisited.add(input.id);
@@ -740,7 +752,7 @@ export function sampleRawInputPixelHex(
     scratchCanvas.width = sw;
     scratchCanvas.height = sh;
   }
-  scratchCtx.fillStyle = '#05070B';
+  scratchCtx.fillStyle = '#020617';
   scratchCtx.fillRect(0, 0, sw, sh);
   drawBaseInputSource(scratchCtx, sw, sh, input, allInputs, registry, performance.now(), new Set(), 'contain');
   const px = Math.max(0, Math.min(sw - 1, Math.round(normX * (sw - 1))));
@@ -763,7 +775,7 @@ export function renderTransitionFrame(
   timeMs: number,
   stingerOptions?: { input?: BroadcastInput; cutPoint: number }
 ) {
-  ctx.fillStyle = '#05070B';
+  ctx.fillStyle = '#020617';
   ctx.fillRect(0, 0, w, h);
 
   if (!fromInput && !toInput) return;
@@ -815,15 +827,15 @@ export function renderTransitionFrame(
     ctx.lineTo(travel - w * 0.25, h);
     ctx.closePath();
     const grad = ctx.createLinearGradient(travel, 0, travel + bandWidth, h);
-    grad.addColorStop(0, '#0B1B3E');
-    grad.addColorStop(0.45, '#1C4591');
-    grad.addColorStop(0.55, '#4B85EA');
-    grad.addColorStop(1, '#0B1B3E');
+    grad.addColorStop(0, '#312E81');
+    grad.addColorStop(0.45, '#4C1D95');
+    grad.addColorStop(0.55, '#8B5CF6');
+    grad.addColorStop(1, '#312E81');
     ctx.fillStyle = grad;
     ctx.fill();
 
     // Specular metallic accent edge
-    ctx.strokeStyle = 'rgba(116, 172, 255, 0.85)';
+    ctx.strokeStyle = 'rgba(167,139,250, 0.85)';
     ctx.lineWidth = Math.max(4, w * 0.008);
     ctx.stroke();
     ctx.restore();
@@ -937,7 +949,7 @@ export function renderOverlaysToContext(
     }
 
     if (isPiP) {
-      ctx.fillStyle = '#0B0E14';
+      ctx.fillStyle = '#161B33';
       ctx.fillRect(box.x - 2, box.y - 2, box.w + 4, box.h + 4);
       ctx.strokeStyle = 'rgba(255,255,255,0.28)';
       ctx.lineWidth = Math.max(1.5, w * 0.0025);
@@ -1043,3 +1055,437 @@ export function drawVerticalSafeGuides(
   ctx.fillText(tag, leftX + 8, topY + 8);
   ctx.restore();
 }
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const lines: string[] = [];
+  let current = words[0];
+
+  for (let i = 1; i < words.length; i++) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = words[i];
+    }
+  }
+  lines.push(current);
+  return lines;
+}
+
+export function renderBibleOverlayToContext(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  bible: BibleDisplayState,
+  opacity = 1
+) {
+  if (!bible.scripture || opacity <= 0.01) return;
+
+  const { scripture, layout, fontScale, bgOpacity, accentColor, showVersionBadge } = bible;
+  const accent = accentColor || '#8B5CF6';
+  const alpha = Math.max(0, Math.min(1, bgOpacity));
+  const isVertical = h > w;
+
+  const scaleFactor =
+    fontScale === 'sm' ? 0.84 : fontScale === 'lg' ? 1.16 : fontScale === 'xl' ? 1.32 : 1.0;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, opacity));
+
+  const refLabel = scripture.reference.toUpperCase();
+  const verCode = scripture.version.toUpperCase();
+
+  if (layout === 'full-screen') {
+    // Full-screen broadcast scripture slide
+    const grad = ctx.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, `rgba(6, 10, 20, ${Math.max(0.25, alpha)})`);
+    grad.addColorStop(0.5, `rgba(11, 18, 34, ${Math.max(0.25, alpha)})`);
+    grad.addColorStop(1, `rgba(6, 9, 16, ${Math.max(0.25, alpha)})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle radial spotlight behind text
+    const spot = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.04, w * 0.5, h * 0.45, w * 0.55);
+    spot.addColorStop(0, 'rgba(139,92,246, 0.14)');
+    spot.addColorStop(1, 'rgba(139,92,246, 0)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, w, h);
+
+    const padX = w * 0.1;
+    const maxTextW = w - padX * 2;
+    const maxBodyH = h * 0.58;
+    let bodyFontPx = Math.round((isVertical ? w * 0.056 : h * 0.058) * scaleFactor);
+    let lines: string[] = [];
+
+    while (bodyFontPx >= 14) {
+      ctx.font = `600 ${bodyFontPx}px "Inter", sans-serif`;
+      lines = wrapCanvasText(ctx, `“${scripture.text}”`, maxTextW);
+      if (lines.length * bodyFontPx * 1.38 <= maxBodyH) break;
+      bodyFontPx -= 2;
+    }
+
+    const lineH = bodyFontPx * 1.38;
+    const bodyBlockH = lines.length * lineH;
+    const refFontPx = Math.max(13, Math.round(bodyFontPx * 0.56));
+    const totalH = bodyBlockH + refFontPx * 2.4;
+    const startY = (h - totalH) / 2;
+
+    // Accent bar above scripture
+    const ruleW = Math.min(w * 0.14, 120);
+    ctx.fillStyle = accent;
+    drawRoundedRectPath(ctx, (w - ruleW) / 2, startY - refFontPx * 0.9, ruleW, Math.max(3, h * 0.006), 3);
+    ctx.fill();
+
+    // Scripture lines
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+    ctx.shadowBlur = 12;
+    ctx.font = `600 ${bodyFontPx}px "Inter", sans-serif`;
+    lines.forEach((line, idx) => {
+      ctx.fillText(line, w / 2, startY + idx * lineH);
+    });
+    ctx.shadowBlur = 0;
+
+    // Reference + Version Pill below
+    const refY = startY + bodyBlockH + refFontPx * 0.9;
+    ctx.font = `700 ${refFontPx}px "Inter", sans-serif`;
+    const refText = showVersionBadge ? `${refLabel}  ·  ${verCode}` : refLabel;
+    ctx.fillStyle = accent;
+    ctx.fillText(refText, w / 2, refY);
+
+    ctx.restore();
+    return;
+  }
+
+  // Lower Third, Upper Third, or Side Card
+  const isSide = layout === 'side-card';
+  const boxW = isSide ? (isVertical ? w * 0.88 : w * 0.38) : isVertical ? w * 0.92 : w * 0.86;
+  const padX = Math.max(14, boxW * 0.032);
+  const padY = Math.max(10, h * 0.022);
+  const maxTextW = boxW - padX * 2 - Math.max(8, w * 0.01);
+  const maxBodyH = isSide ? h * 0.56 : h * 0.2;
+
+  let bodyFontPx = Math.round(
+    (isSide ? (isVertical ? w * 0.038 : h * 0.036) : isVertical ? w * 0.037 : h * 0.038) *
+      scaleFactor
+  );
+  let lines: string[] = [];
+
+  while (bodyFontPx >= 12) {
+    ctx.font = `500 ${bodyFontPx}px "Inter", sans-serif`;
+    lines = wrapCanvasText(ctx, scripture.text, maxTextW);
+    if (lines.length * bodyFontPx * 1.32 <= maxBodyH) break;
+    bodyFontPx -= 1.5;
+  }
+
+  const lineH = bodyFontPx * 1.32;
+  const headerFontPx = Math.max(11, Math.round(bodyFontPx * 0.66));
+  const headerRowH = headerFontPx * 1.55;
+  const boxH = Math.min(h * 0.82, padY * 2 + headerRowH + lines.length * lineH + 4);
+
+  let boxX = (w - boxW) / 2;
+  let boxY = h - boxH - h * 0.055;
+  if (layout === 'upper-third') {
+    boxY = h * 0.06;
+  } else if (layout === 'side-card') {
+    boxX = isVertical ? (w - boxW) / 2 : w - boxW - w * 0.04;
+    boxY = (h - boxH) / 2;
+  }
+
+  // Card container
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = `rgba(9, 12, 19, ${alpha})`;
+  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 10);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Crisp subtle glass border
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = Math.max(1, w * 0.0014);
+  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 10);
+  ctx.stroke();
+
+  // Left cobalt/accent bar
+  const barW = Math.max(4, w * 0.006);
+  ctx.fillStyle = accent;
+  drawRoundedRectPath(ctx, boxX, boxY, barW, boxH, 3);
+  ctx.fill();
+
+  const textStartX = boxX + barW + padX * 0.85;
+  const headerY = boxY + padY;
+
+  // Reference Header
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${headerFontPx}px "Inter", sans-serif`;
+  ctx.fillStyle = accent;
+  ctx.fillText(refLabel, textStartX, headerY + headerRowH * 0.42);
+
+  if (showVersionBadge) {
+    const refWidth = ctx.measureText(refLabel).width;
+    const badgeFontPx = Math.max(10, Math.round(headerFontPx * 0.82));
+    ctx.font = `700 ${badgeFontPx}px "Inter", sans-serif`;
+    const badgePadX = badgeFontPx * 0.55;
+    const badgeW = ctx.measureText(verCode).width + badgePadX * 2;
+    const badgeH = headerFontPx * 1.12;
+    const badgeX = textStartX + refWidth + 10;
+    const badgeY = headerY + headerRowH * 0.42 - badgeH / 2;
+
+    ctx.fillStyle = 'rgba(49,46,129, 0.82)';
+    drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 4);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(167,139,250, 0.45)';
+    ctx.lineWidth = 1;
+    drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 4);
+    ctx.stroke();
+
+    ctx.fillStyle = '#F8FAFC';
+    ctx.textAlign = 'center';
+    ctx.fillText(verCode, badgeX + badgeW / 2, headerY + headerRowH * 0.43);
+  }
+
+  // Scripture text lines
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.font = `500 ${bodyFontPx}px "Inter", sans-serif`;
+  ctx.fillStyle = '#F8FAFC';
+  const bodyTop = headerY + headerRowH + 2;
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, textStartX, bodyTop + idx * lineH);
+  });
+
+  ctx.restore();
+}
+
+export function renderSongsOverlayToContext(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  songs: SongsDisplayState,
+  opacity = 1
+) {
+  const nonEmptyLines = songs.lines.map((l) => l.trim()).filter(Boolean);
+  if (nonEmptyLines.length === 0 || opacity <= 0.01) return;
+
+  const {
+    layout,
+    fontScale,
+    bgOpacity,
+    textOpacity = 1,
+    textShadow = true,
+    textStroke = false,
+    accentColor,
+    showTitleHeader,
+    songTitle,
+    slideLabel,
+  } = songs;
+  const accent = accentColor || '#8B5CF6';
+  const alpha = Math.max(0, Math.min(1, bgOpacity));
+  const txtAlpha = Math.max(0, Math.min(1, textOpacity));
+  const masterAlpha = Math.max(0, Math.min(1, opacity));
+  const isVertical = h > w;
+
+  const scaleFactor =
+    fontScale === 'sm' ? 0.84 : fontScale === 'lg' ? 1.16 : fontScale === 'xl' ? 1.32 : 1.0;
+
+  ctx.save();
+  ctx.globalAlpha = masterAlpha;
+
+  const drawStyledTextLine = (
+    text: string,
+    x: number,
+    y: number,
+    fontPx: number,
+    fillStyle: string
+  ) => {
+    ctx.save();
+    ctx.globalAlpha = masterAlpha * txtAlpha;
+    if (textShadow) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+      ctx.shadowBlur = Math.max(6, Math.round(fontPx * 0.28));
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = Math.max(2, Math.round(fontPx * 0.06));
+    } else {
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+    }
+
+    if (textStroke) {
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      ctx.lineWidth = Math.max(2, Math.round(fontPx * 0.12));
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.95)';
+      ctx.strokeText(text, x, y);
+    }
+
+    ctx.fillStyle = fillStyle;
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  };
+
+  const wrapSongLines = (maxW: number, fontPx: number): string[] => {
+    ctx.font = `600 ${fontPx}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
+    const wrapped: string[] = [];
+    for (const rawLine of nonEmptyLines) {
+      const chunks = wrapCanvasText(ctx, rawLine, maxW);
+      wrapped.push(...(chunks.length ? chunks : [rawLine]));
+    }
+    return wrapped;
+  };
+
+  if (layout === 'full-screen') {
+    const grad = ctx.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, `rgba(6, 10, 20, ${Math.max(0.28, alpha)})`);
+    grad.addColorStop(0.5, `rgba(12, 20, 38, ${Math.max(0.28, alpha)})`);
+    grad.addColorStop(1, `rgba(6, 9, 16, ${Math.max(0.28, alpha)})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    const spot = ctx.createRadialGradient(w * 0.5, h * 0.46, w * 0.05, w * 0.5, h * 0.46, w * 0.58);
+    spot.addColorStop(0, 'rgba(139,92,246, 0.16)');
+    spot.addColorStop(1, 'rgba(139,92,246, 0)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, w, h);
+
+    const maxTextW = w * 0.84;
+    const maxBodyH = h * 0.62;
+    let bodyFontPx = Math.round((isVertical ? w * 0.062 : h * 0.064) * scaleFactor);
+    let wrapped: string[] = [];
+
+    while (bodyFontPx >= 14) {
+      wrapped = wrapSongLines(maxTextW, bodyFontPx);
+      if (wrapped.length * bodyFontPx * 1.4 <= maxBodyH) break;
+      bodyFontPx -= 2;
+    }
+
+    const lineH = bodyFontPx * 1.4;
+    const blockH = wrapped.length * lineH;
+    const startY = (h - blockH) / 2;
+
+    if (showTitleHeader && songTitle) {
+      const metaPx = Math.max(12, Math.round(bodyFontPx * 0.46));
+      ctx.font = `700 ${metaPx}px "Plus Jakarta Sans", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      const metaText = slideLabel
+        ? `${songTitle.toUpperCase()}  ·  ${slideLabel.toUpperCase()}`
+        : songTitle.toUpperCase();
+      drawStyledTextLine(metaText, w / 2, Math.max(h * 0.1, startY - metaPx * 1.1), metaPx, accent);
+    }
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.font = `600 ${bodyFontPx}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
+    wrapped.forEach((line, idx) => {
+      drawStyledTextLine(line, w / 2, startY + idx * lineH, bodyFontPx, '#F8FAFC');
+    });
+
+    ctx.restore();
+    return;
+  }
+
+  // Lower Third, Upper Third, or Center Band
+  const isCenter = layout === 'center-band';
+  const boxW = isVertical ? w * 0.92 : w * 0.88;
+  const padX = Math.max(16, boxW * 0.036);
+  const padY = Math.max(10, h * 0.022);
+  const maxTextW = boxW - padX * 2;
+  const maxBodyH = isCenter ? h * 0.42 : h * 0.24;
+
+  let bodyFontPx = Math.round(
+    (isCenter ? (isVertical ? w * 0.048 : h * 0.05) : isVertical ? w * 0.04 : h * 0.042) *
+      scaleFactor
+  );
+  let wrapped: string[] = [];
+
+  while (bodyFontPx >= 12) {
+    wrapped = wrapSongLines(maxTextW, bodyFontPx);
+    if (wrapped.length * bodyFontPx * 1.34 <= maxBodyH) break;
+    bodyFontPx -= 1.5;
+  }
+
+  const lineH = bodyFontPx * 1.34;
+  const headerFontPx = Math.max(11, Math.round(bodyFontPx * 0.52));
+  const headerH = showTitleHeader && songTitle ? headerFontPx * 1.65 : 0;
+  const boxH = Math.min(h * 0.75, padY * 2 + headerH + wrapped.length * lineH + 4);
+
+  const boxX = (w - boxW) / 2;
+  let boxY = h - boxH - h * 0.05;
+  if (layout === 'upper-third') {
+    boxY = h * 0.055;
+  } else if (isCenter) {
+    boxY = (h - boxH) / 2;
+  }
+
+  if (alpha > 0.02) {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = `rgba(9, 12, 19, ${alpha})`;
+    drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 10);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = Math.max(1, w * 0.0014);
+    drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 10);
+    ctx.stroke();
+  }
+
+  let cursorY = boxY + padY;
+
+  if (showTitleHeader && songTitle) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.font = `700 ${headerFontPx}px "Plus Jakarta Sans", sans-serif`;
+    const headerText = slideLabel
+      ? `${songTitle.toUpperCase()}  ·  ${slideLabel.toUpperCase()}`
+      : songTitle.toUpperCase();
+    drawStyledTextLine(headerText, w / 2, cursorY, headerFontPx, accent);
+    cursorY += headerH;
+  }
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.font = `600 ${bodyFontPx}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
+  wrapped.forEach((line, idx) => {
+    drawStyledTextLine(line, w / 2, cursorY + idx * lineH, bodyFontPx, '#F8FAFC');
+  });
+
+  ctx.restore();
+}
+
+

@@ -22,7 +22,9 @@ export type InputType =
   | 'browser'
   | 'videocall'
   | 'zoom'
-  | 'telestrator';
+  | 'telestrator'
+  | 'bible'
+  | 'songs';
 
 export type InputCategory = 'all' | 'cameras' | 'media' | 'titles' | 'virtual';
 
@@ -117,6 +119,25 @@ export interface MultiViewLayer {
 
 export type DuckRole = 'none' | 'trigger' | 'target';
 
+export type AudioBusId = 'A' | 'B' | 'C' | 'D';
+
+export interface AudioBusRouting {
+  M: boolean;
+  A: boolean;
+  B: boolean;
+  C: boolean;
+  D: boolean;
+}
+
+export interface AudioBusState {
+  id: AudioBusId;
+  enabled?: boolean;
+  volume: number; // 0..1.5
+  muted: boolean;
+  pfl: boolean;
+  sendToMaster: boolean;
+}
+
 export interface AudioChannelConfig {
   volume: number; // 0..1.5 (1.0 = 0dB)
   pan: number; // -1..1
@@ -125,6 +146,7 @@ export interface AudioChannelConfig {
   afv: boolean; // Audio Follow Video
   pfl?: boolean; // Pre-Fader Listen / Headphone Cue Bus
   duckRole?: DuckRole; // Auto-Ducking voice trigger or background bed target
+  buses?: AudioBusRouting; // M (Master) + A, B, C, D bus routing
   eqLow: number; // -12..12 dB
   eqHigh: number; // -12..12 dB
 }
@@ -169,6 +191,8 @@ export interface BroadcastInput {
   alphaChannel?: boolean;
   interlaced?: boolean;
   callLabel?: string;
+  bibleDisplay?: BibleDisplayState;
+  songsDisplay?: SongsDisplayState;
 }
 
 export type OverlayChannelNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
@@ -195,15 +219,54 @@ export interface ReplayClip {
 export type StreamTransportMode = 'auto' | 'whip' | 'rtmp';
 export type StreamConnectionState = 'idle' | 'connecting' | 'live' | 'error';
 
+export type VideoResolution =
+  | '426x240'
+  | '640x360'
+  | '854x480'
+  | '960x540'
+  | '1280x720'
+  | '1600x900'
+  | '1920x1080'
+  | '2560x1440'
+  | '3840x2160';
+
 export interface StreamConfig {
   destinationName: string;
+  platformId?: string;
   rtmpUrl: string;
   whipUrl?: string;
   transportMode?: StreamTransportMode;
   streamKey: string;
-  resolution: '1920x1080' | '1280x720' | '3840x2160';
-  fps: 30 | 60;
+  resolution: VideoResolution;
+  fps: 24 | 25 | 30 | 50 | 60;
   bitrateKbps: number;
+}
+
+export interface StreamSlotConfig extends StreamConfig {
+  id: string;
+  slotNumber: 1 | 2 | 3 | 4;
+}
+
+export type RecordingFormat =
+  | 'webm-vp9'
+  | 'webm-vp8'
+  | 'webm-h264'
+  | 'mp4-h264'
+  | 'mkv'
+  | 'avi'
+  | 'flv'
+  | 'mov'
+  | 'mpg';
+export type RecordingType = 'program' | 'high-bitrate' | 'iso-preview' | 'audio-only';
+export type RecordingResolution = VideoResolution;
+
+export interface RecordConfig {
+  format: RecordingFormat;
+  type: RecordingType;
+  resolution: RecordingResolution;
+  bitrateKbps: number;
+  filenamePrefix: string;
+  storageLabel: string;
 }
 
 export type VerticalPlatform = 'tiktok' | 'instagram' | 'youtube-shorts';
@@ -233,6 +296,7 @@ export interface AudioMasterSettings {
   duckingDepthDb: number; // -24 to -3
   pflVolume: number; // 0 to 1.5
   fadeAudioOnFtb: boolean;
+  buses?: Record<AudioBusId, AudioBusState>;
 }
 
 export interface ShortcutBinding {
@@ -255,3 +319,185 @@ export interface StudioPreset {
   stingerConfig?: StingerConfig;
   skippedLiveCount?: number;
 }
+
+export type BuiltinBibleVersionCode =
+  | 'KJV'
+  | 'NKJV'
+  | 'ESV'
+  | 'NLT'
+  | 'NASB'
+  | 'AMP'
+  | 'MSG'
+  | 'BSB'
+  | 'NET'
+  | 'WEB'
+  | 'ASV'
+  | 'RSV'
+  | 'GNT'
+  | 'CJB'
+  | 'YLT'
+  | 'RV1960';
+
+export type BibleVersionCode = BuiltinBibleVersionCode | (string & {});
+
+export interface ImportedBibleVersion {
+  code: string;
+  name: string;
+  sourceFile: string;
+  importedAt: string;
+  verseCount: number;
+  /** bookId (1..66) -> chapter (1..150) -> ordered verses */
+  books: Record<number, Record<number, { verse: number; text: string }[]>>;
+}
+
+export type BibleLayoutMode = 'lower-third' | 'full-screen' | 'upper-third' | 'side-card';
+export type BibleFontScale = 'sm' | 'md' | 'lg' | 'xl';
+
+export interface BibleScriptureItem {
+  id: string;
+  bookId: number;
+  bookName: string;
+  chapter: number;
+  startVerse: number;
+  endVerse: number;
+  version: BibleVersionCode;
+  text: string;
+  reference: string;
+}
+
+export interface BibleDisplayState {
+  active: boolean;
+  version: BibleVersionCode;
+  layout: BibleLayoutMode;
+  fontScale: BibleFontScale;
+  bgOpacity: number; // 0..1
+  accentColor: string;
+  showVersionBadge: boolean;
+  scripture: BibleScriptureItem | null;
+}
+
+export type SongsLayoutMode = 'lower-third' | 'full-screen' | 'upper-third' | 'center-band';
+
+export interface SongSlide {
+  id: string;
+  label: string;
+  lines: string[];
+}
+
+export interface SongItem {
+  id: string;
+  title: string;
+  author?: string;
+  ccli?: string;
+  source?: string;
+  slides: SongSlide[];
+}
+
+export interface SongsDisplayState {
+  active: boolean;
+  layout: SongsLayoutMode;
+  fontScale: BibleFontScale;
+  bgOpacity: number; // 0..1
+  textOpacity: number; // 0..1
+  textShadow: boolean;
+  textStroke: boolean;
+  accentColor: string;
+  showTitleHeader: boolean;
+  maxLinesPerSlide: 2 | 3 | 4;
+  songId: string | null;
+  songTitle: string;
+  songAuthor?: string;
+  slideIndex: number;
+  slideLabel: string;
+  lines: string[];
+}
+
+export interface StudioActivatorItem {
+  id: string;
+  event: string;
+  inputLabel: string;
+  action: string;
+  enabled: boolean;
+}
+
+export interface StudioScriptItem {
+  id: string;
+  name: string;
+  trigger: string;
+  code: string;
+  enabled: boolean;
+}
+
+export interface StudioPreferences {
+  // Display
+  theme: 'bold-tech' | 'cosmic-night' | 'cobalt-dark' | 'obsidian-slate' | 'midnight-blue';
+  previewColor: string;
+  outputColor: string;
+  masterFrameRate: 'PAL 25p' | 'NTSC 29.97p' | 'NTSC 30p' | 'PAL 50p' | 'NTSC 59.94p' | '60p' | '24p';
+  outputSize: VideoResolution;
+  outputAspectRatio: 'Widescreen' | 'Standard' | 'Vertical' | 'Cinema';
+  fullscreenSlot: 1 | 2;
+  fullscreenDisplay: string;
+  customPositionEnabled: boolean;
+  positionX: number;
+  positionY: number;
+  positionW: number;
+  positionH: number;
+  hideCursor: boolean;
+  onTop: boolean;
+  minimise: boolean;
+  inputSize: '208x156' | '256x144' | '320x180' | '160x90';
+  // Outputs / NDI / SRT
+  output1Source: 'Output' | 'Preview' | 'MultiView';
+  output2Source: 'Preview' | 'Output' | 'MultiView';
+  ndiEnabled: boolean;
+  srtEnabled: boolean;
+  srtPort: number;
+  // Options
+  confirmOnClose: boolean;
+  startMaximised: boolean;
+  autoSavePresetOnExit: boolean;
+  showAdvancedSettings: boolean;
+  // Performance
+  hardwareAcceleration: boolean;
+  highInputPerformance: boolean;
+  lowLatencyCapture: boolean;
+  previewFpsCap: 30 | 60;
+  audioBufferSize: 128 | 256 | 512 | 1024;
+  // Decoders
+  hardwareVideoDecoding: boolean;
+  preferredVideoDecoder: 'auto' | 'h264' | 'vp9' | 'av1';
+  audioResamplerQuality: 'standard' | 'high';
+  colorSpace: 'Rec. 709' | 'sRGB' | 'Rec. 2020';
+  // External Output
+  externalResolution: VideoResolution;
+  externalFrameRate: 25 | 30 | 50 | 60;
+  externalAudioBus: 'Master' | AudioBusId;
+  externalCleanFeed: boolean;
+  virtualCameraEnabled: boolean;
+  // Audio
+  audioSampleRate: 48000 | 44100;
+  audioOutputDevice: string;
+  headphoneDevice: string;
+  autoAfvNewInputs: boolean;
+  // Web Controller
+  webControllerEnabled: boolean;
+  webControllerPort: number;
+  webControllerReadOnly: boolean;
+  webControllerPasscode: string;
+  // Tally Lights
+  tallyEnabled: boolean;
+  tallyProtocol: 'WebSocket' | 'TSL UMD 3.1' | 'Serial / USB';
+  tallyShowOnCards: boolean;
+  // Activators & Scripting
+  activators: StudioActivatorItem[];
+  scripts: StudioScriptItem[];
+  // Alerts
+  alertsEnabled: boolean;
+  alertOnStreamDrop: boolean;
+  alertOnAudioClip: boolean;
+  alertOnSilence: boolean;
+  alertDroppedFramesThreshold: number;
+}
+
+

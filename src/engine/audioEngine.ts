@@ -1,8 +1,21 @@
-import { AudioChannelConfig, AudioMasterSettings } from '../types/broadcast';
+import { AudioBusId, AudioBusState, AudioChannelConfig, AudioMasterSettings } from '../types/broadcast';
+
+const AUDIO_BUS_IDS: AudioBusId[] = ['A', 'B', 'C', 'D'];
+
+interface BusNodes {
+  inputSum: GainNode;
+  gainNode: GainNode;
+  masterSend: GainNode;
+  pflTap: GainNode;
+  analyser: AnalyserNode;
+  dataArray: Uint8Array<ArrayBuffer>;
+}
 
 interface ChannelNodes {
   sourceNode?: AudioNode;
   gainNode: GainNode;
+  sendM: GainNode;
+  busSends: Record<AudioBusId, GainNode>;
   pflTap: GainNode;
   panNode: StereoPannerNode;
   lowEq: BiquadFilterNode;
@@ -26,6 +39,7 @@ export class BroadcastAudioEngine {
   private masterDataL: Uint8Array<ArrayBuffer> | null = null;
   private masterDataR: Uint8Array<ArrayBuffer> | null = null;
   private streamDest: MediaStreamAudioDestinationNode | null = null;
+  private buses: Partial<Record<AudioBusId, BusNodes>> = {};
   private channels = new Map<string, ChannelNodes>();
   private mediaElementSources = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
 
@@ -82,6 +96,41 @@ export class BroadcastAudioEngine {
       this.masterLimiter.connect(this.splitter);
       this.splitter.connect(this.masterAnalyserL, 0);
       this.splitter.connect(this.masterAnalyserR, 1);
+
+      // Initialize A, B, C, D audio sub-buses
+      for (const busId of AUDIO_BUS_IDS) {
+        const inputSum = this.ctx.createGain();
+        inputSum.gain.value = 1;
+        const gainNode = this.ctx.createGain();
+        const busCfg = this.settings.buses?.[busId];
+        gainNode.gain.value = busCfg?.muted ? 0 : busCfg?.volume ?? 1.0;
+
+        const masterSend = this.ctx.createGain();
+        masterSend.gain.value = busCfg?.sendToMaster ? 1 : 0;
+
+        const pflTap = this.ctx.createGain();
+        pflTap.gain.value = busCfg?.pfl ? 1 : 0;
+
+        const analyser = this.ctx.createAnalyser();
+        analyser.fftSize = 128;
+        analyser.smoothingTimeConstant = 0.75;
+
+        inputSum.connect(gainNode);
+        gainNode.connect(analyser);
+        gainNode.connect(masterSend);
+        masterSend.connect(this.masterGain);
+        gainNode.connect(pflTap);
+        pflTap.connect(this.pflGain);
+
+        this.buses[busId] = {
+          inputSum,
+          gainNode,
+          masterSend,
+          pflTap,
+          analyser,
+          dataArray: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+        };
+      }
     }
 
     if (this.ctx.state === 'suspended') {
@@ -131,6 +180,20 @@ export class BroadcastAudioEngine {
           0.02
         );
       }
+      if (this.ctx && this.settings.buses) {
+        const now = this.ctx.currentTime;
+        for (const busId of AUDIO_BUS_IDS) {
+          const bNode = this.buses[busId];
+          const bCfg: AudioBusState | undefined = this.settings.buses[busId];
+          if (!bNode || !bCfg) continue;
+          const isEnabled = bCfg.enabled !== false;
+          const targetGain =
+            !isEnabled || bCfg.muted ? 0 : Math.max(0, Math.min(1.5, bCfg.volume));
+          bNode.gainNode.gain.setTargetAtTime(targetGain, now, 0.025);
+          bNode.masterSend.gain.setTargetAtTime(isEnabled && bCfg.sendToMaster ? 1 : 0, now, 0.02);
+          bNode.pflTap.gain.setTargetAtTime(isEnabled && bCfg.pfl ? 1 : 0, now, 0.02);
+        }
+      }
     }
     if (this.masterGain && this.ctx) {
       const ftbBlocked = this.ftbMuted && this.settings.fadeAudioOnFtb;
@@ -148,6 +211,21 @@ export class BroadcastAudioEngine {
     let ch = this.channels.get(inputId);
     if (!ch) {
       const gainNode = ctx.createGain();
+      const sendM = ctx.createGain();
+      sendM.gain.value = 1;
+
+      const busSends = {} as Record<AudioBusId, GainNode>;
+      for (const busId of AUDIO_BUS_IDS) {
+        const s = ctx.createGain();
+        s.gain.value = 0;
+        const bNode = this.buses[busId];
+        if (bNode) {
+          gainNode.connect(s);
+          s.connect(bNode.inputSum);
+        }
+        busSends[busId] = s;
+      }
+
       const pflTap = ctx.createGain();
       pflTap.gain.value = 0;
       const panNode = ctx.createStereoPanner();
@@ -168,12 +246,15 @@ export class BroadcastAudioEngine {
       panNode.connect(analyser);
       panNode.connect(pflTap);
       pflTap.connect(this.pflGain);
-      // Main program bus goes through fader/mute gainNode
+      // Main post-fader bus routing: Master (M) + Sub-Buses A, B, C, D
       panNode.connect(gainNode);
-      gainNode.connect(this.masterGain);
+      gainNode.connect(sendM);
+      sendM.connect(this.masterGain);
 
       ch = {
         gainNode,
+        sendM,
+        busSends,
         pflTap,
         panNode,
         lowEq,
@@ -287,6 +368,12 @@ export class BroadcastAudioEngine {
       this.ctx.currentTime,
       this.duckActive && audio.duckRole === 'target' ? 0.05 : 0.03
     );
+    const routeM = audio.buses ? audio.buses.M : true;
+    ch.sendM.gain.setTargetAtTime(routeM ? 1 : 0, this.ctx.currentTime, 0.015);
+    for (const busId of AUDIO_BUS_IDS) {
+      const routeBus = Boolean(audio.buses?.[busId]);
+      ch.busSends[busId]?.gain.setTargetAtTime(routeBus ? 1 : 0, this.ctx.currentTime, 0.015);
+    }
     ch.pflTap.gain.setTargetAtTime(audio.pfl ? 1.0 : 0, this.ctx.currentTime, 0.02);
     ch.panNode.pan.setTargetAtTime(Math.max(-1, Math.min(1, audio.pan)), this.ctx.currentTime, 0.02);
     ch.lowEq.gain.setTargetAtTime(audio.eqLow, this.ctx.currentTime, 0.02);
@@ -436,6 +523,40 @@ export class BroadcastAudioEngine {
     };
   }
 
+  public getBusLevels(
+    fallbackActivity: Record<AudioBusId, number>
+  ): Record<AudioBusId, number> {
+    const out: Record<AudioBusId, number> = { A: 0, B: 0, C: 0, D: 0 };
+    const t = performance.now() * 0.005;
+
+    for (const busId of AUDIO_BUS_IDS) {
+      const bCfg = this.settings.buses?.[busId];
+      if (bCfg?.enabled === false || bCfg?.muted) {
+        out[busId] = 0;
+        continue;
+      }
+      const bNode = this.buses[busId];
+      if (bNode && this.ctx && this.ctx.state === 'running') {
+        bNode.analyser.getByteTimeDomainData(bNode.dataArray);
+        let peak = 0;
+        for (let i = 0; i < bNode.dataArray.length; i++) {
+          const v = Math.abs(bNode.dataArray[i] - 128) / 128;
+          if (v > peak) peak = v;
+        }
+        if (peak > 0.004) {
+          out[busId] = Math.min(1, peak * 1.85);
+          continue;
+        }
+      }
+      const fb = fallbackActivity[busId] ?? 0;
+      if (fb > 0) {
+        const vol = bCfg?.volume ?? 1.0;
+        out[busId] = Math.min(1, Math.max(0.02, fb * vol * (0.85 + 0.15 * Math.sin(t + busId.charCodeAt(0)))));
+      }
+    }
+    return out;
+  }
+
   public disposeChannel(inputId: string) {
     const ch = this.channels.get(inputId);
     if (!ch) return;
@@ -449,6 +570,10 @@ export class BroadcastAudioEngine {
     }
     try {
       ch.gainNode.disconnect();
+      ch.sendM.disconnect();
+      for (const busId of AUDIO_BUS_IDS) {
+        ch.busSends[busId]?.disconnect();
+      }
       ch.pflTap.disconnect();
     } catch {
       // ignore

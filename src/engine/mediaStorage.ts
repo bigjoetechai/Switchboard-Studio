@@ -67,6 +67,29 @@ export async function deleteMediaBlob(storageId: string): Promise<void> {
   }
 }
 
+const IMPORTED_BIBLES_IDB_KEY = '__switchboard_imported_bibles_v1__';
+
+export async function saveImportedBibles<T>(bibles: T[]): Promise<void> {
+  try {
+    const blob = new Blob([JSON.stringify(bibles)], { type: 'application/json' });
+    await saveMediaBlob(IMPORTED_BIBLES_IDB_KEY, blob);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function loadImportedBibles<T>(): Promise<T[]> {
+  try {
+    const blob = await loadMediaBlob(IMPORTED_BIBLES_IDB_KEY);
+    if (!blob) return [];
+    const text = await blob.text();
+    const parsed = JSON.parse(text) as unknown;
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function rehydrateInputMedia(
   input: BroadcastInput
 ): Promise<{ input: BroadcastInput; missingMedia: boolean }> {

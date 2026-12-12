@@ -223,7 +223,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
       : 'Shorts';
 
   return (
-    <section className="shrink-0 w-full grid grid-cols-1 lg:grid-cols-[1fr_206px_1fr_214px] items-stretch gap-1 px-1 pt-1 pb-0.5">
+    <section className="shrink-0 w-full grid grid-cols-1 lg:grid-cols-[1fr_206px_1fr_200px] items-stretch gap-1 px-1 pt-1 pb-0.5">
       {/* PREVIEW MONITOR */}
       <div className="flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
         <div className="flex items-center justify-between px-2 py-1 bg-emerald-950/95 border-b border-emerald-800/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
@@ -243,8 +243,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
               title="Toggle Safe Area Guides"
               className={`px-1.5 py-0.5 rounded text-[10px] border flex items-center gap-1 transition-all duration-150 ${
                 showGuides
-                  ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                  : 'bg-emerald-900/70 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-emerald-100 hover:text-white border-emerald-700/60'
+                  ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-emerald-900/70 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-emerald-100 hover:text-white border-emerald-700/60'
               }`}
             >
               <Grid className="w-3 h-3" />
@@ -253,7 +253,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 p-1 bg-[#06070A]/85 flex items-center justify-center">
+        <div className="flex-1 min-h-0 p-1 bg-[#0F172A]/85 flex items-center justify-center">
           <div
             onClick={(e) => {
               if (!eyedropperActive || !onSamplePreviewColor) return;
@@ -267,7 +267,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             }}
             className={`relative w-full aspect-video max-h-[250px] bg-black rounded-md overflow-hidden shadow-[inset_0_0_12px_rgba(0,0,0,0.9)] ${
               eyedropperActive
-                ? 'cursor-crosshair ring-2 ring-[#4B85EA]'
+                ? 'cursor-crosshair ring-2 ring-[#8B5CF6]'
                 : 'ring-1 ring-emerald-500/60'
             }`}
           >
@@ -285,10 +285,10 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             {eyedropperActive && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 px-2.5 py-1 bg-[#091224]/95 backdrop-blur-md border border-[#4B85EA]/60 rounded-md text-[10.5px] text-white shadow-lg"
+                className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 px-2.5 py-1 bg-[#091224]/95 backdrop-blur-md border border-[#8B5CF6]/60 rounded-md text-[10.5px] text-white shadow-lg"
               >
                 <span className="flex items-center gap-1.5 truncate">
-                  <Pipette className="w-3 h-3 text-[#74ACFF] shrink-0" />
+                  <Pipette className="w-3 h-3 text-[#A78BFA] shrink-0" />
                   <span className="truncate">Click Preview to pick Chroma Key color (Esc to cancel)</span>
                 </span>
                 {onCancelEyedropper && (
@@ -321,7 +321,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           onToggleLoop={onToggleInputLoop}
         />
 
-        <div className="flex items-center justify-between px-2.5 py-1 text-[10px] text-zinc-400 font-mono-tabular bg-[#07090D]/90 border-t border-white/[0.06]">
+        <div className="flex items-center justify-between px-2.5 py-1 text-[10px] text-zinc-400 font-mono-tabular bg-[#0F172A]/90 border-t border-white/[0.06]">
           <span>
             {previewInput?.type.toUpperCase() || 'IDLE'} · ZOOM {previewInput?.ptz.zoom.toFixed(2) || '1.00'}x
           </span>
@@ -338,8 +338,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           title="Fullscreen External Program Display"
           className={`w-full py-1 px-2 text-[11px] rounded-md border flex items-center justify-center gap-1.5 transition-all duration-150 whitespace-nowrap ${
             isExternalOpen
-              ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-              : 'bg-zinc-950/80 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+              ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+              : 'bg-zinc-950/80 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
           }`}
         >
           <Maximize2 className="w-3 h-3" />
@@ -354,7 +354,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
               e.currentTarget.blur();
               onCut();
             }}
-            className="py-1.5 px-2 bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md active:translate-y-px active:bg-[#1C4591]/85 text-white font-display text-xs tracking-wide rounded-md border border-white/10 hover:border-[#4B85EA]/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all duration-150 whitespace-nowrap"
+            className="py-1.5 px-2 bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md active:translate-y-px active:bg-[#4C1D95]/85 text-white font-display text-xs tracking-wide rounded-md border border-white/10 hover:border-[#8B5CF6]/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all duration-150 whitespace-nowrap"
           >
             CUT
           </button>
@@ -366,8 +366,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             }}
             className={`py-1.5 px-2 active:translate-y-px text-white font-display text-xs tracking-wide rounded-md border backdrop-blur-md transition-all duration-150 whitespace-nowrap ${
               activeTransition === 'auto'
-                ? 'bg-[#1C4591]/85 border-[#73A7FA]/75 ring-2 ring-[#4B85EA]/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.26),0_2px_8px_rgba(0,0,0,0.45)]'
-                : 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                ? 'bg-[#4C1D95]/85 border-[#73A7FA]/75 ring-2 ring-[#8B5CF6]/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.26),0_2px_8px_rgba(0,0,0,0.45)]'
+                : 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
             }`}
           >
             AUTO
@@ -390,8 +390,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                     }}
                     className={`px-1 py-1 text-center text-[10.5px] rounded-md border transition-all duration-150 whitespace-nowrap ${
                       isRunning
-                        ? 'bg-[#14326B]/80 backdrop-blur-md text-white border-[#4B85EA]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                        : 'bg-zinc-950/70 text-zinc-200 border-white/[0.08] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                        ? 'bg-[#312E81]/80 backdrop-blur-md text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                        : 'bg-zinc-950/70 text-zinc-200 border-white/[0.08] hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                     }`}
                   >
                     {t.label}
@@ -409,18 +409,18 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
               title="Run Stinger Transition (Configure source in Settings -> Audio & Output)"
               className={`w-full py-1 px-2 text-center text-[10.5px] rounded-md border flex items-center justify-center gap-1 transition-all duration-150 whitespace-nowrap ${
                 activeTransition === 'stinger'
-                  ? 'bg-[#14326B]/80 backdrop-blur-md text-white border-[#4B85EA]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                  : 'bg-zinc-950/70 text-zinc-200 border-white/[0.08] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                  ? 'bg-[#312E81]/80 backdrop-blur-md text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-zinc-950/70 text-zinc-200 border-white/[0.08] hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
               }`}
             >
-              <Sparkles className="w-3 h-3 text-[#74ACFF]" />
+              <Sparkles className="w-3 h-3 text-[#A78BFA]" />
               <span>Stinger</span>
             </button>
 
             <div className="flex flex-col gap-0.5 pt-0.5">
               <div className="flex items-center justify-between px-0.5 text-[8.5px] font-mono-tabular tracking-wider text-zinc-400">
                 <span>DURATION</span>
-                <span className="text-[#74ACFF]">
+                <span className="text-[#A78BFA]">
                   {(transitionDuration / 1000).toFixed(1)}s
                 </span>
               </div>
@@ -432,8 +432,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                     onClick={() => setTransitionDuration(d.ms)}
                     className={`py-0.5 text-[9.5px] font-mono-tabular rounded border transition-all duration-150 ${
                       transitionDuration === d.ms
-                        ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                        : 'bg-zinc-950/70 text-zinc-400 border-white/[0.07] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'bg-zinc-950/70 text-zinc-400 border-white/[0.07] hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                     }`}
                   >
                     {d.label}
@@ -444,7 +444,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           </div>
 
           {/* Machined Hardware T-Bar */}
-          <div className="flex flex-col items-center justify-between bg-[#06070A]/95 border border-white/[0.07] rounded-md py-1 px-1 select-none shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)]">
+          <div className="flex flex-col items-center justify-between bg-[#0F172A]/95 border border-white/[0.07] rounded-md py-1 px-1 select-none shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)]">
             <span className="text-[8px] font-mono-tabular tracking-wider text-zinc-400">T-BAR</span>
             <div
               ref={tbarTrackRef}
@@ -467,7 +467,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                 <div className="w-3 h-[2px] bg-zinc-700 rounded-full" />
               </div>
             </div>
-            <span className="text-[9px] font-mono-tabular text-[#74ACFF]">
+            <span className="text-[9px] font-mono-tabular text-[#A78BFA]">
               {Math.round(tBarValue * 100)}%
             </span>
           </div>
@@ -484,8 +484,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                 title={`Toggle Overlay ${ovl.channel} (F${ovl.channel})`}
                 className={`py-0.5 text-[9.5px] font-mono-tabular rounded border transition-all duration-150 ${
                   ovl.active
-                    ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                    : 'bg-zinc-950/70 text-zinc-300 border-white/[0.07] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                    ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                    : 'bg-zinc-950/70 text-zinc-300 border-white/[0.07] hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                 }`}
               >
                 OVL{ovl.channel}
@@ -499,8 +499,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             title="Fade To Black"
             className={`w-full py-1 px-2 text-[11px] font-semibold rounded-md border flex items-center justify-center gap-1 transition-all duration-150 ${
               ftbActive
-                ? 'bg-[#14326B]/80 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-950/70 text-zinc-300 border-white/[0.07] hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                ? 'bg-[#312E81]/80 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-950/70 text-zinc-300 border-white/[0.07] hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
             }`}
           >
             <EyeOff className="w-3 h-3" />
@@ -511,13 +511,13 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
         </div>
 
         {/* Centered Production & System Clocks (No labels, Production larger than System + Start/Stop button) */}
-        <div className="mt-auto px-2 py-1 bg-[#06070A]/95 border border-white/[0.07] rounded-md shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)] flex flex-col items-center justify-center text-center gap-0.5 font-mono-tabular">
+        <div className="mt-auto px-2 py-1 bg-[#0F172A]/95 border border-white/[0.07] rounded-md shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)] flex flex-col items-center justify-center text-center gap-0.5 font-mono-tabular">
           <div className="flex items-center justify-center gap-1.5">
             <button
               type="button"
               onClick={onResetProductionTime}
               title="Production Time (Click to reset)"
-              className="text-[15px] leading-tight tracking-wider text-[#74ACFF] hover:text-white transition-colors"
+              className="text-[15px] leading-tight tracking-wider text-[#A78BFA] hover:text-white transition-colors"
             >
               {formatTimer(productionSeconds)}
             </button>
@@ -527,8 +527,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
               title={isProductionRunning ? 'Stop Production Timer' : 'Start Production Timer'}
               className={`px-1.5 py-0.5 rounded border text-[9px] font-sans font-semibold flex items-center gap-0.5 transition-all duration-150 ${
                 isProductionRunning
-                  ? 'bg-[#14326B]/80 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                  : 'bg-zinc-900/90 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                  ? 'bg-[#312E81]/80 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-zinc-900/90 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
               }`}
             >
               {isProductionRunning ? (
@@ -590,7 +590,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 p-1 bg-[#06070A]/85 flex items-center gap-1">
+        <div className="flex-1 min-h-0 p-1 bg-[#0F172A]/85 flex items-center gap-1">
           <div className="relative flex-1 aspect-video max-h-[250px] bg-black rounded-md overflow-hidden ring-1 ring-red-500/70 shadow-[inset_0_0_12px_rgba(0,0,0,0.9)]">
             <canvas
               ref={programCanvasRef}
@@ -601,7 +601,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           </div>
 
           {/* Stereo L/R Peak Meter Ladder */}
-          <div className="w-4 self-stretch bg-[#06070A]/95 border border-white/[0.08] rounded-md p-0.5 flex gap-0.5 shrink-0 shadow-inner">
+          <div className="w-4 self-stretch bg-[#0F172A]/95 border border-white/[0.08] rounded-md p-0.5 flex gap-0.5 shrink-0 shadow-inner">
             {[masterLevels.left, masterLevels.right].map((lvl, idx) => (
               <div
                 key={idx}
@@ -638,7 +638,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
         />
 
         {/* Program Status Bar */}
-        <div className="flex items-center justify-between px-2.5 py-1 text-[10px] text-zinc-400 font-mono-tabular bg-[#07090D]/90 border-t border-white/[0.06] gap-2">
+        <div className="flex items-center justify-between px-2.5 py-1 text-[10px] text-zinc-400 font-mono-tabular bg-[#0F172A]/90 border-t border-white/[0.06] gap-2">
           <div className="flex items-center gap-2">
             <span>{programInput?.type.toUpperCase() || 'IDLE'} · PGM OUTPUT</span>
             {mainStreamState === 'connecting' && (
@@ -670,14 +670,14 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           </span>
         </div>
 
-        {/* 9:16 Portrait Canvas Viewport */}
-        <div className="flex-1 min-h-[210px] lg:min-h-0 p-1 bg-[#06070A]/85 flex items-center justify-center">
-          <div className="relative h-[205px] lg:h-full lg:max-h-[250px] aspect-[9/16] max-w-full bg-black rounded-md overflow-hidden ring-1 ring-fuchsia-500/70 shadow-inner">
+        {/* 9:16 Portrait Canvas Viewport (fills available space around it) */}
+        <div className="flex-1 min-h-0 p-1 bg-[#0F172A]/85 flex">
+          <div className="relative w-full h-[280px] lg:h-full bg-black rounded-md overflow-hidden ring-1 ring-fuchsia-500/70 shadow-inner">
             <canvas
               ref={verticalCanvasRef}
               width={540}
               height={960}
-              className="w-full h-full block object-contain"
+              className="w-full h-full block object-cover"
             />
             {verticalStreamState === 'connecting' && (
               <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[8.5px] font-mono-tabular bg-amber-600 text-white rounded shadow">
@@ -706,7 +706,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
         </div>
 
         {/* Aitum Vertical Symbol Feature Buttons under the Vertical Window */}
-        <div className="p-1.5 bg-[#080A0E]/95 border-t border-white/[0.07] grid grid-cols-6 gap-1">
+        <div className="p-1.5 bg-[#0F172A]/95 border-t border-white/[0.07] grid grid-cols-6 gap-1">
           <button
             type="button"
             onClick={onToggleVerticalStreaming}
@@ -718,8 +718,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             aria-label={`Stream Vertical to ${platformBadge}`}
             className={`h-7 rounded border flex items-center justify-center transition-all ${
               isVerticalStreaming
-                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+                ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
             }`}
           >
             <Radio className="w-3.5 h-3.5" />
@@ -736,8 +736,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             aria-label={isVerticalRecording ? 'Stop Vertical Recording' : 'Record Vertical Video'}
             className={`h-7 rounded border flex items-center justify-center transition-all ${
               isVerticalRecording
-                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+                ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
             }`}
           >
             {isVerticalRecording ? (
@@ -752,7 +752,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             onClick={onSaveVerticalBacktrack}
             title={`Save Vertical Backtrack Clip (${Math.round(verticalBacktrackCount / 10)}s buffered)`}
             aria-label="Save Vertical Backtrack Clip"
-            className="h-7 rounded border bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] flex items-center justify-center transition-all"
+            className="h-7 rounded border bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] flex items-center justify-center transition-all"
           >
             <History className="w-3.5 h-3.5" />
           </button>
@@ -768,8 +768,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             aria-label="Toggle Link to Main Program"
             className={`h-7 rounded border flex items-center justify-center transition-all ${
               verticalConfig.linkedToProgram
-                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+                ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
             }`}
           >
             {verticalConfig.linkedToProgram ? (
@@ -790,8 +790,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             aria-label="Toggle Vertical Crop or Fit Framing"
             className={`h-7 rounded border flex items-center justify-center transition-all ${
               verticalConfig.fitMode === 'cover'
-                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+                ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
             }`}
           >
             <Crop className="w-3.5 h-3.5" />
@@ -806,7 +806,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
               e.preventDefault();
               onCycleVerticalPlatform();
             }}
-            className="h-7 rounded border bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10 flex items-center justify-center transition-all"
+            className="h-7 rounded border bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10 flex items-center justify-center transition-all"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>

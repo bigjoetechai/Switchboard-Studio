@@ -1,11 +1,18 @@
 import {
+  AudioBusId,
+  AudioBusState,
   AudioMasterSettings,
   BroadcastInput,
   OverlayChannelState,
+  RecordConfig,
   ShortcutBinding,
   StingerConfig,
   StreamConfig,
+  StreamSlotConfig,
+  StreamTransportMode,
+  StudioPreferences,
   VerticalConfig,
+  VideoResolution,
 } from '../types/broadcast';
 
 export const DEFAULT_PTZ = () => ({
@@ -39,6 +46,13 @@ export const DEFAULT_CHROMA = (enabled = false, color = '#1BB94E') => ({
   spill: 55,
 });
 
+export const DEFAULT_AUDIO_BUSES = (): Record<AudioBusId, AudioBusState> => ({
+  A: { id: 'A', enabled: true, volume: 1.0, muted: false, pfl: false, sendToMaster: false },
+  B: { id: 'B', enabled: true, volume: 1.0, muted: false, pfl: false, sendToMaster: false },
+  C: { id: 'C', enabled: true, volume: 1.0, muted: false, pfl: false, sendToMaster: false },
+  D: { id: 'D', enabled: true, volume: 1.0, muted: false, pfl: false, sendToMaster: false },
+});
+
 export const DEFAULT_AUDIO = (afv = true) => ({
   volume: 0.85,
   pan: 0,
@@ -47,6 +61,7 @@ export const DEFAULT_AUDIO = (afv = true) => ({
   afv,
   pfl: false,
   duckRole: 'none' as const,
+  buses: { M: true, A: false, B: false, C: false, D: false },
   eqLow: 0,
   eqHigh: 0,
 });
@@ -289,15 +304,234 @@ export const INITIAL_OVERLAYS: OverlayChannelState[] = [
   },
 ];
 
+export const VIDEO_RESOLUTIONS: { value: VideoResolution; label: string }[] = [
+  { value: '426x240', label: '426 × 240 (240p)' },
+  { value: '640x360', label: '640 × 360 (360p)' },
+  { value: '854x480', label: '854 × 480 (480p SD)' },
+  { value: '960x540', label: '960 × 540 (540p qHD)' },
+  { value: '1280x720', label: '1280 × 720 (720p HD)' },
+  { value: '1600x900', label: '1600 × 900 (900p HD+)' },
+  { value: '1920x1080', label: '1920 × 1080 (1080p Full HD)' },
+  { value: '2560x1440', label: '2560 × 1440 (1440p 2K QHD)' },
+  { value: '3840x2160', label: '3840 × 2160 (2160p 4K UHD)' },
+];
+
+export const VIDEO_BITRATE_PRESETS: { value: number; label: string }[] = [
+  { value: 1000, label: '1000 kbps (Low / Mobile)' },
+  { value: 1500, label: '1500 kbps (480p Standard)' },
+  { value: 2500, label: '2500 kbps (720p30)' },
+  { value: 3500, label: '3500 kbps (720p60)' },
+  { value: 4500, label: '4500 kbps (1080p30)' },
+  { value: 6000, label: '6000 kbps (1080p60 Broadcast)' },
+  { value: 8000, label: '8000 kbps (1080p High)' },
+  { value: 10000, label: '10000 kbps (1440p30)' },
+  { value: 12000, label: '12000 kbps (Master Archive)' },
+  { value: 15000, label: '15000 kbps (1440p60 / High)' },
+  { value: 20000, label: '20000 kbps (4K30)' },
+  { value: 25000, label: '25000 kbps (4K High)' },
+  { value: 35000, label: '35000 kbps (4K60 Ultra)' },
+];
+
+export interface StreamDestinationOption {
+  id: string;
+  label: string;
+  destinationName: string;
+  rtmpUrl: string;
+  whipUrl?: string;
+  transportMode?: StreamTransportMode;
+  tagline: string;
+}
+
+export const STREAM_DESTINATIONS: StreamDestinationOption[] = [
+  {
+    id: 'youtube',
+    label: 'YouTube Live',
+    destinationName: 'YouTube Live',
+    rtmpUrl: 'rtmp://a.rtmp.youtube.com/live2',
+    transportMode: 'rtmp',
+    tagline: 'RTMP Ingest · Auto Server URL',
+  },
+  {
+    id: 'facebook',
+    label: 'Facebook Live',
+    destinationName: 'Facebook Live',
+    rtmpUrl: 'rtmps://live-api-s.facebook.com:443/rtmp/',
+    transportMode: 'rtmp',
+    tagline: 'RTMPS Secure Live',
+  },
+  {
+    id: 'twitch',
+    label: 'Twitch',
+    destinationName: 'Twitch',
+    rtmpUrl: 'rtmp://live.twitch.tv/app',
+    transportMode: 'rtmp',
+    tagline: 'Low-Latency Live',
+  },
+  {
+    id: 'tiktok',
+    label: 'TikTok Live',
+    destinationName: 'TikTok Live',
+    rtmpUrl: 'rtmp://push-rtmp-f5-tt.tiktokcdn.com/game',
+    transportMode: 'rtmp',
+    tagline: 'TikTok Live RTMP',
+  },
+  {
+    id: 'instagram',
+    label: 'Instagram Live',
+    destinationName: 'Instagram Live',
+    rtmpUrl: 'rtmps://live-upload.instagram.com:443/rtmp/',
+    transportMode: 'rtmp',
+    tagline: 'Live Producer RTMPS',
+  },
+  {
+    id: 'kick',
+    label: 'Kick',
+    destinationName: 'Kick',
+    rtmpUrl: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app/',
+    transportMode: 'rtmp',
+    tagline: 'Kick RTMPS Ingest',
+  },
+  {
+    id: 'x-twitter',
+    label: 'X (Twitter) Live',
+    destinationName: 'X (Twitter) Live',
+    rtmpUrl: 'rtmp://va.pscp.tv:80/x',
+    transportMode: 'rtmp',
+    tagline: 'Media Studio Producer',
+  },
+  {
+    id: 'linkedin',
+    label: 'LinkedIn Live',
+    destinationName: 'LinkedIn Live',
+    rtmpUrl: 'rtmps://1-edge-upload.linkedin.com:1936/rtmp/',
+    transportMode: 'rtmp',
+    tagline: 'LinkedIn RTMPS Ingest',
+  },
+  {
+    id: 'vimeo',
+    label: 'Vimeo Live',
+    destinationName: 'Vimeo Live',
+    rtmpUrl: 'rtmps://rtmp-global.cloud.vimeo.com:443/live',
+    transportMode: 'rtmp',
+    tagline: 'Vimeo Global RTMPS',
+  },
+  {
+    id: 'restream',
+    label: 'Restream.io',
+    destinationName: 'Restream.io',
+    rtmpUrl: 'rtmp://live.restream.io/live',
+    transportMode: 'rtmp',
+    tagline: 'Multistream Relay RTMP',
+  },
+  {
+    id: 'rumble',
+    label: 'Rumble',
+    destinationName: 'Rumble',
+    rtmpUrl: 'rtmp://live.rumble.com/live',
+    transportMode: 'rtmp',
+    tagline: 'Rumble Live RTMP',
+  },
+  {
+    id: 'custom-rtmp',
+    label: 'Custom RTMP Server',
+    destinationName: 'Custom RTMP',
+    rtmpUrl: 'rtmp://',
+    transportMode: 'rtmp',
+    tagline: 'Standard RTMP Endpoint',
+  },
+  {
+    id: 'custom-rtmps',
+    label: 'Custom RTMPS Server',
+    destinationName: 'Custom RTMPS',
+    rtmpUrl: 'rtmps://',
+    transportMode: 'rtmp',
+    tagline: 'Encrypted RTMPS Endpoint',
+  },
+  {
+    id: 'whip',
+    label: 'WHIP (WebRTC)',
+    destinationName: 'WHIP WebRTC',
+    rtmpUrl: '',
+    whipUrl: 'https://',
+    transportMode: 'whip',
+    tagline: 'Sub-second WebRTC Ingest',
+  },
+  {
+    id: 'srt',
+    label: 'SRT / Custom Ingest',
+    destinationName: 'SRT Ingest',
+    rtmpUrl: 'srt://',
+    transportMode: 'auto',
+    tagline: 'Custom SRT / Network Endpoint',
+  },
+];
+
+export const INITIAL_STREAM_SLOTS: StreamSlotConfig[] = [
+  {
+    id: 'stream-slot-1',
+    slotNumber: 1,
+    platformId: '',
+    destinationName: 'Stream 1',
+    rtmpUrl: '',
+    whipUrl: '',
+    transportMode: 'auto',
+    streamKey: '',
+    resolution: '1920x1080',
+    fps: 30,
+    bitrateKbps: 6000,
+  },
+  {
+    id: 'stream-slot-2',
+    slotNumber: 2,
+    platformId: '',
+    destinationName: 'Stream 2',
+    rtmpUrl: '',
+    whipUrl: '',
+    transportMode: 'auto',
+    streamKey: '',
+    resolution: '1920x1080',
+    fps: 30,
+    bitrateKbps: 6000,
+  },
+  {
+    id: 'stream-slot-3',
+    slotNumber: 3,
+    platformId: '',
+    destinationName: 'Stream 3',
+    rtmpUrl: '',
+    whipUrl: '',
+    transportMode: 'auto',
+    streamKey: '',
+    resolution: '1920x1080',
+    fps: 30,
+    bitrateKbps: 4500,
+  },
+  {
+    id: 'stream-slot-4',
+    slotNumber: 4,
+    platformId: '',
+    destinationName: 'Stream 4',
+    rtmpUrl: '',
+    whipUrl: '',
+    transportMode: 'auto',
+    streamKey: '',
+    resolution: '1280x720',
+    fps: 30,
+    bitrateKbps: 3500,
+  },
+];
+
 export const INITIAL_STREAM_CONFIG: StreamConfig = {
-  destinationName: 'YouTube Live / RTMP',
-  rtmpUrl: 'rtmp://a.rtmp.youtube.com/live2',
-  whipUrl: '',
-  transportMode: 'auto',
-  streamKey: 'xxxx-xxxx-xxxx-xxxx',
+  ...INITIAL_STREAM_SLOTS[0],
+};
+
+export const INITIAL_RECORD_CONFIG: RecordConfig = {
+  format: 'webm-vp9',
+  type: 'program',
   resolution: '1920x1080',
-  fps: 30,
-  bitrateKbps: 6000,
+  bitrateKbps: 8000,
+  filenamePrefix: 'Switchboard_PGM',
+  storageLabel: 'Default Downloads Folder',
 };
 
 export const INITIAL_VERTICAL_CONFIG: VerticalConfig = {
@@ -320,6 +554,7 @@ export const INITIAL_AUDIO_MASTER_SETTINGS: AudioMasterSettings = {
   duckingDepthDb: -12,
   pflVolume: 0.9,
   fadeAudioOnFtb: true,
+  buses: DEFAULT_AUDIO_BUSES(),
 };
 
 export const INITIAL_STINGER_CONFIG: StingerConfig = {
@@ -342,3 +577,112 @@ export const INITIAL_SHORTCUTS: ShortcutBinding[] = [
   { id: 'sc-mute', key: 'm', label: 'Master Mute', actionDescription: 'Mute or unmute Master Audio Bus' },
   { id: 'sc-rep', key: 'r', label: 'Capture Replay', actionDescription: 'Save rolling buffer as Instant Replay clip' },
 ];
+
+export const INITIAL_STUDIO_PREFERENCES: StudioPreferences = {
+  theme: 'bold-tech',
+  previewColor: '#F59E0B',
+  outputColor: '#10B981',
+  masterFrameRate: 'PAL 25p',
+  outputSize: '1920x1080',
+  outputAspectRatio: 'Widescreen',
+  fullscreenSlot: 1,
+  fullscreenDisplay: 'Display 2',
+  customPositionEnabled: false,
+  positionX: 0,
+  positionY: 0,
+  positionW: 0,
+  positionH: 0,
+  hideCursor: false,
+  onTop: false,
+  minimise: false,
+  inputSize: '208x156',
+
+  output1Source: 'Output',
+  output2Source: 'Preview',
+  ndiEnabled: true,
+  srtEnabled: false,
+  srtPort: 9000,
+
+  confirmOnClose: true,
+  startMaximised: true,
+  autoSavePresetOnExit: true,
+  showAdvancedSettings: false,
+
+  hardwareAcceleration: true,
+  highInputPerformance: true,
+  lowLatencyCapture: true,
+  previewFpsCap: 30,
+  audioBufferSize: 256,
+
+  hardwareVideoDecoding: true,
+  preferredVideoDecoder: 'auto',
+  audioResamplerQuality: 'high',
+  colorSpace: 'Rec. 709',
+
+  externalResolution: '1920x1080',
+  externalFrameRate: 30,
+  externalAudioBus: 'Master',
+  externalCleanFeed: true,
+  virtualCameraEnabled: false,
+
+  audioSampleRate: 48000,
+  audioOutputDevice: 'Default System Audio Output',
+  headphoneDevice: 'Default Headphones (Cue / PFL)',
+  autoAfvNewInputs: false,
+
+  webControllerEnabled: true,
+  webControllerPort: 8088,
+  webControllerReadOnly: false,
+  webControllerPasscode: '',
+
+  tallyEnabled: true,
+  tallyProtocol: 'WebSocket',
+  tallyShowOnCards: true,
+
+  activators: [
+    {
+      id: 'act-1',
+      event: 'Program Tally Active',
+      inputLabel: 'Any Camera Input',
+      action: 'Send Tally Red LED',
+      enabled: true,
+    },
+    {
+      id: 'act-2',
+      event: 'Fade To Black Active',
+      inputLabel: 'Master Bus',
+      action: 'Mute Master Audio',
+      enabled: true,
+    },
+    {
+      id: 'act-3',
+      event: 'Stream Live Started',
+      inputLabel: 'Recording Engine',
+      action: 'Auto-Start Local Recording',
+      enabled: false,
+    },
+  ],
+  scripts: [
+    {
+      id: 'scr-1',
+      name: 'Lower-Third Intro Sequence',
+      trigger: 'Manual / Hotkey',
+      code: 'OverlayInput1In(Title)\nSleep(6000)\nOverlayInput1Out(Title)',
+      enabled: true,
+    },
+    {
+      id: 'scr-2',
+      name: 'Clean Cut to Worship Lyrics',
+      trigger: 'Manual',
+      code: 'SetTransition(Fade, 500)\nPreviewInput(Songs)\nAutoTransition()',
+      enabled: true,
+    },
+  ],
+
+  alertsEnabled: true,
+  alertOnStreamDrop: true,
+  alertOnAudioClip: true,
+  alertOnSilence: false,
+  alertDroppedFramesThreshold: 25,
+};
+

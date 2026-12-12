@@ -24,6 +24,10 @@ import {
   Square,
   MonitorUp,
   Headphones,
+  ChevronDown,
+  Check,
+  BookOpen,
+  Music,
 } from 'lucide-react';
 import {
   BroadcastInput,
@@ -31,6 +35,7 @@ import {
   OverlayChannelNumber,
   OverlayChannelState,
   StreamConnectionState,
+  StreamSlotConfig,
 } from '../types/broadcast';
 import { inputHasAudio } from '../data/initialStudio';
 
@@ -66,12 +71,35 @@ interface InputRackProps {
   isStreaming: boolean;
   mainStreamState?: StreamConnectionState;
   streamSeconds: number;
+  streamSlots: StreamSlotConfig[];
+  activeStreamSlotId: string;
+  onSelectStreamSlot: (slotId: string) => void;
+  onOpenStreamSettings: (slotId?: string) => void;
   onToggleStreaming: () => void;
   isRecording: boolean;
   recordingSeconds: number;
   onToggleRecording: () => void;
+  onOpenRecordSettings: () => void;
   isExternalOpen: boolean;
   onToggleExternal: () => void;
+  isBibleActive: boolean;
+  isBibleWindowOpen?: boolean;
+  bibleLabel?: string;
+  onOpenBible: () => void;
+  onToggleBibleLive: () => void;
+  isSongsActive: boolean;
+  isSongsWindowOpen?: boolean;
+  songsLabel?: string;
+  onOpenSongs: () => void;
+  onToggleSongsLive: () => void;
+  systemPerformance: {
+    cpuPercent: number;
+    memPercent: number;
+    gpuPercent: number;
+    fps: number;
+    resolution: string;
+  };
+  rightDock?: React.ReactNode;
 }
 
 function formatTimer(sec: number): string {
@@ -130,7 +158,7 @@ const VerticalInputAudio: React.FC<VerticalInputAudioProps> = ({
   const vuPct = Math.min(100, Math.max(0, Math.round(level * 100)));
 
   return (
-    <div className="w-8 shrink-0 bg-zinc-900/95 border-l border-white/[0.08] flex flex-col items-center justify-between py-0.5 px-0.5 gap-0.5 select-none">
+    <div className="w-7 shrink-0 bg-zinc-900/95 border-l border-white/[0.08] flex flex-col items-center justify-between py-0.5 px-0.5 gap-0.5 select-none">
       <div className="flex flex-col items-center gap-0.5 shrink-0">
         <button
           type="button"
@@ -139,7 +167,7 @@ const VerticalInputAudio: React.FC<VerticalInputAudioProps> = ({
           className={`p-0.5 rounded transition-colors shrink-0 ${
             muted
               ? 'bg-red-600/25 text-red-400 hover:bg-red-600/35'
-              : 'text-sky-400 hover:bg-sky-500/15'
+              : 'text-[#8B5CF6] hover:bg-[#8B5CF6]/15'
           }`}
         >
           {muted ? <VolumeX className="w-2.5 h-2.5" /> : <Volume2 className="w-2.5 h-2.5" />}
@@ -152,7 +180,7 @@ const VerticalInputAudio: React.FC<VerticalInputAudioProps> = ({
           aria-label={`PFL Cue ${inputName}`}
           className={`p-0.5 rounded transition-colors shrink-0 ${
             pfl
-              ? 'bg-[#14326B]/85 text-[#74ACFF] ring-1 ring-[#4B85EA]/60'
+              ? 'bg-[#312E81]/85 text-[#A78BFA] ring-1 ring-[#8B5CF6]/60'
               : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/10'
           }`}
         >
@@ -184,7 +212,7 @@ const VerticalInputAudio: React.FC<VerticalInputAudioProps> = ({
           <div
             style={{ height: `${faderPct}%` }}
             className={`w-full rounded-b transition-[height] duration-75 ${
-              muted || afvBlocked ? 'bg-zinc-700' : 'bg-sky-500/70'
+              muted || afvBlocked ? 'bg-zinc-700' : 'bg-[#8B5CF6]/80'
             }`}
           />
           <div
@@ -246,15 +274,34 @@ export const InputRack: React.FC<InputRackProps> = ({
   isStreaming,
   mainStreamState = 'idle',
   streamSeconds,
+  streamSlots,
+  activeStreamSlotId,
+  onSelectStreamSlot,
+  onOpenStreamSettings,
   onToggleStreaming,
   isRecording,
   recordingSeconds,
   onToggleRecording,
+  onOpenRecordSettings,
   isExternalOpen,
   onToggleExternal,
+  isBibleActive,
+  isBibleWindowOpen = false,
+  bibleLabel,
+  onOpenBible,
+  onToggleBibleLive,
+  isSongsActive,
+  isSongsWindowOpen = false,
+  songsLabel,
+  onOpenSongs,
+  onToggleSongsLive,
+  systemPerformance,
+  rightDock,
 }) => {
   const [category, setCategory] = useState<InputCategory>('all');
   const [query, setQuery] = useState('');
+  const [streamMenuOpen, setStreamMenuOpen] = useState(false);
+  const streamMenuRef = useRef<HTMLDivElement>(null);
   const [contextMenu, setContextMenu] = useState<{
     inputId: string;
     x: number;
@@ -264,7 +311,49 @@ export const InputRack: React.FC<InputRackProps> = ({
   const [renameValue, setRenameValue] = useState('');
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [momentaryBtn, setMomentaryBtn] = useState<{
+    inputId: string;
+    kind: 'cut' | 'qplay';
+  } | null>(null);
+  const momentaryTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const flashMomentary = (inputId: string, kind: 'cut' | 'qplay') => {
+    if (momentaryTimerRef.current !== null) {
+      window.clearTimeout(momentaryTimerRef.current);
+    }
+    setMomentaryBtn({ inputId, kind });
+    momentaryTimerRef.current = window.setTimeout(() => {
+      setMomentaryBtn(null);
+      momentaryTimerRef.current = null;
+    }, 180);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (momentaryTimerRef.current !== null) {
+        window.clearTimeout(momentaryTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!streamMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!streamMenuRef.current?.contains(e.target as Node)) {
+        setStreamMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStreamMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [streamMenuOpen]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -326,10 +415,13 @@ export const InputRack: React.FC<InputRackProps> = ({
   }, [inputs, category, query]);
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 max-lg:min-h-[360px] lg:h-full flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
-      {/* Input Rack Toolbar (Fixed at Top) */}
-      <div className="shrink-0 z-10 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 bg-[#0D0F14]/95 border-b border-white/[0.07]">
-        <div className="flex items-center gap-1 p-0.5 bg-[#06070A]/90 border border-white/[0.07] rounded-md overflow-x-auto shadow-inner">
+    <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-1">
+      {/* Upper Row: Input Cards Panel + Right Audio Mixer & Studio Tools Dock (Dock stops above the bottom panel and pushes only Input Cards) */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-1 overflow-hidden">
+        <div className="flex-1 min-w-0 min-h-0 max-lg:min-h-[300px] lg:h-full flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
+          {/* Input Rack Toolbar (Fixed at Top) */}
+      <div className="shrink-0 z-10 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 bg-[#161B33]/95 border-b border-white/[0.07]">
+        <div className="flex items-center gap-1 p-0.5 bg-[#0F172A]/90 border border-white/[0.07] rounded-md overflow-x-auto shadow-inner">
           {CATEGORIES.map((cat) => (
             <button
               key={cat.id}
@@ -337,8 +429,8 @@ export const InputRack: React.FC<InputRackProps> = ({
               onClick={() => setCategory(cat.id)}
               className={`px-2 py-0.5 text-[11px] rounded border transition-all duration-150 whitespace-nowrap shrink-0 ${
                 category === cat.id
-                  ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                  : 'border-transparent text-zinc-400 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                  ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                  : 'border-transparent text-zinc-400 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
               }`}
             >
               {cat.label}
@@ -354,14 +446,14 @@ export const InputRack: React.FC<InputRackProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter inputs..."
-              className="w-32 sm:w-40 pl-7 pr-2 py-0.5 text-[11px] bg-[#06070A]/95 border border-white/10 rounded-md text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#4B85EA]/35 focus:border-[#4B85EA]"
+              className="w-32 sm:w-40 pl-7 pr-2 py-0.5 text-[11px] bg-[#0F172A]/95 border border-white/10 rounded-md text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
             />
           </div>
         </div>
       </div>
 
       {/* Input Grid (Scrolls independently between fixed top and bottom bars, cards never overlap) */}
-      <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-1.5 bg-[#07080C]/70 grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,216px)] auto-rows-[188px] gap-1.5 content-start items-start">
+      <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-1.5 bg-[#07080C]/70 grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,176px)] auto-rows-[176px] gap-1.5 content-start items-start">
         {filteredInputs.map((inp) => {
           const isProgram = inp.id === programId;
           const isPreview = inp.id === previewId;
@@ -373,10 +465,14 @@ export const InputRack: React.FC<InputRackProps> = ({
             (inp.type === 'video' && Boolean(inp.isPlaying)) ||
             (inp.type === 'colorbars' && Boolean(inp.testToneEnabled)) ||
             Boolean(inp.isPlaying);
+          const isCutFlashing =
+            momentaryBtn?.inputId === inp.id && momentaryBtn.kind === 'cut';
+          const isQPlayFlashing =
+            momentaryBtn?.inputId === inp.id && momentaryBtn.kind === 'qplay';
 
           const isDropTarget = dragOverId === inp.id && draggingId !== inp.id;
           const borderClass = isDropTarget
-            ? 'ring-2 ring-sky-400 border-transparent'
+            ? 'ring-2 ring-[#8B5CF6] border-transparent'
             : isProgram
             ? 'ring-2 ring-red-500 border-transparent'
             : isPreview
@@ -410,12 +506,12 @@ export const InputRack: React.FC<InputRackProps> = ({
                   onShiftInputContent(sourceId, inp.id);
                 }
               }}
-              className={`min-w-0 w-full h-[188px] flex flex-col bg-[#0B0D12] border ${borderClass} rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_4px_12px_rgba(0,0,0,0.45)] transition-all duration-150`}
+              className={`min-w-0 w-full h-[176px] flex flex-col bg-[#161B33] border ${borderClass} rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_4px_12px_rgba(0,0,0,0.45)] transition-all duration-150`}
             >
               {/* Dark Cyan Input Header Label Bar */}
-              <div className="h-[28px] shrink-0 flex items-center justify-between px-2 bg-cyan-950 border-b border-cyan-800/60 gap-1">
+              <div className="h-[26px] shrink-0 flex items-center justify-between px-1.5 bg-[#312E81] border-b border-[#334155] gap-1">
                 <div className="flex items-center gap-1 min-w-0 flex-1">
-                  <span className="text-[10px] font-mono-tabular text-cyan-300 shrink-0">
+                  <span className="text-[10px] font-mono-tabular text-[#A78BFA] shrink-0">
                     {String(inp.number).padStart(2, '0')}
                   </span>
                   {renamingId === inp.id ? (
@@ -434,7 +530,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                           setRenameValue('');
                         }
                       }}
-                      className="w-full min-w-0 px-1 py-0.5 text-[11px] bg-zinc-950/90 text-white border border-sky-400/60 rounded focus:outline-none"
+                      className="w-full min-w-0 px-1 py-0.5 text-[11px] bg-zinc-950/90 text-white border border-[#8B5CF6]/65 rounded focus:outline-none"
                     />
                   ) : (
                     <span
@@ -442,7 +538,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                         setRenamingId(inp.id);
                         setRenameValue(inp.name);
                       }}
-                      className="text-[11px] text-cyan-50 truncate"
+                      className="text-[11px] text-[#F8FAFC] truncate"
                       title={`${inp.name} (Right-click for options)`}
                     >
                       {inp.name}
@@ -455,7 +551,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                     onClick={() => onRemoveInput(inp.id)}
                     title="Close Input"
                     aria-label={`Close ${inp.name}`}
-                    className="p-0.5 rounded text-cyan-200 hover:text-white hover:bg-red-600/80 transition-colors shrink-0"
+                    className="p-0.5 rounded text-[#A78BFA] hover:text-white hover:bg-red-600/80 transition-colors shrink-0"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -463,7 +559,7 @@ export const InputRack: React.FC<InputRackProps> = ({
               </div>
 
               {/* Thumbnail Canvas + Right-Side Vertical Audio Level Strip (Fixed height across all input types) */}
-              <div className="h-[108px] shrink-0 flex items-stretch bg-black overflow-hidden">
+              <div className="h-[98px] shrink-0 flex items-stretch bg-black overflow-hidden">
                 <div
                   draggable
                   onDragStart={(e) => {
@@ -527,7 +623,7 @@ export const InputRack: React.FC<InputRackProps> = ({
               </div>
 
               {/* Bottom Control Bar: Left 4x2 Overlays (1-4 top, 5-8 bottom) + Right 3-Column Action Buttons */}
-              <div className="h-[50px] shrink-0 px-1.5 py-1 bg-[#090B0F] border-t border-white/[0.07] flex items-center justify-between gap-1">
+              <div className="h-[50px] shrink-0 px-1 py-1 bg-[#0F172A] border-t border-white/[0.07] flex items-center justify-between gap-1">
                 {/* 8 Overlays arranged 4 on top, 4 below */}
                 <div className="grid grid-cols-4 gap-0.5 shrink-0">
                   {OVERLAY_NUMBERS.map((ch) => {
@@ -540,7 +636,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                         type="button"
                         onClick={() => onAssignAndToggleOverlay(inp.id, ch)}
                         title={`Toggle Overlay ${ch}`}
-                        className={`w-4 h-4 text-[9px] font-mono-tabular rounded border transition-all duration-150 ${
+                        className={`w-3.5 h-3.5 text-[8.5px] font-mono-tabular rounded border transition-all duration-150 ${
                           isAssignedAndOn
                             ? 'bg-amber-600 text-white border-amber-400/60 shadow-sm'
                             : isAssigned
@@ -555,30 +651,42 @@ export const InputRack: React.FC<InputRackProps> = ({
                 </div>
 
                 {/* Action Buttons: Col 1 (Cut over Q.Play), Col 2 (Loop over Duplicate), Col 3 Right Corner (Play over Settings) */}
-                <div className="flex items-center justify-end gap-1 shrink-0">
-                  {/* Column 1: Cut on top of Q.Play */}
-                  <div className="flex flex-col gap-0.5 w-[52px]">
+                <div className="flex items-center justify-end gap-0.5 shrink-0">
+                  {/* Column 1: Momentary Cut on top of Momentary Q.Play (toggle once, never stay on) */}
+                  <div className="flex flex-col gap-0.5 w-[45px]">
                     <button
                       type="button"
-                      onClick={() => onCutToProgram(inp.id)}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        flashMomentary(inp.id, 'cut');
+                        onCutToProgram(inp.id);
+                      }}
                       title="Cut directly to Program"
-                      className={`w-full h-5 px-1 rounded border flex items-center justify-center gap-0.5 text-[9.5px] transition-colors ${
-                        isProgram
-                          ? 'bg-red-600 text-white border-red-400/50'
+                      className={`w-full h-[18px] px-0.5 rounded border flex items-center justify-center gap-0.5 text-[8.5px] transition-colors ${
+                        isCutFlashing
+                          ? 'bg-[#4C1D95] text-white border-[#A78BFA]/70'
                           : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border-white/10'
                       }`}
                     >
-                      <Scissors className="w-2.5 h-2.5" />
+                      <Scissors className="w-2.5 h-2.5 shrink-0" />
                       <span>Cut</span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() => onQuickPlay(inp.id)}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        flashMomentary(inp.id, 'qplay');
+                        onQuickPlay(inp.id);
+                      }}
                       title="Quick Play (Transition directly to Program)"
-                      className="w-full h-5 px-1 rounded bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/30 flex items-center justify-center gap-0.5 text-[9.5px] transition-colors"
+                      className={`w-full h-[18px] px-0.5 rounded border flex items-center justify-center gap-0.5 text-[8.5px] transition-colors ${
+                        isQPlayFlashing
+                          ? 'bg-[#8B5CF6] text-white border-[#A78BFA]'
+                          : 'bg-[#312E81]/80 hover:bg-[#7C3AED] text-[#A78BFA] hover:text-white border-[#8B5CF6]/35'
+                      }`}
                     >
-                      <Zap className="w-2.5 h-2.5" />
+                      <Zap className="w-2.5 h-2.5 shrink-0" />
                       <span>Q.Play</span>
                     </button>
                   </div>
@@ -589,7 +697,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                       type="button"
                       onClick={() => onToggleInputLoop(inp.id)}
                       title={inp.loop ? 'Loop Enabled' : 'Enable Loop'}
-                      className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                      className={`w-[18px] h-[18px] rounded border flex items-center justify-center transition-colors ${
                         inp.loop
                           ? 'bg-violet-600 hover:bg-violet-500 text-white border-violet-400/60 shadow-sm'
                           : 'bg-violet-600/20 hover:bg-violet-600 text-violet-300 hover:text-white border-violet-500/40'
@@ -603,7 +711,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                       onClick={() => onDuplicateInput(inp.id)}
                       title={`Duplicate ${inp.name}`}
                       aria-label={`Duplicate ${inp.name}`}
-                      className="w-5 h-5 rounded border flex items-center justify-center transition-colors bg-cyan-600/20 hover:bg-cyan-600 text-cyan-300 hover:text-white border-cyan-500/40"
+                      className="w-[18px] h-[18px] rounded border flex items-center justify-center transition-colors bg-[#312E81]/85 hover:bg-[#7C3AED] text-[#A78BFA] hover:text-white border-[#8B5CF6]/40"
                     >
                       <Copy className="w-2.5 h-2.5" />
                     </button>
@@ -615,7 +723,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                       type="button"
                       onClick={() => onToggleInputPlay(inp.id)}
                       title={isPlayingActive ? 'Pause' : 'Play'}
-                      className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                      className={`w-[18px] h-[18px] rounded border flex items-center justify-center transition-colors ${
                         isPlayingActive
                           ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400/60 shadow-sm'
                           : 'bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border-emerald-500/40'
@@ -632,7 +740,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                       type="button"
                       onClick={() => onSelectInspect(inp.id)}
                       title="Input Settings (Color, Chroma Key, PTZ, Audio)"
-                      className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                      className={`w-[18px] h-[18px] rounded border flex items-center justify-center transition-colors ${
                         isInspected
                           ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 border-amber-300 shadow-sm'
                           : 'bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-zinc-950 border-amber-400/40'
@@ -650,78 +758,351 @@ export const InputRack: React.FC<InputRackProps> = ({
         {filteredInputs.length === 0 && (
           <div className="col-span-full py-10 text-center text-sm text-zinc-400">
             No inputs match this filter. Click{' '}
-            <span className="text-sky-400">Add Input</span> below to add a source.
+            <span className="text-[#8B5CF6]">Add Input</span> below to add a source.
           </div>
         )}
+          </div>
+        </div>
+
+        {/* Audio Mixer & Studio Tools Dock sits beside the Input Cards and above the Add Input bottom panel */}
+        {rightDock}
       </div>
 
-      {/* Bottom Bar below inputs: Fixed at bottom with Add Input + Stream/Record/External on left side */}
-      <div className="shrink-0 px-2 py-1 bg-[#0D0F14]/95 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-1.5">
+      {/* Full-Width Bottom Panel (Add Input, Stream, Record, External, Bible, Songs, Performance) — never pushed by StudioDock */}
+      <div className="shrink-0 relative z-20 px-2 py-1 bg-[#161B33]/95 backdrop-blur-md border border-white/[0.09] rounded-lg flex flex-wrap items-center justify-between gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_6px_18px_rgba(0,0,0,0.45)]">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={onOpenAddModal}
-            className="px-2.5 py-1 text-[11px] bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md active:translate-y-px text-white rounded-md border border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0"
+            className="px-2.5 py-1 text-[11px] bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md active:translate-y-px text-white rounded-md border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0"
           >
             <Plus className="w-3 h-3" />
             <span>Add Input</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleStreaming}
-            className={`px-2.5 py-1 text-[11px] rounded-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
-              isStreaming || mainStreamState === 'connecting'
-                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
-            }`}
-          >
-            <Radio className="w-3 h-3" />
-            <span className="font-mono-tabular">
-              {mainStreamState === 'connecting'
-                ? 'Connecting...'
-                : isStreaming
-                ? `LIVE ${formatTimer(streamSeconds)}`
-                : 'Stream'}
-            </span>
-          </button>
+          {/* Stream Split Control: Stream + Stream 1..4 Dropdown + Settings Gear */}
+          <div ref={streamMenuRef} className="relative flex items-stretch shrink-0">
+            {(() => {
+              const activeSlot =
+                streamSlots.find((s) => s.id === activeStreamSlotId) || streamSlots[0];
+              const activeLabel = activeSlot?.destinationName?.trim() || 'Stream 1';
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={onToggleStreaming}
+                    title={`Stream to ${activeLabel}`}
+                    className={`px-2.5 py-1 text-[11px] rounded-l-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap ${
+                      isStreaming || mainStreamState === 'connecting'
+                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                        : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                    }`}
+                  >
+                    <Radio className="w-3 h-3" />
+                    <span className="font-mono-tabular">
+                      {mainStreamState === 'connecting'
+                        ? 'Connecting...'
+                        : isStreaming
+                        ? `LIVE ${formatTimer(streamSeconds)}`
+                        : 'Stream'}
+                    </span>
+                  </button>
 
-          <button
-            type="button"
-            onClick={onToggleRecording}
-            className={`px-2.5 py-1 text-[11px] rounded-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
-              isRecording
-                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
-            }`}
-          >
-            {isRecording ? (
-              <Square className="w-2.5 h-2.5 fill-current" />
-            ) : (
-              <Disc className="w-3 h-3" />
-            )}
-            <span className="font-mono-tabular">
-              {isRecording ? `REC ${formatTimer(recordingSeconds)}` : 'Record'}
-            </span>
-          </button>
+                  <button
+                    type="button"
+                    onClick={() => setStreamMenuOpen((o) => !o)}
+                    title="Select Stream Channel (Stream 1–4)"
+                    aria-label="Select Stream Channel"
+                    aria-expanded={streamMenuOpen}
+                    className={`px-1.5 py-1 text-[11px] border-y border-r flex items-center justify-center transition-all duration-150 ${
+                      streamMenuOpen
+                        ? 'bg-[#4C1D95]/85 text-white border-[#8B5CF6]/55'
+                        : 'bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45'
+                    }`}
+                  >
+                    <ChevronDown className="w-3 h-3" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenStreamSettings(activeSlot?.id)}
+                    title="Configure Stream Settings"
+                    aria-label="Configure Stream Settings"
+                    className="px-1.5 py-1 text-[11px] rounded-r-md border-y border-r bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45 flex items-center justify-center transition-all duration-150"
+                  >
+                    <Settings className="w-3 h-3" />
+                  </button>
+
+                  {streamMenuOpen && (
+                    <div className="absolute bottom-full left-0 mb-1.5 w-64 z-50 bg-[#161B33]/98 backdrop-blur-xl border border-white/15 rounded-lg shadow-[0_14px_38px_rgba(0,0,0,0.8)] overflow-hidden py-1">
+                      <div className="px-2.5 py-1 border-b border-white/[0.08] flex items-center justify-between text-[10px] tracking-wider uppercase text-zinc-400">
+                        <span>Stream Channels</span>
+                        <span className="text-zinc-500">1 – 4</span>
+                      </div>
+                      {streamSlots.map((slot) => {
+                        const selected = slot.id === activeSlot?.id;
+                        const defaultName = `Stream ${slot.slotNumber}`;
+                        const displayName = slot.destinationName.trim() || defaultName;
+                        const isCustomized = displayName !== defaultName;
+                        const subtitle = slot.rtmpUrl.trim()
+                          ? slot.rtmpUrl.trim()
+                          : slot.whipUrl?.trim()
+                          ? slot.whipUrl.trim()
+                          : 'Click gear to configure destination';
+                        return (
+                          <div
+                            key={slot.id}
+                            className={`flex items-center justify-between gap-1 px-2 py-1.5 transition-colors ${
+                              selected
+                                ? 'bg-[#312E81]/75 text-white'
+                                : 'text-zinc-200 hover:bg-[#312E81]/45 hover:text-white'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectStreamSlot(slot.id);
+                                setStreamMenuOpen(false);
+                              }}
+                              className="flex-1 min-w-0 text-left flex items-center gap-2 text-xs"
+                            >
+                              <span className="w-4 h-4 rounded bg-zinc-900/90 border border-white/10 text-[10px] font-mono-tabular text-[#A78BFA] flex items-center justify-center shrink-0">
+                                {slot.slotNumber}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-semibold flex items-center gap-1.5">
+                                  <span className="truncate">{displayName}</span>
+                                  {isCustomized && (
+                                    <span className="text-[9.5px] text-zinc-400 font-normal shrink-0">
+                                      (S{slot.slotNumber})
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-zinc-400 truncate">{subtitle}</div>
+                              </div>
+                              {selected && (
+                                <Check className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectStreamSlot(slot.id);
+                                setStreamMenuOpen(false);
+                                onOpenStreamSettings(slot.id);
+                              }}
+                              title={`Configure ${displayName}`}
+                              className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10 shrink-0"
+                            >
+                              <Settings className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+
+          {/* Record Split Control: Record + Recording Settings Gear */}
+          <div className="flex items-stretch shrink-0">
+            <button
+              type="button"
+              onClick={onToggleRecording}
+              className={`px-2.5 py-1 text-[11px] rounded-l-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap ${
+                isRecording
+                  ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+              }`}
+            >
+              {isRecording ? (
+                <Square className="w-2.5 h-2.5 fill-current" />
+              ) : (
+                <Disc className="w-3 h-3" />
+              )}
+              <span className="font-mono-tabular">
+                {isRecording ? `REC ${formatTimer(recordingSeconds)}` : 'Record'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenRecordSettings}
+              title="Configure Recording Format, Type, Resolution & Storage"
+              aria-label="Configure Recording Settings"
+              className="px-1.5 py-1 text-[11px] rounded-r-md border-y border-r bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45 flex items-center justify-center transition-all duration-150"
+            >
+              <Settings className="w-3 h-3" />
+            </button>
+          </div>
 
           <button
             type="button"
             onClick={onToggleExternal}
             className={`px-2.5 py-1 text-[11px] rounded-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
               isExternalOpen
-                ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:text-white hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
             }`}
           >
             <MonitorUp className="w-3 h-3" />
             <span>External</span>
           </button>
+
+          {/* Bible Scripture Studio Split Control: Bible toggles window + Live Icon (Blue highlight ONLY on Live icon) */}
+          <div className="flex items-stretch shrink-0">
+            <button
+              type="button"
+              onClick={onOpenBible}
+              aria-pressed={isBibleWindowOpen}
+              title={
+                isBibleWindowOpen
+                  ? 'Close Bible Scripture Studio'
+                  : bibleLabel
+                  ? `Open Bible Scripture Studio (${bibleLabel})`
+                  : 'Open Bible Scripture Studio'
+              }
+              className={`px-2.5 py-1 text-[11px] rounded-l-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
+                isBibleWindowOpen
+                  ? 'bg-zinc-900 text-white border-white/25 hover:bg-[#312E81]/70 hover:border-[#8B5CF6]/45'
+                  : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+              }`}
+            >
+              <BookOpen className="w-3 h-3 text-[#A78BFA]" />
+              <span>Bible</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleBibleLive}
+              aria-pressed={isBibleActive}
+              title={
+                isBibleActive
+                  ? 'Turn Bible Live Input Off'
+                  : 'Turn Bible Live Input On (Auto-adds Bible input card without going straight to Program)'
+              }
+              aria-label={isBibleActive ? 'Turn Bible Live Input Off' : 'Turn Bible Live Input On'}
+              className={`px-1.5 py-1 text-[11px] rounded-r-md border-y border-r flex items-center justify-center transition-all duration-150 shrink-0 ${
+                isBibleActive
+                  ? 'bg-[#312E81]/95 hover:bg-[#4C1D95] text-[#A78BFA] border-[#8B5CF6]/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_0_10px_rgba(139,92,246,0.35)]'
+                  : 'bg-zinc-950/90 text-zinc-400 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45'
+              }`}
+            >
+              <Radio
+                className={`w-3 h-3 ${
+                  isBibleActive ? 'text-[#A78BFA]' : 'text-zinc-400'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Songs / Lyrics Studio Split Control: Songs toggles window + Live Icon (Blue highlight ONLY on Live icon) */}
+          <div className="flex items-stretch shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSongs}
+              aria-pressed={isSongsWindowOpen}
+              title={
+                isSongsWindowOpen
+                  ? 'Close Songs & Lyrics Studio'
+                  : songsLabel
+                  ? `Open Songs & Lyrics Studio (${songsLabel})`
+                  : 'Open Songs & Lyrics Studio'
+              }
+              className={`px-2.5 py-1 text-[11px] rounded-l-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
+                isSongsWindowOpen
+                  ? 'bg-zinc-900 text-white border-white/25 hover:bg-[#312E81]/70 hover:border-[#8B5CF6]/45'
+                  : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+              }`}
+            >
+              <Music className="w-3 h-3 text-[#A78BFA]" />
+              <span>Songs</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleSongsLive}
+              aria-pressed={isSongsActive}
+              title={
+                isSongsActive
+                  ? 'Turn Songs Live Input Off'
+                  : 'Turn Songs Live Input On (Auto-adds Songs & Lyrics input card without going straight to Program)'
+              }
+              aria-label={isSongsActive ? 'Turn Songs Live Input Off' : 'Turn Songs Live Input On'}
+              className={`px-1.5 py-1 text-[11px] rounded-r-md border-y border-r flex items-center justify-center transition-all duration-150 shrink-0 ${
+                isSongsActive
+                  ? 'bg-[#312E81]/95 hover:bg-[#4C1D95] text-[#A78BFA] border-[#8B5CF6]/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_0_10px_rgba(139,92,246,0.35)]'
+                  : 'bg-zinc-950/90 text-zinc-400 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45'
+              }`}
+            >
+              <Radio
+                className={`w-3 h-3 ${
+                  isSongsActive ? 'text-[#A78BFA]' : 'text-zinc-400'
+                }`}
+              />
+            </button>
+          </div>
         </div>
 
-        <span className="text-[10.5px] font-mono-tabular text-zinc-400">
-          {filteredInputs.length} / {inputs.length} Inputs
-        </span>
+        <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-mono-tabular">
+          <div
+            title="Live System Performance & Output Telemetry"
+            className="flex items-center gap-2 px-2 py-0.5 rounded-md bg-zinc-950/85 border border-white/[0.08] text-zinc-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]"
+          >
+            <span className="inline-flex items-center gap-1">
+              <span className="text-zinc-500">CPU</span>
+              <span
+                className={
+                  systemPerformance.cpuPercent >= 85
+                    ? 'text-red-400'
+                    : systemPerformance.cpuPercent >= 65
+                    ? 'text-amber-400'
+                    : 'text-emerald-400'
+                }
+              >
+                {systemPerformance.cpuPercent}%
+              </span>
+            </span>
+            <span className="text-zinc-700">|</span>
+            <span className="inline-flex items-center gap-1">
+              <span className="text-zinc-500">MEM</span>
+              <span
+                className={
+                  systemPerformance.memPercent >= 85
+                    ? 'text-red-400'
+                    : systemPerformance.memPercent >= 65
+                    ? 'text-amber-400'
+                    : 'text-[#8B5CF6]'
+                }
+              >
+                {systemPerformance.memPercent}%
+              </span>
+            </span>
+            <span className="text-zinc-700">|</span>
+            <span className="inline-flex items-center gap-1">
+              <span className="text-zinc-500">GPU</span>
+              <span
+                className={
+                  systemPerformance.gpuPercent >= 85
+                    ? 'text-red-400'
+                    : systemPerformance.gpuPercent >= 65
+                    ? 'text-amber-400'
+                    : 'text-[#A78BFA]'
+                }
+              >
+                {systemPerformance.gpuPercent}%
+              </span>
+            </span>
+            <span className="text-zinc-700">|</span>
+            <span className="text-zinc-200">{systemPerformance.resolution}</span>
+            <span className="text-zinc-700">·</span>
+            <span className="text-emerald-400">{systemPerformance.fps} FPS</span>
+          </div>
+
+          <span className="text-zinc-400 whitespace-nowrap">
+            {filteredInputs.length} / {inputs.length} Inputs
+          </span>
+        </div>
       </div>
 
       {/* Right-Click Context Menu */}
@@ -732,7 +1113,7 @@ export const InputRack: React.FC<InputRackProps> = ({
           className="fixed z-50 w-56 py-1.5 bg-zinc-900/95 backdrop-blur-md border border-white/15 rounded-xl shadow-2xl shadow-black/75 text-xs text-zinc-200 select-none"
         >
           <div className="px-3 py-1.5 border-b border-white/[0.08] flex items-center gap-1.5">
-            <span className="text-[10px] font-mono-tabular text-cyan-300 shrink-0">
+            <span className="text-[10px] font-mono-tabular text-[#A78BFA] shrink-0">
               #{String(contextInput.number).padStart(2, '0')}
             </span>
             <span className="truncate text-white">{contextInput.name}</span>
@@ -769,9 +1150,9 @@ export const InputRack: React.FC<InputRackProps> = ({
                 onQuickPlay(contextInput.id);
                 setContextMenu(null);
               }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-sky-600/20 hover:text-sky-300 text-left transition-colors"
+              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#312E81]/85 hover:text-[#A78BFA] text-left transition-colors"
             >
-              <Zap className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <Zap className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0" />
               <span>Quick Play</span>
             </button>
           </div>
@@ -783,9 +1164,9 @@ export const InputRack: React.FC<InputRackProps> = ({
                 onDuplicateInput(contextInput.id);
                 setContextMenu(null);
               }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-sky-600/25 hover:text-white text-left transition-colors"
+              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#312E81]/85 hover:text-white text-left transition-colors"
             >
-              <Copy className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <Copy className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0" />
               <span>Duplicate Input</span>
             </button>
 
@@ -876,7 +1257,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                 >
                   {contextInput.audio.muted ? (
                     <>
-                      <Volume2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <Volume2 className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0" />
                       <span>Unmute Audio</span>
                     </>
                   ) : (
@@ -892,9 +1273,9 @@ export const InputRack: React.FC<InputRackProps> = ({
                     onToggleInputPfl(contextInput.id);
                     setContextMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#14326B]/40 hover:text-white text-left transition-colors"
+                  className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#312E81]/40 hover:text-white text-left transition-colors"
                 >
-                  <Headphones className="w-3.5 h-3.5 text-[#74ACFF] shrink-0" />
+                  <Headphones className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
                   <span>{contextInput.audio.pfl ? 'Disable PFL Cue' : 'Toggle PFL Cue'}</span>
                 </button>
               </>
@@ -910,9 +1291,9 @@ export const InputRack: React.FC<InputRackProps> = ({
                     onAssignStingerSource(contextInput.id);
                     setContextMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#14326B]/40 hover:text-white text-left transition-colors"
+                  className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#312E81]/40 hover:text-white text-left transition-colors"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-[#74ACFF] shrink-0" />
+                  <Sparkles className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
                   <span>
                     {stingerInputId === contextInput.id
                       ? 'Assigned as Stinger Source'

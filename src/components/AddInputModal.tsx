@@ -23,6 +23,7 @@ import {
   Video,
   PenTool,
   Upload,
+  Pencil,
 } from 'lucide-react';
 import { BroadcastInput, InputType, TitleTemplate } from '../types/broadcast';
 import {
@@ -56,12 +57,28 @@ export type AddInputKind =
   | 'zoom'
   | 'telestrator';
 
+export interface CameraAddOptions {
+  inputSource: string;
+  resolution: string;
+  frameRate: string;
+  videoFormat: string;
+  audioDevice: string;
+  audioInput: string;
+  audioFormat: string;
+  useVmr: boolean;
+}
+
 interface AddInputModalProps {
   open: boolean;
   onClose: () => void;
   existingInputs: BroadcastInput[];
   nextNumber: number;
-  onAddWebcam: (deviceId: string, label: string, inputNumber?: number) => Promise<void>;
+  onAddWebcam: (
+    deviceId: string,
+    label: string,
+    inputNumber?: number,
+    cameraOptions?: CameraAddOptions
+  ) => Promise<void>;
   onAddAudioInput: (deviceId: string, label: string, inputNumber?: number) => Promise<void>;
   onAddScreenShare: (inputNumber?: number) => Promise<void>;
   onAddMediaFile: (
@@ -159,6 +176,17 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
   const [delaySeconds, setDelaySeconds] = useState<number>(3);
   const [ndiMode, setNdiMode] = useState<'desktop' | 'ndi'>('desktop');
 
+  // Camera reference details state
+  const [editingCameraName, setEditingCameraName] = useState(false);
+  const [camUseVmr, setCamUseVmr] = useState(false);
+  const [camInputPort, setCamInputPort] = useState('');
+  const [camResolution, setCamResolution] = useState('1920x1080');
+  const [camFrameRate, setCamFrameRate] = useState('PAL 25p');
+  const [camVideoFormat, setCamVideoFormat] = useState('Default');
+  const [camAudioDevice, setCamAudioDevice] = useState('builtin');
+  const [camAudioInput, setCamAudioInput] = useState('Default');
+  const [camAudioFormat, setCamAudioFormat] = useState('');
+
   useEffect(() => {
     if (!open) return;
     setInputNumber(nextNumber);
@@ -251,8 +279,21 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
         case 'camera': {
           setBusy(true);
           const dev = videoDevices.find((d) => d.deviceId === selectedCamId);
-          await onAddWebcam(selectedCamId, dev?.label || `Camera ${inputNumber}`, inputNumber);
+          const resolvedLabel =
+            customName.trim() || dev?.label || `Camera ${inputNumber}`;
+          await onAddWebcam(selectedCamId, resolvedLabel, inputNumber, {
+            inputSource: camInputPort || 'Default',
+            resolution: camResolution,
+            frameRate: camFrameRate,
+            videoFormat: camVideoFormat,
+            audioDevice: camAudioDevice,
+            audioInput: camAudioInput,
+            audioFormat: camAudioFormat,
+            useVmr: camUseVmr,
+          });
           setBusy(false);
+          setEditingCameraName(false);
+          setCustomName('');
           onClose();
           return;
         }
@@ -375,14 +416,14 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl bg-[#0D0F14]/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.8)] flex flex-col max-h-[90vh]">
+      <div className="w-full max-w-4xl bg-[#161B33]/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.8)] flex flex-col max-h-[90vh]">
         {/* Modal Header (Dark Studio Theme) */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-3 bg-[#12151C] border-b border-white/[0.08]">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3 bg-[#1E1B4B] border-b border-white/[0.08]">
           <h2 className="text-base font-display text-white">Input Select · Add Broadcast Source</h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-[#14326B]/70 transition-colors"
+            className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-[#312E81]/70 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -391,7 +432,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
         {/* Two-Column Body */}
         <div className="flex-1 min-h-0 grid grid-cols-[210px_1fr]">
           {/* Left Vertical List of All 21 Reference Inputs */}
-          <nav className="bg-[#07090D] border-r border-white/[0.07] p-2 overflow-y-auto studio-scroll flex flex-col gap-0.5">
+          <nav className="bg-[#0F172A] border-r border-white/[0.07] p-2 overflow-y-auto studio-scroll flex flex-col gap-0.5">
             {INPUT_MENU.map((item) => {
               const Icon = item.icon;
               const active = selectedKind === item.id;
@@ -403,11 +444,12 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                     setSelectedKind(item.id);
                     resetFiles();
                     setCustomName('');
+                    setEditingCameraName(false);
                   }}
                   className={`flex items-center gap-2.5 px-2.5 py-1.5 text-xs rounded-lg border text-left transition-all shrink-0 ${
                     active
-                      ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                      : 'border-transparent text-zinc-300 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                      ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                      : 'border-transparent text-zinc-300 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -418,11 +460,11 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
           </nav>
 
           {/* Right Configuration Panel */}
-          <div className="flex flex-col justify-between min-h-0 overflow-y-auto studio-scroll p-5 gap-4 bg-[#0B0D12]">
+          <div className="flex flex-col justify-between min-h-0 overflow-y-auto studio-scroll p-5 gap-4 bg-[#161B33]">
             <div className="space-y-4">
               {/* Top instruction banner */}
-              <div className="px-3.5 py-2.5 bg-[#07090D] border border-white/[0.08] rounded-lg">
-                <div className="text-xs text-[#74ACFF]">{currentMeta.label}</div>
+              <div className="px-3.5 py-2.5 bg-[#0F172A] border border-white/[0.08] rounded-lg">
+                <div className="text-xs text-[#A78BFA]">{currentMeta.label}</div>
                 <p className="text-xs text-zinc-300 mt-0.5">{currentMeta.prompt}</p>
               </div>
 
@@ -442,7 +484,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                     <div className="flex-1 px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-zinc-200 truncate">
                       {singleFile ? singleFile.name : `No ${currentMeta.label} file selected (click Browse)`}
                     </div>
-                    <label className="cursor-pointer px-3.5 py-2 text-xs bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 shrink-0 transition-all">
+                    <label className="cursor-pointer px-3.5 py-2 text-xs bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 shrink-0 transition-all">
                       <Upload className="w-3.5 h-3.5" />
                       <span>Browse</span>
                       <input
@@ -470,7 +512,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setSingleFile(null)}
-                        className="px-3 py-2 text-xs bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
+                        className="px-3 py-2 text-xs bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
                       >
                         Clear
                       </button>
@@ -484,7 +526,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                           type="checkbox"
                           checked={alphaChannel}
                           onChange={(e) => setAlphaChannel(e.target.checked)}
-                          className="accent-sky-500"
+                          className="accent-[#8B5CF6]"
                         />
                         <span>Video contains Alpha Channel</span>
                       </label>
@@ -493,7 +535,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                           type="checkbox"
                           checked={interlaced}
                           onChange={(e) => setInterlaced(e.target.checked)}
-                          className="accent-sky-500"
+                          className="accent-[#8B5CF6]"
                         />
                         <span>Video is Interlaced</span>
                       </label>
@@ -552,7 +594,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <label className="cursor-pointer px-3.5 py-2 text-xs bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 transition-all">
+                    <label className="cursor-pointer px-3.5 py-2 text-xs bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 transition-all">
                       <Upload className="w-3.5 h-3.5" />
                       <span>Browse Files</span>
                       <input
@@ -574,7 +616,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setMultiFiles([])}
-                        className="px-3 py-2 text-xs bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
+                        className="px-3 py-2 text-xs bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
                       >
                         Clear ({multiFiles.length})
                       </button>
@@ -602,20 +644,195 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
 
               {/* CAMERA */}
               {selectedKind === 'camera' && (
-                <div>
-                  <label className="block text-xs text-zinc-300 mb-1.5">Select Video Device</label>
-                  <select
-                    value={selectedCamId}
-                    onChange={(e) => setSelectedCamId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
-                  >
-                    {videoDevices.length === 0 && <option value="">Default System Camera</option>}
-                    {videoDevices.map((d, idx) => (
-                      <option key={d.deviceId || idx} value={d.deviceId}>
-                        {d.label || `Camera Device ${idx + 1}`}
-                      </option>
-                    ))}
-                  </select>
+                <div className="space-y-4">
+                  <div className="grid grid-cols-[105px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5">
+                    {/* Camera Row + Edit Pencil + Use VMR */}
+                    <label className="text-xs font-semibold text-zinc-200 text-right">
+                      Camera:
+                    </label>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {editingCameraName ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={customName}
+                          onChange={(e) => setCustomName(e.target.value)}
+                          placeholder={
+                            videoDevices.find((d) => d.deviceId === selectedCamId)?.label ||
+                            `Camera ${inputNumber}`
+                          }
+                          className="flex-1 min-w-0 px-3 py-1.5 text-xs bg-zinc-950/90 border border-[#8B5CF6]/60 rounded-lg text-white placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35"
+                        />
+                      ) : (
+                        <select
+                          value={selectedCamId}
+                          onChange={(e) => setSelectedCamId(e.target.value)}
+                          className="flex-1 min-w-0 px-3 py-1.5 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
+                        >
+                          {videoDevices.length === 0 && (
+                            <option value="">Default System Camera</option>
+                          )}
+                          {videoDevices.map((d, idx) => (
+                            <option key={d.deviceId || idx} value={d.deviceId}>
+                              {d.label || `Camera Device ${idx + 1}`}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setEditingCameraName((v) => !v)}
+                        title={editingCameraName ? 'Select Camera Device' : 'Edit Camera Name'}
+                        className={`p-1.5 rounded-lg border transition-all shrink-0 ${
+                          editingCameraName
+                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                            : 'bg-zinc-900/90 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45'
+                        }`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer select-none pl-3 justify-self-end">
+                      <input
+                        type="checkbox"
+                        checked={camUseVmr}
+                        onChange={(e) => setCamUseVmr(e.target.checked)}
+                        className="accent-[#8B5CF6] rounded"
+                      />
+                      <span>Use VMR</span>
+                    </label>
+
+                    {/* Input Row */}
+                    <label className="text-xs text-zinc-300 text-right">Input:</label>
+                    <select
+                      value={camInputPort}
+                      onChange={(e) => setCamInputPort(e.target.value)}
+                      className="px-3 py-1.5 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
+                    >
+                      <option value="">Default</option>
+                      <option value="HDMI">HDMI</option>
+                      <option value="SDI">SDI</option>
+                      <option value="USB Capture">USB Capture</option>
+                      <option value="Composite">Composite</option>
+                      <option value="S-Video">S-Video</option>
+                    </select>
+                    <div />
+
+                    {/* Resolution Row */}
+                    <label className="text-xs text-zinc-300 text-right">Resolution:</label>
+                    <select
+                      value={camResolution}
+                      onChange={(e) => setCamResolution(e.target.value)}
+                      className="px-3 py-1.5 text-xs font-mono-tabular bg-zinc-950/90 border border-white/10 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
+                    >
+                      <option value="426x240">426x240 (240p)</option>
+                      <option value="640x360">640x360 (360p)</option>
+                      <option value="640x480">640x480 (VGA)</option>
+                      <option value="854x480">854x480 (480p SD)</option>
+                      <option value="960x540">960x540 (540p qHD)</option>
+                      <option value="1280x720">1280x720 (720p HD)</option>
+                      <option value="1600x900">1600x900 (900p HD+)</option>
+                      <option value="1920x1080">1920x1080 (1080p Full HD)</option>
+                      <option value="2560x1440">2560x1440 (1440p 2K QHD)</option>
+                      <option value="3840x2160">3840x2160 (2160p 4K UHD)</option>
+                    </select>
+                    <div />
+
+                    {/* Frame Rate Row */}
+                    <label className="text-xs text-zinc-300 text-right">Frame Rate:</label>
+                    <select
+                      value={camFrameRate}
+                      onChange={(e) => setCamFrameRate(e.target.value)}
+                      className="px-3 py-1.5 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
+                    >
+                      <option value="PAL 25p">PAL 25p</option>
+                      <option value="PAL 50p">PAL 50p</option>
+                      <option value="NTSC 29.97p">NTSC 29.97p</option>
+                      <option value="NTSC 30p">NTSC 30p</option>
+                      <option value="NTSC 59.94p">NTSC 59.94p</option>
+                      <option value="NTSC 60p">NTSC 60p</option>
+                      <option value="24p">24p</option>
+                      <option value="23.98p">23.98p</option>
+                    </select>
+                    <div />
+                  </div>
+
+                  {/* Secondary Format & Audio Group */}
+                  <div className="pt-2 border-t border-white/[0.06] grid grid-cols-[105px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5">
+                    <label className="text-xs text-zinc-300 text-right">Video Format:</label>
+                    <select
+                      value={camVideoFormat}
+                      onChange={(e) => setCamVideoFormat(e.target.value)}
+                      className="px-3 py-1.5 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
+                    >
+                      <option value="Default">Default</option>
+                      <option value="MJPG">MJPG</option>
+                      <option value="YUY2">YUY2</option>
+                      <option value="NV12">NV12</option>
+                      <option value="UYVY">UYVY</option>
+                      <option value="RGB24">RGB24</option>
+                      <option value="RGB32">RGB32</option>
+                      <option value="H264">H264</option>
+                    </select>
+                    <div />
+
+                    <label className="text-xs text-zinc-300 text-right">Audio Device:</label>
+                    <select
+                      value={camAudioDevice}
+                      onChange={(e) => setCamAudioDevice(e.target.value)}
+                      className="px-3 py-1.5 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
+                    >
+                      <option value="builtin">Built In Audio</option>
+                      <option value="none">None</option>
+                      {audioDevices.map((d, idx) => (
+                        <option key={d.deviceId || idx} value={d.deviceId}>
+                          {d.label || `Audio Device ${idx + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                    <div />
+
+                    <label
+                      className={`text-xs text-right ${
+                        camAudioDevice === 'none' ? 'text-zinc-500' : 'text-zinc-300'
+                      }`}
+                    >
+                      Audio Input:
+                    </label>
+                    <select
+                      value={camAudioInput}
+                      onChange={(e) => setCamAudioInput(e.target.value)}
+                      disabled={camAudioDevice === 'none'}
+                      className="px-3 py-1.5 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white disabled:opacity-45 disabled:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
+                    >
+                      <option value="Default">Default</option>
+                      <option value="Microphone">Microphone</option>
+                      <option value="Line In">Line In</option>
+                      <option value="Embedded HDMI/SDI">Embedded HDMI / SDI</option>
+                    </select>
+                    <div />
+
+                    <label
+                      className={`text-xs text-right ${
+                        camAudioDevice === 'none' ? 'text-zinc-500' : 'text-zinc-300'
+                      }`}
+                    >
+                      Audio Format:
+                    </label>
+                    <select
+                      value={camAudioFormat}
+                      onChange={(e) => setCamAudioFormat(e.target.value)}
+                      disabled={camAudioDevice === 'none'}
+                      className="px-3 py-1.5 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white disabled:opacity-45 disabled:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
+                    >
+                      <option value="">Default</option>
+                      <option value="48000-16-stereo">48000 Hz 16-bit Stereo</option>
+                      <option value="44100-16-stereo">44100 Hz 16-bit Stereo</option>
+                      <option value="48000-24-stereo">48000 Hz 24-bit Stereo</option>
+                      <option value="48000-16-mono">48000 Hz 16-bit Mono</option>
+                    </select>
+                    <div />
+                  </div>
                 </div>
               )}
 
@@ -647,8 +864,8 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                       onClick={() => setNdiMode('desktop')}
                       className={`p-3 rounded-lg border text-left text-xs transition-all ${
                         ndiMode === 'desktop'
-                          ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md border-[#4B85EA]/50 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                          : 'bg-zinc-950/80 border-white/10 text-zinc-300 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                          ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md border-[#8B5CF6]/50 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          : 'bg-zinc-950/80 border-white/10 text-zinc-300 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                       }`}
                     >
                       <div>Desktop / Window Capture</div>
@@ -659,8 +876,8 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                       onClick={() => setNdiMode('ndi')}
                       className={`p-3 rounded-lg border text-left text-xs transition-all ${
                         ndiMode === 'ndi'
-                          ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md border-[#4B85EA]/50 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                          : 'bg-zinc-950/80 border-white/10 text-zinc-300 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                          ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md border-[#8B5CF6]/50 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          : 'bg-zinc-950/80 border-white/10 text-zinc-300 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                       }`}
                     >
                       <div>NDI Network Source</div>
@@ -771,7 +988,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                         });
                         onClose();
                       }}
-                      className="px-3 py-2 text-xs bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#4B85EA]/45 transition-all"
+                      className="px-3 py-2 text-xs bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#8B5CF6]/45 transition-all"
                     >
                       Add SMPTE Colour Bars
                     </button>
@@ -785,7 +1002,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                         style={{ backgroundColor: hex }}
                         className={`w-7 h-7 rounded-md border ${
                           solidColor.toLowerCase() === hex.toLowerCase()
-                            ? 'ring-2 ring-sky-400 border-white'
+                            ? 'ring-2 ring-[#8B5CF6] border-white'
                             : 'border-white/20'
                         }`}
                         title={hex}
@@ -882,7 +1099,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-1.5 text-xs bg-zinc-800 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
+                  className="px-4 py-1.5 text-xs bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
                 >
                   Cancel
                 </button>
@@ -890,7 +1107,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={handleConfirm}
-                  className="px-5 py-1.5 text-xs bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md disabled:opacity-50 text-white rounded-lg border border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all"
+                  className="px-5 py-1.5 text-xs bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md disabled:opacity-50 text-white rounded-lg border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all"
                 >
                   {busy ? 'Adding...' : 'OK'}
                 </button>

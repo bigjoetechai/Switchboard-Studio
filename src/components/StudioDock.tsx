@@ -12,8 +12,12 @@ import {
   ChevronRight,
   Headphones,
   Pipette,
+  X,
 } from 'lucide-react';
 import {
+  AudioBusId,
+  AudioBusRouting,
+  AudioBusState,
   AudioMasterSettings,
   BroadcastInput,
   DuckRole,
@@ -22,9 +26,11 @@ import {
   OverlayChannelState,
   OverlayPlacement,
 } from '../types/broadcast';
-import { inputHasAudio } from '../data/initialStudio';
+import { DEFAULT_AUDIO_BUSES, inputHasAudio } from '../data/initialStudio';
 
 export type DockTab = 'mixer' | 'color' | 'overlays' | 'layers';
+
+const AUDIO_BUS_IDS: AudioBusId[] = ['A', 'B', 'C', 'D'];
 
 interface StudioDockProps {
   isOpen: boolean;
@@ -47,6 +53,7 @@ interface StudioDockProps {
   onToggleOverlay: (ch: OverlayChannelNumber) => void;
   audioMasterSettings: AudioMasterSettings;
   onUpdateAudioMasterSettings: (patch: Partial<AudioMasterSettings>) => void;
+  onOpenAudioBuses?: () => void;
   duckingActive?: boolean;
   limiterReductionDb?: number;
   onClearAllPfl?: () => void;
@@ -60,11 +67,191 @@ function gainToDb(v: number): string {
   return `${db >= 0 ? '+' : ''}${db.toFixed(1)} dB`;
 }
 
-const DOCK_TABS: { id: DockTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'mixer', label: 'Audio Mixer', icon: Volume2 },
-  { id: 'color', label: 'Color & Key', icon: Sparkles },
-  { id: 'overlays', label: 'Overlays & Titles', icon: Layers },
-  { id: 'layers', label: 'MultiView', icon: LayoutGrid },
+interface VerticalFaderProps {
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  muted?: boolean;
+  isMaster?: boolean;
+  ariaLabel: string;
+  onChange: (value: number) => void;
+  onReset?: () => void;
+}
+
+const VerticalFader: React.FC<VerticalFaderProps> = ({
+  value,
+  min = 0,
+  max = 1.5,
+  step = 0.01,
+  muted = false,
+  isMaster = false,
+  ariaLabel,
+  onChange,
+  onReset,
+}) => {
+  const trackRef = React.useRef<HTMLDivElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const ratio = Math.max(0, Math.min(1, (value - min) / (max - min)));
+  const unityRatio = Math.max(0, Math.min(1, (1.0 - min) / (max - min)));
+
+  const updateFromClientY = (clientY: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const norm = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
+    const raw = min + norm * (max - min);
+    const snapped = Math.round(raw / step) * step;
+    onChange(Number(Math.max(min, Math.min(max, snapped)).toFixed(4)));
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragging(true);
+    updateFromClientY(e.clientY);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    updateFromClientY(e.clientY);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragging) {
+      setDragging(false);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    let next = value;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') next = value + step * 5;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') next = value - step * 5;
+    else if (e.key === 'PageUp') next = value + step * 15;
+    else if (e.key === 'PageDown') next = value - step * 15;
+    else if (e.key === 'Home') next = max;
+    else if (e.key === 'End') next = min;
+    else return;
+    e.preventDefault();
+    onChange(Number(Math.max(min, Math.min(max, next)).toFixed(4)));
+  };
+
+  return (
+    <div
+      ref={trackRef}
+      role="slider"
+      tabIndex={0}
+      aria-label={ariaLabel}
+      aria-orientation="vertical"
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={Number(value.toFixed(2))}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onDoubleClick={onReset}
+      onKeyDown={handleKeyDown}
+      title="Drag vertically to adjust gain · Double-click for 0.0 dB"
+      className="relative w-7 h-full min-h-[118px] flex items-center justify-center cursor-ns-resize select-none touch-none focus:outline-none group"
+    >
+      {/* Subtle Console Scale Ticks */}
+      <div className="pointer-events-none absolute inset-y-1 inset-x-0 flex flex-col justify-between">
+        {[0, 1, 2, 3, 4, 5].map((t) => (
+          <div key={t} className="w-full flex items-center justify-between px-0.5">
+            <span className="w-1 h-px bg-white/15" />
+            <span className="w-1 h-px bg-white/15" />
+          </div>
+        ))}
+      </div>
+
+      {/* 0 dB Unity Reference Tick */}
+      <div
+        style={{ bottom: `${unityRatio * 100}%` }}
+        className="pointer-events-none absolute inset-x-0 flex items-center justify-between"
+      >
+        <span className="w-1.5 h-[1.5px] bg-[#A78BFA]/70" />
+        <span className="w-1.5 h-[1.5px] bg-[#A78BFA]/70" />
+      </div>
+
+      {/* Recessed Vertical Rail */}
+      <div className="relative w-1.5 h-full bg-[#020617] rounded-full border border-white/[0.1] shadow-[inset_0_1px_4px_rgba(0,0,0,0.9)] overflow-hidden">
+        <div
+          style={{ height: `${ratio * 100}%` }}
+          className={`absolute bottom-0 left-0 right-0 rounded-full transition-[background] duration-150 ${
+            muted
+              ? 'bg-zinc-700/70'
+              : isMaster
+              ? 'bg-gradient-to-t from-[#312E81] via-[#8B5CF6] to-[#A78BFA]'
+              : 'bg-gradient-to-t from-[#312E81] to-[#8B5CF6]'
+          }`}
+        />
+      </div>
+
+      {/* Sculpted Studio Fader Cap */}
+      <div
+        style={{ bottom: `calc(${ratio * 100}% - 7px)` }}
+        className={`pointer-events-none absolute left-1/2 -translate-x-1/2 w-6 h-3.5 rounded-[3px] border flex items-center justify-center shadow-[0_2px_6px_rgba(0,0,0,0.85)] transition-colors duration-100 ${
+          dragging
+            ? 'bg-gradient-to-b from-[#A78BFA] via-[#8B5CF6] to-[#4C1D95] border-[#A78BFA] scale-[1.04]'
+            : isMaster
+            ? 'bg-gradient-to-b from-[#F8FAFC] via-[#A78BFA] to-[#8B5CF6] border-[#09090b] group-hover:from-white group-hover:to-[#8B5CF6]'
+            : 'bg-gradient-to-b from-zinc-100 via-zinc-300 to-zinc-400 border-[#09090b] group-hover:from-[#A78BFA] group-hover:via-[#8B5CF6] group-hover:to-[#4C1D95]'
+        }`}
+      >
+        <span
+          className={`w-4 h-[1.5px] rounded-full ${
+            dragging ? 'bg-white' : 'bg-[#0F172A]/85'
+          }`}
+        />
+      </div>
+    </div>
+  );
+};
+
+interface VerticalVuBarProps {
+  level: number;
+  widthClass?: string;
+}
+
+const VerticalVuBar: React.FC<VerticalVuBarProps> = ({ level, widthClass = 'w-2' }) => {
+  const pct = Math.max(0, Math.min(100, Math.round(level * 100)));
+  return (
+    <div
+      className={`relative ${widthClass} h-full min-h-[118px] bg-[#020617] rounded-[3px] border border-white/[0.08] overflow-hidden`}
+    >
+      <div className="absolute inset-0 bg-gradient-to-t from-emerald-500 via-amber-400 to-red-500" />
+      <div
+        style={{ height: `${100 - pct}%` }}
+        className="absolute top-0 left-0 right-0 bg-[#0F172A]/92 transition-[height] duration-75"
+      />
+      {/* Subtle segmented broadcast LED meter lines */}
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          backgroundImage:
+            'repeating-linear-gradient(to bottom, transparent 0px, transparent 3px, rgba(4, 5, 7, 0.78) 3px, rgba(4, 5, 7, 0.78) 4px)',
+        }}
+      />
+    </div>
+  );
+};
+
+const DOCK_TABS: {
+  id: DockTab;
+  label: string;
+  fullLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: 'mixer', label: 'Audio Mixer', fullLabel: 'Audio Mixer', icon: Volume2 },
+  { id: 'color', label: 'Color & Key', fullLabel: 'Color & Key', icon: Sparkles },
+  { id: 'overlays', label: 'Overlays', fullLabel: 'Overlays & Titles', icon: Layers },
+  { id: 'layers', label: 'MultiView', fullLabel: 'MultiView', icon: LayoutGrid },
 ];
 
 export const StudioDock: React.FC<StudioDockProps> = ({
@@ -88,6 +275,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   onToggleOverlay,
   audioMasterSettings,
   onUpdateAudioMasterSettings,
+  onOpenAudioBuses,
   duckingActive = false,
   limiterReductionDb = 0,
   onClearAllPfl,
@@ -95,7 +283,39 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   onToggleEyedropper,
 }) => {
   const [colorSubTab, setColorSubTab] = useState<'color' | 'chroma' | 'ptz'>('chroma');
-  const activePflCount = inputs.filter((i) => inputHasAudio(i) && Boolean(i.audio.pfl)).length;
+  const [showMasterDsp, setShowMasterDsp] = useState<boolean>(false);
+  const [settingsInputId, setSettingsInputId] = useState<string | null>(null);
+
+  const resolvedBuses: Record<AudioBusId, AudioBusState> =
+    audioMasterSettings.buses ?? DEFAULT_AUDIO_BUSES();
+
+  const activeBusPflCount = AUDIO_BUS_IDS.filter(
+    (id) => resolvedBuses[id]?.enabled !== false && resolvedBuses[id]?.pfl
+  ).length;
+  const activePflCount =
+    inputs.filter((i) => inputHasAudio(i) && Boolean(i.audio.pfl)).length + activeBusPflCount;
+
+  const toggleInputBus = (inputId: string, busKey: keyof AudioBusRouting) => {
+    onUpdateInput(inputId, (c) => {
+      const currentBuses: AudioBusRouting = c.audio.buses ?? {
+        M: true,
+        A: false,
+        B: false,
+        C: false,
+        D: false,
+      };
+      return {
+        ...c,
+        audio: {
+          ...c.audio,
+          buses: {
+            ...currentBuses,
+            [busKey]: !currentBuses[busKey],
+          },
+        },
+      };
+    });
+  };
 
   const cycleDuckRole = (current?: DuckRole): DuckRole => {
     if (current === 'trigger') return 'target';
@@ -146,390 +366,715 @@ export const StudioDock: React.FC<StudioDockProps> = ({
     onUpdateInput(input.id, (inp) => ({ ...inp, multiViewLayers: layers }));
   };
 
+  const audioInputs = inputs.filter(inputHasAudio);
+
   return (
-    <>
-      {/* Stationary Right-Side Edge Rail (keeps InputRack width fixed so nothing pushes left) */}
-      <aside className="flex lg:flex-col items-center justify-between lg:justify-start gap-1.5 bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg p-1 lg:w-11 shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
-        <button
-          type="button"
-          onClick={onToggleOpen}
-          title={isOpen ? 'Hide Panel to Right' : 'Open Audio Mixer & Studio Tools'}
-          aria-label={isOpen ? 'Hide Panel to Right' : 'Open Audio Mixer & Studio Tools'}
-          className="w-8 h-8 rounded-md bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border border-[#4B85EA]/50 flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all duration-150 shrink-0"
-        >
-          {isOpen ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-        </button>
-
-        <div className="flex lg:flex-col items-center gap-1 overflow-x-auto">
-          {DOCK_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const isTabActive = isOpen && activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => onOpenWithTab(tab.id)}
-                title={tab.label}
-                aria-label={tab.label}
-                className={`w-8 h-8 rounded-md border flex items-center justify-center transition-all shrink-0 ${
-                  isTabActive
-                    ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                    : 'bg-[#07090D]/80 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-300 hover:text-white border-white/[0.07]'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-              </button>
-            );
-          })}
-        </div>
-      </aside>
-
-      {/* Overlay Drawer sliding out from Right to Left ON TOP of inputs */}
-      <aside
-        aria-hidden={!isOpen}
-        className={`absolute top-0.5 right-1 bottom-1 z-30 w-[calc(100%-0.5rem)] sm:w-[440px] lg:w-[480px] flex flex-col bg-[#0D0F14]/95 backdrop-blur-xl border border-white/15 rounded-lg overflow-hidden shadow-2xl shadow-black/85 transition-all duration-200 ease-out ${
-          isOpen
-            ? 'translate-x-0 opacity-100 pointer-events-auto'
-            : 'translate-x-full opacity-0 pointer-events-none'
-        }`}
-      >
-        {/* Segmented Dock Tab Bar + Right Collapse Arrow */}
-        <div className="p-2 bg-[#12151C]/95 border-b border-white/[0.08] flex items-center gap-1.5">
+    <aside
+      aria-label="Audio Mixer & Studio Tools"
+      className={`shrink-0 flex flex-col bg-[#161B33]/95 backdrop-blur-xl border border-white/[0.1] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)] transition-[width] duration-200 ease-out ${
+        isOpen ? 'w-full lg:w-[440px] max-lg:max-h-[340px]' : 'w-full lg:w-11'
+      }`}
+    >
+      {!isOpen ? (
+        /* Collapsed Right-Side Edge Rail: Expands in-flow pushing only the Input Cards above the bottom panel */
+        <div className="flex lg:flex-col items-center justify-between lg:justify-start gap-1.5 p-1 h-full">
           <button
             type="button"
             onClick={onToggleOpen}
-            title="Hide Panel to Right"
-            aria-label="Hide Panel to Right"
-            className="w-8 h-8 rounded-lg bg-zinc-950/80 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-300 hover:text-white border border-white/[0.08] flex items-center justify-center transition-all shrink-0"
+            title="Open Audio Mixer & Studio Tools"
+            aria-label="Open Audio Mixer & Studio Tools"
+            aria-expanded={false}
+            className="w-8 h-8 rounded-md bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all duration-150 shrink-0"
           >
-            <ChevronRight className="w-4 h-4" />
+            <ChevronLeft className="w-4 h-4" />
           </button>
 
-        <div className="flex-1 flex items-center gap-1 p-1 bg-zinc-950/80 border border-white/[0.06] rounded-lg overflow-x-auto">
-          {DOCK_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex-1 px-2 py-1.5 text-[11px] rounded-md border flex items-center justify-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                    : 'border-transparent text-zinc-400 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+          <div className="flex lg:flex-col items-center gap-1 overflow-x-auto">
+            {DOCK_TABS.map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onOpenWithTab(tab.id)}
+                  title={tab.fullLabel}
+                  aria-label={tab.fullLabel}
+                  className="w-8 h-8 rounded-md bg-[#0F172A]/80 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-300 hover:text-white border border-white/[0.07] flex items-center justify-center transition-all shrink-0"
+                >
+                  <Icon className="w-4 h-4" />
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ) : (
+        <>
+          {/* Expanded Right Panel Header: Collapse Arrow to Right + Segmented Dock Tab Bar */}
+          <div className="p-1.5 bg-[#1E1B4B]/95 border-b border-white/[0.08] flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleOpen}
+              title="Hide Panel to Right"
+              aria-label="Hide Panel to Right"
+              aria-expanded={true}
+              className="w-7 h-7 rounded-md bg-zinc-950/80 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-300 hover:text-white border border-white/[0.08] flex items-center justify-center transition-all shrink-0"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+
+            <div className="flex-1 flex items-center gap-0.5 p-0.5 bg-zinc-950/80 border border-white/[0.06] rounded-lg overflow-x-auto">
+              {DOCK_TABS.map((tab) => {
+                const Icon = tab.icon;
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    title={tab.fullLabel}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex-1 px-1.5 py-1 text-[10.5px] rounded-md border flex items-center justify-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'border-transparent text-zinc-400 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-3 h-3 shrink-0" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
       {/* Dock Content */}
-      <div className="p-3 overflow-y-auto flex-1 min-h-0">
-        {/* AUDIO MIXER TAB */}
+      <div
+        className={`flex-1 min-h-0 p-2.5 ${
+          activeTab === 'mixer' ? 'overflow-hidden flex flex-col' : 'overflow-y-auto studio-scroll'
+        }`}
+      >
+        {/* AUDIO MIXER TAB — Vertical Broadcast Console Strips */}
         {activeTab === 'mixer' && (
-          <div className="flex flex-col gap-3">
-            {/* Master Bus + Limiter / Auto-Duck / PFL Headphone Cue */}
-            <div className="p-3 bg-[#07090D]/90 border border-white/10 rounded-lg space-y-2.5 shadow-inner">
-              <div className="flex items-center gap-3">
-                <div className="min-w-[84px]">
-                  <div className="text-[11px] tracking-wide text-white">MASTER BUS</div>
-                  <div className="text-[11px] font-mono-tabular text-[#74ACFF]">
-                    {masterMuted ? 'MUTED' : gainToDb(masterVolume)}
-                  </div>
-                </div>
-
-                <div className="flex-1 flex flex-col gap-1.5">
-                  <input
-                    type="range"
-                    min={0}
-                    max={1.5}
-                    step={0.01}
-                    value={masterVolume}
-                    onChange={(e) => onMasterVolumeChange(parseFloat(e.target.value))}
-                    className="studio-slider w-full"
-                  />
-                  <div className="h-2.5 bg-zinc-900 rounded overflow-hidden flex flex-col gap-px p-0.5 border border-white/[0.06]">
-                    <div
-                      style={{ width: `${Math.min(100, masterLevels.left * 100)}%` }}
-                      className="h-full bg-gradient-to-r from-emerald-500 via-amber-400 to-red-500 transition-[width] duration-75 rounded-xs"
-                    />
-                    <div
-                      style={{ width: `${Math.min(100, masterLevels.right * 100)}%` }}
-                      className="h-full bg-gradient-to-r from-emerald-500 via-amber-400 to-red-500 transition-[width] duration-75 rounded-xs"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onToggleMasterMute}
-                  className={`px-2.5 py-2 text-xs rounded-lg border transition-all duration-150 ${
-                    masterMuted
-                      ? 'bg-[#14326B]/80 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/55'
-                      : 'bg-zinc-900 text-zinc-200 border-white/10 hover:bg-[#14326B]/70 hover:border-[#4B85EA]/45 hover:text-white'
-                  }`}
-                >
-                  {masterMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                </button>
+          <div className="flex-1 min-h-0 flex flex-col gap-2">
+            {/* Compact Mixer Utility Bar */}
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 bg-[#0F172A]/90 border border-white/10 rounded-lg">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10.5px] font-mono-tabular text-zinc-300">
+                  Inputs ({audioInputs.length})
+                </span>
+                {onOpenAudioBuses && (
+                  <button
+                    type="button"
+                    onClick={onOpenAudioBuses}
+                    title="Manage Audio Buses A, B, C, D in Settings"
+                    className="px-2 py-0.5 text-[10px] rounded border bg-zinc-900 hover:bg-[#312E81]/75 text-[#A78BFA] hover:text-white border-[#8B5CF6]/40 transition-all whitespace-nowrap"
+                  >
+                    Buses A–D
+                  </button>
+                )}
               </div>
 
-              {/* Limiter + Auto-Ducking Bar */}
-              <div className="pt-2 border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateAudioMasterSettings({
-                        limiterEnabled: !audioMasterSettings.limiterEnabled,
-                      })
-                    }
-                    title="Master Bus Peak Limiter (-2 dBFS ceiling)"
-                    className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border transition-all ${
-                      audioMasterSettings.limiterEnabled
-                        ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 text-white border-[#4B85EA]/50'
-                        : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
-                    }`}
-                  >
-                    LIM {audioMasterSettings.limiterEnabled ? 'ON' : 'OFF'}
-                  </button>
-                  {audioMasterSettings.limiterEnabled && (
-                    <span className="text-[10px] font-mono-tabular text-zinc-400">
-                      GR {limiterReductionDb.toFixed(1)} dB
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateAudioMasterSettings({
-                        duckingEnabled: !audioMasterSettings.duckingEnabled,
-                      })
-                    }
-                    title="Sidechain Auto-Ducking (TRIG ducks BED channels)"
-                    className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border transition-all ${
-                      duckingActive
-                        ? 'bg-amber-600/85 text-white border-amber-400/70 shadow-sm'
-                        : audioMasterSettings.duckingEnabled
-                        ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 text-white border-[#4B85EA]/50'
-                        : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
-                    }`}
-                  >
-                    {duckingActive
-                      ? 'DUCKING'
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateAudioMasterSettings({
+                      limiterEnabled: !audioMasterSettings.limiterEnabled,
+                    })
+                  }
+                  title="Master Bus Peak Limiter (-2 dBFS ceiling)"
+                  className={`px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border transition-all ${
+                    audioMasterSettings.limiterEnabled
+                      ? 'bg-[#312E81]/75 text-white border-[#8B5CF6]/50'
+                      : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                  }`}
+                >
+                  LIM
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateAudioMasterSettings({
+                      duckingEnabled: !audioMasterSettings.duckingEnabled,
+                    })
+                  }
+                  title="Sidechain Auto-Ducking (TRIG ducks BED channels)"
+                  className={`px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border transition-all ${
+                    duckingActive
+                      ? 'bg-amber-600/85 text-white border-amber-400/70'
                       : audioMasterSettings.duckingEnabled
-                      ? 'DUCK ON'
-                      : 'DUCK OFF'}
-                  </button>
-                  {audioMasterSettings.duckingEnabled &&
-                    [-6, -12, -18].map((db) => (
+                      ? 'bg-[#312E81]/75 text-white border-[#8B5CF6]/50'
+                      : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                  }`}
+                >
+                  DUCK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowMasterDsp((v) => !v)}
+                  title="Master DSP, Auto-Duck Depth & Headphone Cue Settings"
+                  aria-pressed={showMasterDsp}
+                  className={`px-1.5 py-0.5 text-[9.5px] rounded border flex items-center gap-1 transition-all ${
+                    showMasterDsp
+                      ? 'bg-[#312E81]/85 text-[#A78BFA] border-[#8B5CF6]/60'
+                      : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/60 hover:text-white'
+                  }`}
+                >
+                  <Sliders className="w-3 h-3" />
+                  <span>DSP</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Expandable Master DSP & Headphone Cue Panel */}
+            {showMasterDsp && (
+              <div className="shrink-0 px-2.5 py-2 bg-[#0F172A]/95 border border-[#8B5CF6]/35 rounded-lg space-y-1.5 shadow-inner">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="text-[10px] font-mono-tabular text-zinc-400">
+                    LIMITER GR: {limiterReductionDb.toFixed(1)} dB
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[9.5px] text-zinc-400 mr-0.5">Duck Depth:</span>
+                    {[-6, -12, -18].map((db) => (
                       <button
                         key={db}
                         type="button"
                         onClick={() => onUpdateAudioMasterSettings({ duckingDepthDb: db })}
                         className={`px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border transition-all ${
                           audioMasterSettings.duckingDepthDb === db
-                            ? 'bg-[#14326B]/75 text-white border-[#4B85EA]/50'
+                            ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/55'
                             : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
                         }`}
                       >
                         {db}dB
                       </button>
                     ))}
+                  </div>
+                </div>
+                <div className="pt-1.5 border-t border-white/[0.07] flex items-center gap-2">
+                  <div className="flex items-center gap-1 text-[10px] font-mono-tabular text-zinc-300 shrink-0">
+                    <Headphones className="w-3 h-3 text-[#A78BFA]" />
+                    <span>CUE</span>
+                    <span className="text-[#A78BFA]">
+                      {Math.round(audioMasterSettings.pflVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.5}
+                    step={0.01}
+                    value={audioMasterSettings.pflVolume}
+                    onChange={(e) =>
+                      onUpdateAudioMasterSettings({ pflVolume: parseFloat(e.target.value) })
+                    }
+                    className="studio-slider flex-1"
+                    aria-label="PFL Cue Bus Volume"
+                  />
+                  {onClearAllPfl && (
+                    <button
+                      type="button"
+                      disabled={activePflCount === 0}
+                      onClick={onClearAllPfl}
+                      className="px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white disabled:opacity-40 transition-all shrink-0"
+                    >
+                      Clear ({activePflCount})
+                    </button>
+                  )}
                 </div>
               </div>
+            )}
 
-              {/* Isolated PFL Headphone Cue Bus */}
-              <div className="pt-2 border-t border-white/[0.07] flex items-center gap-2">
-                <div className="flex items-center gap-1 text-[10px] font-mono-tabular text-zinc-300 shrink-0">
-                  <Headphones className="w-3 h-3 text-[#74ACFF]" />
-                  <span>CUE</span>
-                  <span className="text-[#74ACFF]">
-                    {Math.round(audioMasterSettings.pflVolume * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1.5}
-                  step={0.01}
-                  value={audioMasterSettings.pflVolume}
-                  onChange={(e) =>
-                    onUpdateAudioMasterSettings({ pflVolume: parseFloat(e.target.value) })
-                  }
-                  className="studio-slider flex-1"
-                  aria-label="PFL Cue Bus Volume"
-                />
-                {onClearAllPfl && (
-                  <button
-                    type="button"
-                    disabled={activePflCount === 0}
-                    onClick={onClearAllPfl}
-                    className="px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#14326B]/70 hover:text-white disabled:opacity-40 transition-all shrink-0"
-                  >
-                    Clear ({activePflCount})
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Per-Input Strips (only inputs containing audio) */}
-            <div className="space-y-1.5">
-              {inputs.filter(inputHasAudio).map((inp) => {
-                const level = channelLevels[inp.id] ?? 0;
-                const isProgram = inp.id === programId;
-                const afvSilenced = inp.audio.afv && !isProgram;
-                const duckRole = inp.audio.duckRole || 'none';
+            {/* Inline Channel Settings Strip (opened by the Sliders icon on any input channel) */}
+            {settingsInputId &&
+              (() => {
+                const cfgInp = audioInputs.find((i) => i.id === settingsInputId);
+                if (!cfgInp) return null;
+                const duckRole = cfgInp.audio.duckRole || 'none';
                 return (
-                  <div
-                    key={inp.id}
-                    className="p-2.5 bg-[#07090D]/80 border border-white/[0.07] rounded-lg flex flex-col gap-1.5"
-                  >
+                  <div className="shrink-0 px-2.5 py-2 bg-[#161B33]/95 border border-[#8B5CF6]/45 rounded-lg space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[11px] font-mono-tabular text-zinc-400">
-                          {String(inp.number).padStart(2, '0')}
-                        </span>
-                        <span className="text-xs text-zinc-100 truncate">{inp.name}</span>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateInput(inp.id, (c) => ({
-                              ...c,
-                              audio: { ...c.audio, muted: !c.audio.muted },
-                            }))
-                          }
-                          title="Mute Channel"
-                          className={`w-6 h-5 text-[10px] font-mono-tabular rounded border transition-all ${
-                            inp.audio.muted
-                              ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                              : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
-                          }`}
-                        >
-                          M
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateInput(inp.id, (c) => ({
-                              ...c,
-                              audio: { ...c.audio, solo: !c.audio.solo },
-                            }))
-                          }
-                          title="Solo Channel"
-                          className={`w-6 h-5 text-[10px] font-mono-tabular rounded border transition-all ${
-                            inp.audio.solo
-                              ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                              : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
-                          }`}
-                        >
-                          S
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateInput(inp.id, (c) => ({
-                              ...c,
-                              audio: { ...c.audio, afv: !c.audio.afv },
-                            }))
-                          }
-                          title="Audio Follow Video"
-                          className={`px-1.5 h-5 text-[10px] font-mono-tabular rounded border transition-all ${
-                            inp.audio.afv
-                              ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                              : 'bg-zinc-900 text-zinc-400 border-white/10 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
-                          }`}
-                        >
-                          AFV
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateInput(inp.id, (c) => ({
-                              ...c,
-                              audio: { ...c.audio, pfl: !c.audio.pfl },
-                            }))
-                          }
-                          title="Pre-Fader Listen (Isolated Headphone Cue)"
-                          className={`w-6 h-5 rounded border flex items-center justify-center transition-all ${
-                            inp.audio.pfl
-                              ? 'bg-[#14326B]/85 text-[#74ACFF] border-[#4B85EA]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                              : 'bg-zinc-900 text-zinc-400 border-white/10 hover:bg-[#14326B]/70 hover:border-[#4B85EA]/45 hover:text-white'
-                          }`}
-                        >
-                          <Headphones className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateInput(inp.id, (c) => ({
-                              ...c,
-                              audio: { ...c.audio, duckRole: cycleDuckRole(c.audio.duckRole) },
-                            }))
-                          }
-                          title="Auto-Duck Role: NONE -> TRIG (Voice) -> BED (Duck Target)"
-                          className={`px-1.5 h-5 text-[9.5px] font-mono-tabular rounded border transition-all ${
-                            duckRole === 'trigger'
-                              ? 'bg-emerald-700/75 text-white border-emerald-400/50'
-                              : duckRole === 'target'
-                              ? 'bg-amber-700/75 text-white border-amber-400/50'
-                              : 'bg-zinc-900 text-zinc-500 border-white/10 hover:text-zinc-200'
-                          }`}
-                        >
-                          {duckRole === 'trigger'
-                            ? 'TRIG'
-                            : duckRole === 'target'
-                            ? 'BED'
-                            : 'DUCK'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={0}
-                        max={1.5}
-                        step={0.01}
-                        value={inp.audio.volume}
-                        onChange={(e) => {
-                          const val = parseFloat(e.target.value);
-                          onUpdateInput(inp.id, (c) => ({
-                            ...c,
-                            audio: { ...c.audio, volume: val },
-                          }));
-                        }}
-                        className="studio-slider flex-1"
-                      />
-                      <span className="w-16 text-right text-[11px] font-mono-tabular text-zinc-300">
-                        {inp.audio.muted || afvSilenced ? 'OFF' : gainToDb(inp.audio.volume)}
+                      <span className="text-[10.5px] text-white truncate">
+                        {String(cfgInp.number).padStart(2, '0')} · {cfgInp.name} Settings
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setSettingsInputId(null)}
+                        aria-label="Close channel settings"
+                        className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-white/10"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-
-                    <div className="h-1.5 bg-zinc-900 rounded-full overflow-hidden">
-                      <div
-                        style={{ width: `${Math.min(100, Math.round(level * 100))}%` }}
-                        className={`h-full transition-[width] duration-75 ${
-                          level > 0.85 ? 'bg-red-500' : level > 0.65 ? 'bg-amber-400' : 'bg-emerald-500'
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateInput(cfgInp.id, (c) => ({
+                            ...c,
+                            audio: { ...c.audio, solo: !c.audio.solo },
+                          }))
+                        }
+                        className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border transition-all ${
+                          cfgInp.audio.solo
+                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                            : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white'
                         }`}
-                      />
+                      >
+                        SOLO {cfgInp.audio.solo ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateInput(cfgInp.id, (c) => ({
+                            ...c,
+                            audio: { ...c.audio, afv: !c.audio.afv },
+                          }))
+                        }
+                        className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border transition-all ${
+                          cfgInp.audio.afv
+                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                            : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white'
+                        }`}
+                      >
+                        AFV {cfgInp.audio.afv ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateInput(cfgInp.id, (c) => ({
+                            ...c,
+                            audio: { ...c.audio, duckRole: cycleDuckRole(c.audio.duckRole) },
+                          }))
+                        }
+                        className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border transition-all ${
+                          duckRole === 'trigger'
+                            ? 'bg-emerald-700/75 text-white border-emerald-400/50'
+                            : duckRole === 'target'
+                            ? 'bg-amber-700/75 text-white border-amber-400/50'
+                            : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                        }`}
+                      >
+                        DUCK: {duckRole === 'trigger' ? 'TRIG' : duckRole === 'target' ? 'BED' : 'NONE'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 pt-1 border-t border-white/[0.07]">
+                      <label className="space-y-0.5">
+                        <div className="flex justify-between text-[9.5px] text-zinc-400">
+                          <span>PAN</span>
+                          <span className="font-mono-tabular text-[#A78BFA]">
+                            {cfgInp.audio.pan === 0
+                              ? 'C'
+                              : cfgInp.audio.pan < 0
+                              ? `L${Math.round(Math.abs(cfgInp.audio.pan) * 100)}`
+                              : `R${Math.round(cfgInp.audio.pan * 100)}`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={cfgInp.audio.pan}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value);
+                            onUpdateInput(cfgInp.id, (c) => ({
+                              ...c,
+                              audio: { ...c.audio, pan: val },
+                            }));
+                          }}
+                          className="studio-slider w-full"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <div className="flex justify-between text-[9.5px] text-zinc-400">
+                          <span>LOW</span>
+                          <span className="font-mono-tabular text-[#A78BFA]">
+                            {cfgInp.audio.eqLow > 0 ? '+' : ''}
+                            {cfgInp.audio.eqLow}dB
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-12}
+                          max={12}
+                          step={1}
+                          value={cfgInp.audio.eqLow}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            onUpdateInput(cfgInp.id, (c) => ({
+                              ...c,
+                              audio: { ...c.audio, eqLow: val },
+                            }));
+                          }}
+                          className="studio-slider w-full"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <div className="flex justify-between text-[9.5px] text-zinc-400">
+                          <span>HIGH</span>
+                          <span className="font-mono-tabular text-[#A78BFA]">
+                            {cfgInp.audio.eqHigh > 0 ? '+' : ''}
+                            {cfgInp.audio.eqHigh}dB
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-12}
+                          max={12}
+                          step={1}
+                          value={cfgInp.audio.eqHigh}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            onUpdateInput(cfgInp.id, (c) => ({
+                              ...c,
+                              audio: { ...c.audio, eqHigh: val },
+                            }));
+                          }}
+                          className="studio-slider w-full"
+                        />
+                      </label>
                     </div>
                   </div>
                 );
-              })}
-              {inputs.filter(inputHasAudio).length === 0 && (
-                <div className="p-4 text-center text-xs text-zinc-400 bg-zinc-950/60 border border-white/[0.06] rounded-lg">
-                  No inputs contain audio. Add a video with sound, an audio track, or a live microphone input.
+              })()}
+
+            {/* Vertical Console Bay: Vertically Wrapping Input Strips + Pinned Vertical Master Bus */}
+            <div className="flex-1 min-h-0 flex items-stretch gap-1.5 min-w-0">
+              {/* Vertically Scrolling Multi-Row Channel Rack */}
+              <div className="flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden studio-scroll pr-0.5">
+                {audioInputs.length === 0 ? (
+                  <div className="w-full h-full min-h-[180px] p-4 flex items-center justify-center text-center text-xs text-zinc-400 bg-zinc-950/60 border border-white/[0.06] rounded-lg">
+                    No inputs contain audio. Add a video with sound, an audio track, or a live microphone input.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(92px,1fr))] gap-1.5 content-start pb-1">
+                    {audioInputs.map((inp) => {
+                      const level = channelLevels[inp.id] ?? 0;
+                      const isProgram = inp.id === programId;
+                      const afvSilenced = inp.audio.afv && !isProgram;
+                      const isSilenced = inp.audio.muted || afvSilenced;
+                      const buses: AudioBusRouting = inp.audio.buses ?? {
+                        M: true,
+                        A: false,
+                        B: false,
+                        C: false,
+                        D: false,
+                      };
+                      const hasSpecialMode =
+                        inp.audio.solo ||
+                        inp.audio.afv ||
+                        (inp.audio.duckRole && inp.audio.duckRole !== 'none') ||
+                        inp.audio.eqLow !== 0 ||
+                        inp.audio.eqHigh !== 0 ||
+                        inp.audio.pan !== 0;
+
+                      return (
+                        <div
+                          key={inp.id}
+                          className={`w-full h-[242px] p-1.5 rounded-lg border flex flex-col items-center gap-1.5 transition-colors ${
+                            isProgram
+                              ? 'bg-[#0A101C]/90 border-[#8B5CF6]/45'
+                              : 'bg-[#0F172A]/85 border-white/[0.08]'
+                          }`}
+                        >
+                        {/* Channel Header */}
+                        <div className="w-full text-center shrink-0">
+                          <div
+                            title={`${String(inp.number).padStart(2, '0')} · ${inp.name}`}
+                            className="text-[10px] text-zinc-100 truncate px-0.5 leading-tight"
+                          >
+                            <span className="font-mono-tabular text-zinc-400 mr-1">
+                              {String(inp.number).padStart(2, '0')}
+                            </span>
+                            {inp.name}
+                          </div>
+                        </div>
+
+                        {/* Reference-Style Middle Bay: Left VU | Center Vertical Fader | Right Stacked Icon Buttons */}
+                        <div className="flex-1 min-h-[124px] w-full flex items-stretch justify-between gap-1 px-0.5 py-0.5">
+                          <VerticalVuBar level={level} widthClass="w-2.5" />
+
+                          <VerticalFader
+                            value={inp.audio.volume}
+                            muted={isSilenced}
+                            ariaLabel={`${inp.name} Volume`}
+                            onChange={(val) =>
+                              onUpdateInput(inp.id, (c) => ({
+                                ...c,
+                                audio: { ...c.audio, volume: val },
+                              }))
+                            }
+                            onReset={() =>
+                              onUpdateInput(inp.id, (c) => ({
+                                ...c,
+                                audio: { ...c.audio, volume: 1 },
+                              }))
+                            }
+                          />
+
+                          {/* Right-Side Stacked Square Controls: Headphones (PFL), Speaker (Audio On/Mute), Settings */}
+                          <div className="flex flex-col items-center gap-1 pt-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateInput(inp.id, (c) => ({
+                                  ...c,
+                                  audio: { ...c.audio, pfl: !c.audio.pfl },
+                                }))
+                              }
+                              title="Headphone Cue (Pre-Fader Listen)"
+                              aria-pressed={Boolean(inp.audio.pfl)}
+                              className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
+                                inp.audio.pfl
+                                  ? 'bg-[#312E81]/90 text-[#A78BFA] border-[#8B5CF6]/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                                  : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/60 hover:border-[#8B5CF6]/45 hover:text-white'
+                              }`}
+                            >
+                              <Headphones className="w-3.5 h-3.5" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateInput(inp.id, (c) => ({
+                                  ...c,
+                                  audio: { ...c.audio, muted: !c.audio.muted },
+                                }))
+                              }
+                              title={inp.audio.muted ? 'Unmute Channel Audio' : 'Mute Channel Audio'}
+                              aria-pressed={!inp.audio.muted}
+                              className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
+                                !inp.audio.muted
+                                  ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                                  : 'bg-[#161B33] text-zinc-500 border-white/10 hover:bg-[#312E81]/60 hover:border-[#8B5CF6]/45 hover:text-white'
+                              }`}
+                            >
+                              {inp.audio.muted ? (
+                                <VolumeX className="w-3.5 h-3.5" />
+                              ) : (
+                                <Volume2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSettingsInputId((prev) => (prev === inp.id ? null : inp.id))
+                              }
+                              title="Channel Settings (Solo, AFV, Ducking, Pan & EQ)"
+                              aria-pressed={settingsInputId === inp.id}
+                              className={`relative w-6 h-6 rounded border flex items-center justify-center transition-all ${
+                                settingsInputId === inp.id
+                                  ? 'bg-[#312E81]/90 text-[#A78BFA] border-[#8B5CF6]/70'
+                                  : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/60 hover:border-[#8B5CF6]/45 hover:text-white'
+                              }`}
+                            >
+                              <Sliders className="w-3 h-3" />
+                              {hasSpecialMode && (
+                                <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#A78BFA]" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Centered dB Readout + M / A / B / C / D Bus Routing Buttons */}
+                        <div className="w-full shrink-0 space-y-1">
+                          <div
+                            className={`text-center text-[10px] font-mono-tabular leading-tight ${
+                              isSilenced ? 'text-zinc-500' : 'text-zinc-200'
+                            }`}
+                          >
+                            {isSilenced ? 'MUTED' : gainToDb(inp.audio.volume)}
+                          </div>
+
+                          {/* Row 1: M (Master Pass-Through), A, B */}
+                          <div className="grid grid-cols-3 gap-1">
+                            {(['M', 'A', 'B'] as const).map((busKey) => {
+                              const busEnabled =
+                                busKey === 'M' || resolvedBuses[busKey]?.enabled !== false;
+                              const active = busEnabled && buses[busKey];
+                              return (
+                                <button
+                                  key={busKey}
+                                  type="button"
+                                  disabled={!busEnabled}
+                                  onClick={() => toggleInputBus(inp.id, busKey)}
+                                  aria-pressed={active}
+                                  title={
+                                    !busEnabled
+                                      ? `Bus ${busKey} is disabled in Settings -> Audio Buses`
+                                      : busKey === 'M'
+                                      ? active
+                                        ? 'Routing to Master Bus (ON)'
+                                        : 'Route to Master Bus (OFF)'
+                                      : active
+                                      ? `Routing to Audio Bus ${busKey} (ON)`
+                                      : `Route to Audio Bus ${busKey} (OFF)`
+                                  }
+                                  className={`h-[22px] text-[10px] font-mono-tabular rounded border transition-all disabled:opacity-35 disabled:cursor-not-allowed ${
+                                    active
+                                      ? 'bg-[#312E81]/90 hover:bg-[#4C1D95] text-[#A78BFA] border-[#8B5CF6]/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                                      : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/55 hover:border-[#8B5CF6]/45 hover:text-white'
+                                  }`}
+                                >
+                                  {busKey}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {/* Row 2: C, D */}
+                          <div className="grid grid-cols-2 gap-1">
+                            {(['C', 'D'] as const).map((busKey) => {
+                              const busEnabled = resolvedBuses[busKey]?.enabled !== false;
+                              const active = busEnabled && buses[busKey];
+                              return (
+                                <button
+                                  key={busKey}
+                                  type="button"
+                                  disabled={!busEnabled}
+                                  onClick={() => toggleInputBus(inp.id, busKey)}
+                                  aria-pressed={active}
+                                  title={
+                                    !busEnabled
+                                      ? `Bus ${busKey} is disabled in Settings -> Audio Buses`
+                                      : active
+                                      ? `Routing to Audio Bus ${busKey} (ON)`
+                                      : `Route to Audio Bus ${busKey} (OFF)`
+                                  }
+                                  className={`h-[22px] text-[10px] font-mono-tabular rounded border transition-all disabled:opacity-35 disabled:cursor-not-allowed ${
+                                    active
+                                      ? 'bg-[#312E81]/90 hover:bg-[#4C1D95] text-[#A78BFA] border-[#8B5CF6]/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                                      : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/55 hover:border-[#8B5CF6]/45 hover:text-white'
+                                  }`}
+                                >
+                                  {busKey}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  </div>
+                )}
+              </div>
+
+              {/* Pinned Vertical Master Bus Strip — Aligned Flush with Channel Strips */}
+              <div className="w-[92px] shrink-0 h-[242px] self-start p-1.5 rounded-lg bg-[#161B33]/95 border border-[#8B5CF6]/45 shadow-[inset_0_1px_0_rgba(167,139,250,0.16)] flex flex-col items-center gap-1.5">
+                <div className="w-full text-center shrink-0">
+                  <div className="text-[10px] tracking-wider text-white leading-tight">MASTER</div>
                 </div>
-              )}
+
+                {/* Stereo L/R Vertical Meters | Vertical Master Fader | Stacked Master Controls */}
+                <div className="flex-1 min-h-[124px] w-full flex items-stretch justify-between gap-1 px-0.5 py-0.5">
+                  <div className="flex items-stretch gap-0.5 shrink-0">
+                    <VerticalVuBar level={masterLevels.left} widthClass="w-1.5" />
+                    <VerticalVuBar level={masterLevels.right} widthClass="w-1.5" />
+                  </div>
+
+                  <VerticalFader
+                    value={masterVolume}
+                    muted={masterMuted}
+                    isMaster
+                    ariaLabel="Master Bus Volume"
+                    onChange={onMasterVolumeChange}
+                    onReset={() => onMasterVolumeChange(1)}
+                  />
+
+                  <div className="flex flex-col items-center gap-1 pt-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={!onClearAllPfl || activePflCount === 0}
+                      onClick={onClearAllPfl}
+                      title={
+                        activePflCount > 0
+                          ? `Clear ${activePflCount} Active Headphone Cue(s)`
+                          : 'Headphone Cue Monitor (No Active Cues)'
+                      }
+                      className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
+                        activePflCount > 0
+                          ? 'bg-[#312E81]/90 text-[#A78BFA] border-[#8B5CF6]/70'
+                          : 'bg-[#161B33] text-zinc-500 border-white/10 disabled:opacity-60'
+                      }`}
+                    >
+                      <Headphones className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onToggleMasterMute}
+                      title={masterMuted ? 'Unmute Master Bus' : 'Mute Master Bus'}
+                      aria-pressed={!masterMuted}
+                      className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
+                        !masterMuted
+                          ? 'bg-[#312E81]/90 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          : 'bg-rose-950/80 hover:bg-rose-900 text-rose-200 border-rose-500/50'
+                      }`}
+                    >
+                      {masterMuted ? (
+                        <VolumeX className="w-3.5 h-3.5" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowMasterDsp((v) => !v)}
+                      title="Master Limiter, Auto-Duck & Cue Settings"
+                      aria-pressed={showMasterDsp}
+                      className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
+                        showMasterDsp
+                          ? 'bg-[#312E81]/90 text-[#A78BFA] border-[#8B5CF6]/70'
+                          : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/60 hover:border-[#8B5CF6]/45 hover:text-white'
+                      }`}
+                    >
+                      <Sliders className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Aligned Master dB Readout + Fitted Master Mute Bar */}
+                <div className="w-full shrink-0 space-y-1">
+                  <div
+                    className={`text-center text-[10px] font-mono-tabular leading-tight ${
+                      masterMuted ? 'text-rose-300' : 'text-[#A78BFA]'
+                    }`}
+                  >
+                    {masterMuted ? 'MUTED' : gainToDb(masterVolume)}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onToggleMasterMute}
+                    title={masterMuted ? 'Unmute Master Bus' : 'Mute Master Bus'}
+                    aria-pressed={masterMuted}
+                    className={`w-full h-[22px] px-1 text-[9.5px] font-mono-tabular rounded border flex items-center justify-center gap-1 transition-all whitespace-nowrap ${
+                      masterMuted
+                        ? 'bg-rose-950/85 hover:bg-rose-900 text-rose-200 border-rose-500/55'
+                        : 'bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                    }`}
+                  >
+                    {masterMuted ? (
+                      <>
+                        <VolumeX className="w-3 h-3 shrink-0" />
+                        <span>MUTED</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-3 h-3 shrink-0" />
+                        <span>MUTE</span>
+                      </>
+                    )}
+                  </button>
+
+                  <div className="w-full h-[22px] rounded bg-[#0F172A]/85 border border-[#8B5CF6]/30 flex items-center justify-center text-[9px] font-mono-tabular tracking-wider text-[#A78BFA]">
+                    OUT · L/R
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -554,8 +1099,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     onClick={() => setColorSubTab(sub.id as 'color' | 'chroma' | 'ptz')}
                     className={`px-2 py-1 text-[11px] rounded-md border transition-all ${
                       colorSubTab === sub.id
-                        ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                        : 'border-transparent text-zinc-400 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'border-transparent text-zinc-400 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                     }`}
                   >
                     {sub.label}
@@ -578,8 +1123,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     }
                     className={`px-3 py-1 text-xs rounded-lg border transition-all ${
                       selectedInput.chromaKey.enabled
-                        ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                     }`}
                   >
                     {selectedInput.chromaKey.enabled ? 'Keyer Enabled' : 'Enable Keyer'}
@@ -596,11 +1141,11 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                         title="Pick color directly from Preview Monitor"
                         className={`px-2 py-1 text-[11px] rounded border flex items-center gap-1 transition-all ${
                           eyedropperActive
-                            ? 'bg-[#14326B]/85 text-white border-[#4B85EA]/70 ring-1 ring-[#4B85EA]/50'
-                            : 'bg-zinc-900 text-zinc-200 border-white/10 hover:bg-[#14326B]/70 hover:border-[#4B85EA]/45 hover:text-white'
+                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/70 ring-1 ring-[#8B5CF6]/50'
+                            : 'bg-zinc-900 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:border-[#8B5CF6]/45 hover:text-white'
                         }`}
                       >
-                        <Pipette className="w-3 h-3 text-[#74ACFF]" />
+                        <Pipette className="w-3 h-3 text-[#A78BFA]" />
                         <span>{eyedropperActive ? 'Picking...' : 'Pick Color'}</span>
                       </button>
                     )}
@@ -643,7 +1188,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     <div key={ctrl.key} className="space-y-1">
                       <div className="flex justify-between text-xs">
                         <span className="text-zinc-300">{ctrl.label}</span>
-                        <span className="font-mono-tabular text-[#74ACFF]">{val}%</span>
+                        <span className="font-mono-tabular text-[#A78BFA]">{val}%</span>
                       </div>
                       <input
                         type="range"
@@ -698,7 +1243,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     <div key={ctrl.key} className="space-y-1">
                       <div className="flex justify-between text-xs">
                         <span className="text-zinc-300">{ctrl.label}</span>
-                        <span className="font-mono-tabular text-sky-400">{val}</span>
+                        <span className="font-mono-tabular text-[#A78BFA]">{val}</span>
                       </div>
                       <input
                         type="range"
@@ -734,7 +1279,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                             ptz: { ...c.ptz, zoom: p.zoom, panX: p.panX, panY: p.panY },
                           }))
                         }
-                        className="px-2.5 py-1 text-[11px] bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-md transition-all"
+                        className="px-2.5 py-1 text-[11px] bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-md transition-all"
                       >
                         {p.name}
                       </button>
@@ -750,8 +1295,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     }
                     className={`px-2.5 py-1 text-[11px] rounded-md border flex items-center gap-1 transition-all ${
                       selectedInput.ptz.flipH
-                        ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                     }`}
                   >
                     <FlipHorizontal className="w-3 h-3" />
@@ -773,7 +1318,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     <div key={ctrl.key} className="space-y-1">
                       <div className="flex justify-between text-xs">
                         <span className="text-zinc-300">{ctrl.label}</span>
-                        <span className="font-mono-tabular text-[#74ACFF]">
+                        <span className="font-mono-tabular text-[#A78BFA]">
                           {ctrl.key === 'zoom' ? `${val.toFixed(2)}x` : val}
                         </span>
                       </div>
@@ -816,8 +1361,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       onClick={() => onToggleOverlay(ovl.channel)}
                       className={`px-2.5 py-0.5 text-[11px] font-mono-tabular rounded-md border transition-all ${
                         ovl.active
-                          ? 'bg-[#14326B]/75 hover:bg-[#1C4591]/85 backdrop-blur-md text-white border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                          : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#14326B]/70 hover:backdrop-blur-md hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                          ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                       }`}
                     >
                       {ovl.active ? 'ON AIR' : 'OFF'}
@@ -830,7 +1375,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       onChange={(e) =>
                         onUpdateOverlay(ovl.channel, { inputId: e.target.value || null })
                       }
-                      className="px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-[#4B85EA]"
+                      className="px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-[#8B5CF6]"
                     >
                       <option value="">-- Unassigned --</option>
                       {inputs.map((inp) => (
@@ -847,7 +1392,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                           placement: e.target.value as OverlayPlacement,
                         })
                       }
-                      className="px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-[#4B85EA]"
+                      className="px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-[#8B5CF6]"
                     >
                       <option value="fullscreen">Full / Alpha Overlay</option>
                       <option value="pip-tr">PiP Top-Right</option>
@@ -861,8 +1406,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
             </div>
 
             {selectedInput?.type === 'title' && selectedInput.titleConfig && (
-              <div className="p-3 bg-[#07090D]/90 border border-[#4B85EA]/35 rounded-lg space-y-2">
-                <div className="text-xs text-[#74ACFF]">
+              <div className="p-3 bg-[#0F172A]/90 border border-[#8B5CF6]/35 rounded-lg space-y-2">
+                <div className="text-xs text-[#A78BFA]">
                   Live Title Data: {selectedInput.name}
                 </div>
                 <input
@@ -877,7 +1422,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     }))
                   }
                   placeholder="Headline"
-                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-[#4B85EA]"
+                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
                 />
                 <input
                   type="text"
@@ -891,7 +1436,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     }))
                   }
                   placeholder="Subtitle / Ticker text"
-                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-[#4B85EA]"
+                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
                 />
 
                 {selectedInput.titleConfig.template === 'scoreboard' && (
@@ -931,7 +1476,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                                 : undefined,
                             }))
                           }
-                          className="px-1.5 text-xs bg-sky-600 rounded text-white"
+                          className="px-1.5 text-xs bg-[#7C3AED] hover:bg-[#8B5CF6] hover:text-white rounded text-white transition-colors"
                         >
                           +
                         </button>
@@ -973,7 +1518,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                                 : undefined,
                             }))
                           }
-                          className="px-1.5 text-xs bg-sky-600 rounded text-white"
+                          className="px-1.5 text-xs bg-[#7C3AED] hover:bg-[#8B5CF6] hover:text-white rounded text-white transition-colors"
                         >
                           +
                         </button>
@@ -1010,7 +1555,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                           p.id as '2box' | 'pip' | 'quad' | 'presenter'
                         )
                       }
-                      className="px-2.5 py-1.5 text-[11px] bg-zinc-900 hover:bg-[#14326B]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-lg transition-all"
+                      className="px-2.5 py-1.5 text-[11px] bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-lg transition-all"
                     >
                       {p.label}
                     </button>
@@ -1056,7 +1601,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                             ),
                           }));
                         }}
-                        className="w-full px-2.5 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-sky-500"
+                        className="w-full px-2.5 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-[#8B5CF6]"
                       >
                         <option value="">-- Empty Layer --</option>
                         {inputs
@@ -1073,17 +1618,18 @@ export const StudioDock: React.FC<StudioDockProps> = ({
               </>
             ) : (
               <div className="p-5 bg-zinc-950/75 border border-white/[0.07] rounded-lg text-center space-y-2">
-                <Sliders className="w-5 h-5 text-sky-400 mx-auto" />
+                <Sliders className="w-5 h-5 text-[#8B5CF6] mx-auto" />
                 <p className="text-xs text-zinc-300 leading-relaxed">
                   Select a <span className="text-white">MultiView</span> input (such as{' '}
-                  <span className="text-sky-400">8. MVIEW · Split 2-Box</span>) to edit its composite layers, or add a new MultiView scene.
+                  <span className="text-[#A78BFA]">8. MVIEW · Split 2-Box</span>) to edit its composite layers, or add a new MultiView scene.
                 </p>
               </div>
             )}
           </div>
         )}
       </div>
+        </>
+      )}
     </aside>
-    </>
   );
 };

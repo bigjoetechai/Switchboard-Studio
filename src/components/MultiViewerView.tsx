@@ -34,9 +34,9 @@ export const MultiViewerView: React.FC<MultiViewerViewProps> = ({
   const visibleInputs = inputs.slice(0, 8);
 
   return (
-    <div className="fixed inset-0 z-40 bg-[#06070A] flex flex-col">
+    <div className="fixed inset-0 z-40 bg-[#0F172A] flex flex-col">
       {/* Top Bar */}
-      <div className="flex items-center justify-between px-4 py-2.5 bg-[#0D0F14]/95 backdrop-blur-xl border-b border-white/[0.08] shadow-lg">
+      <div className="flex items-center justify-between px-4 py-2.5 bg-[#161B33]/95 backdrop-blur-xl border-b border-white/[0.08] shadow-lg">
         <div className="flex items-center gap-3">
           <span className="text-sm font-display font-semibold text-white">
             Broadcast MultiViewer · 10-Up Control Wall
@@ -50,21 +50,21 @@ export const MultiViewerView: React.FC<MultiViewerViewProps> = ({
           <button
             type="button"
             onClick={onCut}
-            className="px-3 py-1.5 text-xs font-semibold bg-zinc-800 hover:bg-[#14326B]/72 hover:backdrop-blur-md text-white border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-lg transition-all"
+            className="px-3 py-1.5 text-xs font-semibold bg-zinc-800 hover:bg-[#312E81]/72 hover:backdrop-blur-md text-white border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-lg transition-all"
           >
             CUT (Space)
           </button>
           <button
             type="button"
             onClick={onAuto}
-            className="px-3 py-1.5 text-xs font-semibold bg-[#14326B]/80 hover:bg-[#1C4591]/88 backdrop-blur-md text-white border border-[#4B85EA]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_10px_rgba(12,33,79,0.45)] rounded-lg transition-all"
+            className="px-3 py-1.5 text-xs font-semibold bg-[#312E81]/80 hover:bg-[#4C1D95]/88 backdrop-blur-md text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_10px_rgba(49,46,129,0.45)] rounded-lg transition-all"
           >
             AUTO (Enter)
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1.5 text-xs font-medium bg-zinc-900 hover:bg-[#14326B]/72 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-[#4B85EA]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-lg flex items-center gap-1 transition-all"
+            className="px-3 py-1.5 text-xs font-medium bg-zinc-900 hover:bg-[#312E81]/72 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-lg flex items-center gap-1 transition-all"
           >
             <X className="w-3.5 h-3.5" />
             <span>Exit MultiView</span>

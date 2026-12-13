@@ -7,11 +7,14 @@ import {
   TitleConfig,
   TransitionType,
 } from '../types/broadcast';
+import { getActiveSubtitleCueText, SubtitleCue } from './videoSubtitleExtractor';
 
 export interface MediaSourceRegistry {
   images: Map<string, HTMLImageElement>;
   videos: Map<string, HTMLVideoElement>;
   streams: Map<string, MediaStream>;
+  subtitles?: Map<string, SubtitleCue[]>;
+  subtitleOverlays?: Map<string, HTMLVideoElement>;
 }
 
 const scratchCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
@@ -390,6 +393,46 @@ function drawBaseInputSource(
     const vid = registry.videos.get(input.id);
     if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
       drawMediaSource(ctx, vid, vid.videoWidth, vid.videoHeight, w, h, input, fitMode);
+      if (input.subtitlesEnabled !== false) {
+        // 1. Render synchronized bitmap subtitle overlay (PGS / DVD VobSub / DVB) if active
+        const subOverlay = registry.subtitleOverlays?.get(input.id);
+        if (subOverlay && subOverlay.readyState >= 2 && subOverlay.videoWidth > 0 && subOverlay.videoHeight > 0) {
+          const ovlAspect = subOverlay.videoWidth / subOverlay.videoHeight;
+          const dstAspect = w / Math.max(1, h);
+          let dw = w;
+          let dh = h;
+          let dx = 0;
+          let dy = 0;
+          if (fitMode === 'cover') {
+            if (ovlAspect > dstAspect) {
+              dh = h;
+              dw = h * ovlAspect;
+              dx = (w - dw) / 2;
+            } else {
+              dw = w;
+              dh = w / ovlAspect;
+              dy = (h - dh) / 2;
+            }
+          } else {
+            if (ovlAspect > dstAspect) {
+              dw = w;
+              dh = w / ovlAspect;
+              dy = (h - dh) / 2;
+            } else {
+              dh = h;
+              dw = h * ovlAspect;
+              dx = (w - dw) / 2;
+            }
+          }
+          ctx.drawImage(subOverlay, dx, dy, dw, dh);
+        }
+
+        // 2. Render text / CEA-608 CC / native HTML5 subtitle cues in any language
+        const activeSub = getActiveSubtitleCueText(vid, registry.subtitles?.get(input.id));
+        if (activeSub) {
+          drawBroadcastVideoSubtitle(ctx, w, h, activeSub);
+        }
+      }
       return;
     }
     if (input.type === 'video' || input.type === 'webcam' || input.type === 'screen') {
@@ -637,6 +680,117 @@ function drawMediaSource(
     ctx.scale(-1, 1);
   }
   ctx.drawImage(media, sx, sy, sw, sh, offsetX, offsetY, drawW, drawH);
+  ctx.restore();
+}
+
+function drawBroadcastVideoSubtitle(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  rawText: string
+) {
+  if (!rawText || w < 140 || h < 80) return;
+
+  const fontSize = Math.max(11, Math.round(h * 0.044));
+  const lineHeight = Math.round(fontSize * 1.28);
+  const maxTextWidth = w * 0.84;
+
+  ctx.save();
+  ctx.font = `700 ${fontSize}px "Open Sans", "Noto Sans", "Segoe UI", system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  try {
+    (ctx as CanvasRenderingContext2D & { direction?: string }).direction = 'inherit';
+  } catch {
+    // ignore unsupported direction property
+  }
+
+  // Wrap lines cleanly for both spaced languages and spaceless CJK scripts
+  const wrappedLines: string[] = [];
+  const pushWordOrChars = (token: string, currentRef: { text: string }) => {
+    if (ctx.measureText(token).width <= maxTextWidth) {
+      if (!currentRef.text) {
+        currentRef.text = token;
+      } else {
+        const candidate = `${currentRef.text} ${token}`;
+        if (ctx.measureText(candidate).width <= maxTextWidth) {
+          currentRef.text = candidate;
+        } else {
+          wrappedLines.push(currentRef.text);
+          currentRef.text = token;
+        }
+      }
+      return;
+    }
+    // Token itself exceeds line width (e.g. CJK sentence or long string) — wrap by grapheme/char
+    if (currentRef.text) {
+      wrappedLines.push(currentRef.text);
+      currentRef.text = '';
+    }
+    let chunk = '';
+    for (const ch of Array.from(token)) {
+      const nextChunk = chunk + ch;
+      if (chunk && ctx.measureText(nextChunk).width > maxTextWidth) {
+        wrappedLines.push(chunk);
+        chunk = ch;
+      } else {
+        chunk = nextChunk;
+      }
+    }
+    currentRef.text = chunk;
+  };
+
+  for (const rawLine of rawText.split('\n')) {
+    const words = rawLine.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    const currentRef = { text: '' };
+    for (let i = 0; i < words.length; i++) {
+      pushWordOrChars(words[i], currentRef);
+    }
+    if (currentRef.text) {
+      wrappedLines.push(currentRef.text);
+    }
+  }
+
+  const lines = wrappedLines.slice(-3); // Cap to 3 readable broadcast caption lines
+  if (lines.length === 0) {
+    ctx.restore();
+    return;
+  }
+
+  let widest = 0;
+  for (const l of lines) {
+    widest = Math.max(widest, ctx.measureText(l).width);
+  }
+
+  const padX = Math.round(fontSize * 0.65);
+  const padY = Math.round(fontSize * 0.34);
+  const boxW = Math.min(w * 0.92, widest + padX * 2);
+  const boxH = lines.length * lineHeight + padY * 2;
+  const boxX = (w - boxW) / 2;
+  const bottomMargin = Math.max(10, Math.round(h * 0.055));
+  const boxY = h - bottomMargin - boxH;
+  const radius = Math.max(4, Math.round(fontSize * 0.22));
+
+  // Translucent dark caption scrim for high contrast on any video frame
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.74)';
+  ctx.beginPath();
+  ctx.roundRect(boxX, boxY, boxW, boxH, radius);
+  ctx.fill();
+
+  ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.1));
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+  ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.16));
+  ctx.shadowOffsetY = 1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const ty = boxY + padY + lineHeight * (i + 0.5);
+    ctx.strokeText(lines[i], w / 2, ty);
+    ctx.fillText(lines[i], w / 2, ty);
+  }
+
   ctx.restore();
 }
 

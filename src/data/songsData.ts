@@ -1,4 +1,4 @@
-import { SongItem, SongSlide, SongsDisplayState } from '../types/broadcast';
+import { SongItem, SongSlide, SongsDisplayState, SongsLineMode } from '../types/broadcast';
 
 const SECTION_HEADER_RE =
   /^(?:\[?\s*(?:verse|chorus|pre-?chorus|bridge|tag|outro|intro|ending|refrain|hook|interlude|vamp|coda|part|stanza)\s*\d*[a-z]?\s*\]?:?)$/i;
@@ -42,28 +42,12 @@ export function splitLyricsIntoSlides(rawLyrics: string): SongSlide[] {
 
     if (contentLines.length === 0) continue;
 
-    // If a stanza is very long (> 6 lines), split into 4-line broadcast-friendly slides
-    if (contentLines.length > 6) {
-      let part = 1;
-      for (let i = 0; i < contentLines.length; i += 4) {
-        const chunk = contentLines.slice(i, i + 4);
-        const baseLabel = label || `Verse ${verseCounter}`;
-        slides.push({
-          id: `slide-${slides.length + 1}`,
-          label: part > 1 ? `${baseLabel} (${part})` : baseLabel,
-          lines: chunk,
-        });
-        part++;
-      }
-      if (!label) verseCounter++;
-    } else {
-      const resolvedLabel = label || `Verse ${verseCounter++}`;
-      slides.push({
-        id: `slide-${slides.length + 1}`,
-        label: resolvedLabel,
-        lines: contentLines,
-      });
-    }
+    const resolvedLabel = label || `Verse ${verseCounter++}`;
+    slides.push({
+      id: `slide-${slides.length + 1}`,
+      label: resolvedLabel,
+      lines: contentLines,
+    });
   }
 
   if (slides.length === 0) {
@@ -80,9 +64,20 @@ export function slidesToRawLyrics(slides: SongSlide[]): string {
 }
 
 /**
- * Non-destructively auto-breaks song slides so each slide has at most 2, 3, or 4 lines.
+ * Non-destructively returns slides in their original/default stanza layout or auto-breaks to 2, 3, or 4 lines.
  */
-export function breakSongSlides(slides: SongSlide[], maxLines: 2 | 3 | 4): SongSlide[] {
+export function breakSongSlides(slides: SongSlide[], maxLines: SongsLineMode): SongSlide[] {
+  if (maxLines === 'default') {
+    const cleanSlides = slides
+      .map((slide) => ({
+        id: slide.id,
+        label: slide.label,
+        lines: slide.lines.map((l) => l.trim()).filter(Boolean),
+      }))
+      .filter((slide) => slide.lines.length > 0);
+    return cleanSlides.length > 0 ? cleanSlides : slides;
+  }
+
   const result: SongSlide[] = [];
   for (const slide of slides) {
     const cleanLines = slide.lines.map((l) => l.trim()).filter(Boolean);
@@ -328,9 +323,9 @@ export const INITIAL_SONGS_DISPLAY_STATE: SongsDisplayState = {
   textOpacity: 1,
   textShadow: true,
   textStroke: false,
-  accentColor: '#8B5CF6',
+  accentColor: '#1C9CF0',
   showTitleHeader: true,
-  maxLinesPerSlide: 4,
+  maxLinesPerSlide: 'default',
   songId: INITIAL_SONGS[0].id,
   songTitle: INITIAL_SONGS[0].title,
   songAuthor: INITIAL_SONGS[0].author,

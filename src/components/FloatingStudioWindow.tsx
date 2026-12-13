@@ -185,9 +185,9 @@ export const FloatingStudioWindow: React.FC<FloatingStudioWindowProps> = ({
         height: `${rect.height}px`,
         zIndex,
       }}
-      className={`fixed flex flex-col rounded-xl bg-[#161B33] overflow-hidden select-none transition-shadow duration-150 ${
+      className={`fixed flex flex-col rounded-xl bg-studio-card overflow-hidden select-none transition-shadow duration-150 ${
         isFocused
-          ? 'border border-[#8B5CF6]/65 shadow-[0_26px_72px_rgba(0,0,0,0.92),0_0_0_1px_rgba(167,139,250,0.28)]'
+          ? 'border border-studio-pri/65 shadow-[0_26px_72px_rgba(0,0,0,0.92),0_0_0_1px_var(--t-glow-2)]'
           : 'border border-white/20 shadow-[0_18px_48px_rgba(0,0,0,0.82)]'
       }`}
     >
@@ -199,12 +199,12 @@ export const FloatingStudioWindow: React.FC<FloatingStudioWindowProps> = ({
         onPointerCancel={endPointerOp}
         className={`shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b cursor-grab active:cursor-grabbing ${
           isFocused
-            ? 'bg-gradient-to-r from-[#1E1B4B] via-[#1E1B4B] to-[#1E1B4B] border-[#8B5CF6]/30'
-            : 'bg-[#1E1B4B] border-white/[0.08]'
+            ? 'bg-gradient-to-r from-studio-elev via-studio-elev to-studio-elev border-studio-pri/30'
+            : 'bg-studio-elev border-white/[0.08]'
         }`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-7 h-7 rounded-md bg-[#312E81]/85 border border-[#8B5CF6]/55 flex items-center justify-center text-[#A78BFA] shrink-0">
+          <span className="w-7 h-7 rounded-md bg-studio-sec/85 border border-studio-pri/55 flex items-center justify-center text-studio-pri-hi shrink-0">
             {icon}
           </span>
           <div className="min-w-0">
@@ -227,7 +227,7 @@ export const FloatingStudioWindow: React.FC<FloatingStudioWindowProps> = ({
               onClick={onMinimize}
               title={`Minimize ${title}`}
               aria-label={`Minimize ${title}`}
-              className="w-6 h-6 rounded-md bg-zinc-900/90 hover:bg-[#312E81]/80 border border-white/10 hover:border-[#8B5CF6]/50 text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
+              className="w-6 h-6 rounded-md bg-zinc-900/90 hover:bg-studio-sec/80 border border-white/10 hover:border-studio-pri/50 text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
@@ -317,7 +317,7 @@ export const FloatingStudioWindow: React.FC<FloatingStudioWindowProps> = ({
         className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize z-30 flex items-end justify-end p-0.5"
         aria-hidden="true"
       >
-        <svg width="10" height="10" viewBox="0 0 10 10" className="text-[#A78BFA]/60">
+        <svg width="10" height="10" viewBox="0 0 10 10" className="text-studio-pri-hi/60">
           <path d="M9 1L1 9M9 5L5 9M9 8.5L8.5 9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
         </svg>
       </div>

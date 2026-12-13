@@ -5,6 +5,7 @@ import {
   BroadcastInput,
   OverlayChannelState,
   RecordConfig,
+  SavedGraphicPreset,
   ShortcutBinding,
   StingerConfig,
   StreamConfig,
@@ -576,12 +577,74 @@ export const INITIAL_SHORTCUTS: ShortcutBinding[] = [
   { id: 'sc-ov8', key: 'F8', label: 'Overlay 8', actionDescription: 'Toggle Overlay Channel 8' },
   { id: 'sc-mute', key: 'm', label: 'Master Mute', actionDescription: 'Mute or unmute Master Audio Bus' },
   { id: 'sc-rep', key: 'r', label: 'Capture Replay', actionDescription: 'Save rolling buffer as Instant Replay clip' },
+  { id: 'sc-next-slide', key: 'PageDown', label: 'Next Slide / Verse', actionDescription: 'Advance active Song slide or Bible verse' },
+  { id: 'sc-prev-slide', key: 'PageUp', label: 'Previous Slide / Verse', actionDescription: 'Step back active Song slide or Bible verse' },
+  { id: 'sc-bible-live', key: 'F9', label: 'Toggle Bible On Air', actionDescription: 'Show or hide Bible Scripture overlay' },
+  { id: 'sc-songs-live', key: 'F10', label: 'Toggle Lyrics On Air', actionDescription: 'Show or hide Songs & Lyrics overlay' },
+  { id: 'sc-hide-gfx', key: 'Escape', label: 'Hide All Lyrics & Bible', actionDescription: 'Clear Bible and Lyrics overlays off Program' },
+];
+
+export const INITIAL_GRAPHIC_PRESETS: SavedGraphicPreset[] = [
+  {
+    id: 'gfx-speaker-pastor',
+    name: 'Speaker · Senior Pastor',
+    category: 'lower-third',
+    config: {
+      template: 'lower-third-modern',
+      headline: 'PASTOR DAVID MENSAH',
+      subtitle: 'Senior Pastor · Sunday Worship Service',
+      accentColor: '#8B5CF6',
+      bgColor: 'rgba(15, 23, 42, 0.92)',
+      textColor: '#F8FAFC',
+    },
+  },
+  {
+    id: 'gfx-speaker-worship',
+    name: 'Speaker · Worship Leader',
+    category: 'lower-third',
+    config: {
+      template: 'lower-third-news',
+      headline: 'GRACE OSEI & WORSHIP TEAM',
+      subtitle: 'Live Sanctuary Praise & Worship',
+      accentColor: '#10B981',
+      bgColor: 'rgba(15, 23, 42, 0.92)',
+      textColor: '#F8FAFC',
+    },
+  },
+  {
+    id: 'gfx-ticker-welcome',
+    name: 'Ticker · Welcome & Service Times',
+    category: 'ticker',
+    config: {
+      template: 'ticker',
+      headline: 'ANNOUNCEMENTS',
+      subtitle:
+        'WELCOME TO SUNDAY WORSHIP SERVICE  •  MIDWEEK PRAYER MEETING WEDNESDAY AT 7:00 PM  •  YOUTH FELLOWSHIP FRIDAY AT 6:30 PM  •  STAY CONNECTED ONLINE',
+      accentColor: '#8B5CF6',
+      bgColor: 'rgba(15, 23, 42, 0.94)',
+      textColor: '#F8FAFC',
+    },
+  },
+  {
+    id: 'gfx-ticker-giving',
+    name: 'Ticker · Giving & Community Outreach',
+    category: 'ticker',
+    config: {
+      template: 'ticker',
+      headline: 'COMMUNITY',
+      subtitle:
+        'THANK YOU FOR JOINING OUR LIVESTREAM  •  FOOD PANTRY DRIVE THIS SATURDAY 9AM–1PM  •  VOLUNTEER SIGN-UPS OPEN AT THE WELCOME DESK',
+      accentColor: '#EAB308',
+      bgColor: 'rgba(15, 23, 42, 0.94)',
+      textColor: '#F8FAFC',
+    },
+  },
 ];
 
 export const INITIAL_STUDIO_PREFERENCES: StudioPreferences = {
-  theme: 'bold-tech',
-  previewColor: '#F59E0B',
-  outputColor: '#10B981',
+  theme: 'twitter-dark',
+  previewColor: '#10B981',
+  outputColor: '#EF4444',
   masterFrameRate: 'PAL 25p',
   outputSize: '1920x1080',
   outputAspectRatio: 'Widescreen',
@@ -599,9 +662,17 @@ export const INITIAL_STUDIO_PREFERENCES: StudioPreferences = {
 
   output1Source: 'Output',
   output2Source: 'Preview',
-  ndiEnabled: true,
+  ndiEnabled: false,
+  ndiOutput1Enabled: true,
+  ndiOutput2Enabled: false,
+  ndiOutput1Name: 'Switchboard - Output 1',
+  ndiOutput2Name: 'Switchboard - Output 2',
   srtEnabled: false,
+  srtMode: 'listener',
+  srtHost: '',
   srtPort: 9000,
+  srtLatencyMs: 120,
+  srtBitrateKbps: 6000,
 
   confirmOnClose: true,
   startMaximised: true,

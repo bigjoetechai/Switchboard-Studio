@@ -13,12 +13,6 @@ import {
   Scissors,
   Repeat,
   Copy,
-  Pencil,
-  Eye,
-  ArrowLeft,
-  ArrowRight,
-  RotateCcw,
-  Trash2,
   Radio,
   Disc,
   Square,
@@ -28,6 +22,10 @@ import {
   Check,
   BookOpen,
   Music,
+  Network,
+  ExternalLink,
+  Captions,
+  Loader2,
 } from 'lucide-react';
 import {
   BroadcastInput,
@@ -36,7 +34,9 @@ import {
   OverlayChannelState,
   StreamConnectionState,
   StreamSlotConfig,
+  StudioPreferences,
 } from '../types/broadcast';
+import { NdiSrtRuntimeStatus } from '../engine/ndiOutputEngine';
 import { inputHasAudio } from '../data/initialStudio';
 
 interface InputRackProps {
@@ -82,6 +82,21 @@ interface InputRackProps {
   onOpenRecordSettings: () => void;
   isExternalOpen: boolean;
   onToggleExternal: () => void;
+  ndiEnabled?: boolean;
+  srtEnabled?: boolean;
+  ndiOutput1Enabled?: boolean;
+  ndiOutput2Enabled?: boolean;
+  output1Source?: StudioPreferences['output1Source'];
+  output2Source?: StudioPreferences['output2Source'];
+  srtPort?: number;
+  srtMode?: 'listener' | 'caller';
+  ndiSrtStatus?: NdiSrtRuntimeStatus;
+  onToggleNdi?: () => void;
+  onUpdateNdiPrefs?: (patch: Partial<StudioPreferences>) => void;
+  onOpenOutputsSettings?: () => void;
+  onToggleInputSubtitles?: (id: string) => void;
+  onSelectVideoSubtitleTrack?: (inputId: string, trackId: string | null) => void;
+  onSelectVideoAudioTrack?: (inputId: string, trackIndex: number | null) => void;
   isBibleActive: boolean;
   isBibleWindowOpen?: boolean;
   bibleLabel?: string;
@@ -93,6 +108,7 @@ interface InputRackProps {
   onOpenSongs: () => void;
   onToggleSongsLive: () => void;
   systemPerformance: {
+    renderTimePercent?: number;
     cpuPercent: number;
     memPercent: number;
     gpuPercent: number;
@@ -100,6 +116,9 @@ interface InputRackProps {
     resolution: string;
   };
   rightDock?: React.ReactNode;
+  previewColor?: string;
+  outputColor?: string;
+  inputSize?: '160x90' | '208x156' | '256x144' | '320x180';
 }
 
 function formatTimer(sec: number): string {
@@ -107,6 +126,29 @@ function formatTimer(sec: number): string {
   const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
   const s = String(sec % 60).padStart(2, '0');
   return `${h}:${m}:${s}`;
+}
+
+function getRenderTimeColorClass(percent: number): string {
+  const pct = Math.max(0, Math.min(100, percent));
+  if (pct >= 96) return 'text-red-500 drop-shadow-[0_0_7px_rgba(239,68,68,0.75)]';
+  if (pct >= 91) return 'text-rose-500 drop-shadow-[0_0_6px_rgba(244,63,94,0.6)]';
+  if (pct >= 85) return 'text-orange-500 drop-shadow-[0_0_5px_rgba(249,115,22,0.5)]';
+  if (pct >= 79) return 'text-orange-400 drop-shadow-[0_0_4px_rgba(251,146,60,0.35)]';
+  if (pct >= 72) return 'text-amber-400';
+  if (pct >= 64) return 'text-yellow-400';
+  if (pct >= 55) return 'text-yellow-300';
+  if (pct >= 45) return 'text-lime-400';
+  if (pct >= 33) return 'text-emerald-400';
+  if (pct >= 20) return 'text-teal-400';
+  return 'text-cyan-400';
+}
+
+function getRenderTimeLabelClass(percent: number): string {
+  const pct = Math.max(0, Math.min(100, percent));
+  if (pct >= 94) return 'text-red-400/95';
+  if (pct >= 85) return 'text-orange-400/85';
+  if (pct >= 72) return 'text-amber-400/75';
+  return 'text-zinc-500';
 }
 
 const CATEGORIES: { id: InputCategory; label: string }[] = [
@@ -167,7 +209,7 @@ const VerticalInputAudio: React.FC<VerticalInputAudioProps> = ({
           className={`p-0.5 rounded transition-colors shrink-0 ${
             muted
               ? 'bg-red-600/25 text-red-400 hover:bg-red-600/35'
-              : 'text-[#8B5CF6] hover:bg-[#8B5CF6]/15'
+              : 'text-studio-pri hover:bg-studio-pri/15'
           }`}
         >
           {muted ? <VolumeX className="w-2.5 h-2.5" /> : <Volume2 className="w-2.5 h-2.5" />}
@@ -180,7 +222,7 @@ const VerticalInputAudio: React.FC<VerticalInputAudioProps> = ({
           aria-label={`PFL Cue ${inputName}`}
           className={`p-0.5 rounded transition-colors shrink-0 ${
             pfl
-              ? 'bg-[#312E81]/85 text-[#A78BFA] ring-1 ring-[#8B5CF6]/60'
+              ? 'bg-studio-sec/85 text-studio-pri-hi ring-1 ring-studio-pri/60'
               : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/10'
           }`}
         >
@@ -212,7 +254,7 @@ const VerticalInputAudio: React.FC<VerticalInputAudioProps> = ({
           <div
             style={{ height: `${faderPct}%` }}
             className={`w-full rounded-b transition-[height] duration-75 ${
-              muted || afvBlocked ? 'bg-zinc-700' : 'bg-[#8B5CF6]/80'
+              muted || afvBlocked ? 'bg-zinc-700' : 'bg-studio-pri/80'
             }`}
           />
           <div
@@ -285,6 +327,21 @@ export const InputRack: React.FC<InputRackProps> = ({
   onOpenRecordSettings,
   isExternalOpen,
   onToggleExternal,
+  ndiEnabled = false,
+  srtEnabled = false,
+  ndiOutput1Enabled = true,
+  ndiOutput2Enabled = false,
+  output1Source = 'Output',
+  output2Source = 'Preview',
+  srtPort = 9000,
+  srtMode = 'listener',
+  ndiSrtStatus,
+  onToggleNdi,
+  onUpdateNdiPrefs,
+  onOpenOutputsSettings,
+  onToggleInputSubtitles,
+  onSelectVideoSubtitleTrack,
+  onSelectVideoAudioTrack,
   isBibleActive,
   isBibleWindowOpen = false,
   bibleLabel,
@@ -297,11 +354,41 @@ export const InputRack: React.FC<InputRackProps> = ({
   onToggleSongsLive,
   systemPerformance,
   rightDock,
+  previewColor = '#10B981',
+  outputColor = '#EF4444',
+  inputSize = '208x156',
 }) => {
+  const sizeConfig =
+    inputSize === '160x90'
+      ? {
+          gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,160px)] auto-rows-[158px]',
+          cardH: 'h-[158px]',
+          thumbH: 'h-[80px]',
+        }
+      : inputSize === '256x144'
+      ? {
+          gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,220px)] auto-rows-[206px]',
+          cardH: 'h-[206px]',
+          thumbH: 'h-[128px]',
+        }
+      : inputSize === '320x180'
+      ? {
+          gridClass: 'grid-cols-1 sm:grid-cols-[repeat(auto-fill,268px)] auto-rows-[238px]',
+          cardH: 'h-[238px]',
+          thumbH: 'h-[160px]',
+        }
+      : {
+          gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,176px)] auto-rows-[176px]',
+          cardH: 'h-[176px]',
+          thumbH: 'h-[98px]',
+        };
   const [category, setCategory] = useState<InputCategory>('all');
   const [query, setQuery] = useState('');
   const [streamMenuOpen, setStreamMenuOpen] = useState(false);
   const streamMenuRef = useRef<HTMLDivElement>(null);
+  const [ndiMenuOpen, setNdiMenuOpen] = useState(false);
+  const [copiedNdiUrl, setCopiedNdiUrl] = useState(false);
+  const ndiMenuRef = useRef<HTMLDivElement>(null);
   const [contextMenu, setContextMenu] = useState<{
     inputId: string;
     x: number;
@@ -356,6 +443,24 @@ export const InputRack: React.FC<InputRackProps> = ({
   }, [streamMenuOpen]);
 
   useEffect(() => {
+    if (!ndiMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ndiMenuRef.current?.contains(e.target as Node)) {
+        setNdiMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNdiMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ndiMenuOpen]);
+
+  useEffect(() => {
     if (!contextMenu) return;
     const close = (e: Event) => {
       if (e.type === 'mousedown' && menuRef.current?.contains(e.target as Node)) {
@@ -376,11 +481,25 @@ export const InputRack: React.FC<InputRackProps> = ({
     };
   }, [contextMenu]);
 
+  const isVideoInput = (inp: BroadcastInput): boolean => {
+    if (inp.type === 'video' || inp.type === 'dvd') return true;
+    if (inp.type === 'list' && inp.playlistItems && inp.playlistItems.length > 0) {
+      const current = inp.playlistItems[inp.slideIndex || 0];
+      return current?.mediaType === 'video';
+    }
+    return false;
+  };
+
   const handleOpenContextMenu = (e: React.MouseEvent, inputId: string) => {
     e.preventDefault();
     e.stopPropagation();
-    const menuWidth = 228;
-    const menuHeight = 435;
+    const target = inputs.find((i) => i.id === inputId);
+    if (!target || !isVideoInput(target)) {
+      setContextMenu(null);
+      return;
+    }
+    const menuWidth = 256;
+    const menuHeight = 270;
     const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
     const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
     setContextMenu({ inputId, x, y });
@@ -420,8 +539,8 @@ export const InputRack: React.FC<InputRackProps> = ({
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-1 overflow-hidden">
         <div className="flex-1 min-w-0 min-h-0 max-lg:min-h-[300px] lg:h-full flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
           {/* Input Rack Toolbar (Fixed at Top) */}
-      <div className="shrink-0 z-10 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 bg-[#161B33]/95 border-b border-white/[0.07]">
-        <div className="flex items-center gap-1 p-0.5 bg-[#0F172A]/90 border border-white/[0.07] rounded-md overflow-x-auto shadow-inner">
+      <div className="shrink-0 z-10 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 bg-studio-card/95 border-b border-white/[0.07]">
+        <div className="flex items-center gap-1 p-0.5 bg-studio-bg/90 border border-white/[0.07] rounded-md overflow-x-auto shadow-inner">
           {CATEGORIES.map((cat) => (
             <button
               key={cat.id}
@@ -429,8 +548,8 @@ export const InputRack: React.FC<InputRackProps> = ({
               onClick={() => setCategory(cat.id)}
               className={`px-2 py-0.5 text-[11px] rounded border transition-all duration-150 whitespace-nowrap shrink-0 ${
                 category === cat.id
-                  ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                  : 'border-transparent text-zinc-400 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                  ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                  : 'border-transparent text-zinc-400 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
               }`}
             >
               {cat.label}
@@ -446,14 +565,14 @@ export const InputRack: React.FC<InputRackProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter inputs..."
-              className="w-32 sm:w-40 pl-7 pr-2 py-0.5 text-[11px] bg-[#0F172A]/95 border border-white/10 rounded-md text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]/35 focus:border-[#8B5CF6]"
+              className="w-32 sm:w-40 pl-7 pr-2 py-0.5 text-[11px] bg-studio-bg/95 border border-white/10 rounded-md text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-studio-pri/35 focus:border-studio-pri"
             />
           </div>
         </div>
       </div>
 
       {/* Input Grid (Scrolls independently between fixed top and bottom bars, cards never overlap) */}
-      <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-1.5 bg-[#07080C]/70 grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,176px)] auto-rows-[176px] gap-1.5 content-start items-start">
+      <div className={`flex-1 min-h-0 overflow-y-auto studio-scroll p-1.5 bg-studio-outer/75 grid ${sizeConfig.gridClass} gap-1.5 content-start items-start`}>
         {filteredInputs.map((inp) => {
           const isProgram = inp.id === programId;
           const isPreview = inp.id === previewId;
@@ -472,16 +591,21 @@ export const InputRack: React.FC<InputRackProps> = ({
 
           const isDropTarget = dragOverId === inp.id && draggingId !== inp.id;
           const borderClass = isDropTarget
-            ? 'ring-2 ring-[#8B5CF6] border-transparent'
-            : isProgram
-            ? 'ring-2 ring-red-500 border-transparent'
-            : isPreview
-            ? 'ring-2 ring-emerald-500 border-transparent'
+            ? 'ring-2 ring-studio-pri border-transparent'
+            : isProgram || isPreview
+            ? 'border-transparent'
             : 'border-white/[0.08] hover:border-white/20';
+          const tallyRingStyle =
+            !isDropTarget && (isProgram || isPreview)
+              ? {
+                  boxShadow: `0 0 0 2px ${isProgram ? outputColor : previewColor}, 0 4px 12px rgba(0,0,0,0.45)`,
+                }
+              : undefined;
 
           return (
             <div
               key={inp.id}
+              style={tallyRingStyle}
               onContextMenu={(e) => handleOpenContextMenu(e, inp.id)}
               onDragOver={(e) => {
                 e.preventDefault();
@@ -506,12 +630,12 @@ export const InputRack: React.FC<InputRackProps> = ({
                   onShiftInputContent(sourceId, inp.id);
                 }
               }}
-              className={`min-w-0 w-full h-[176px] flex flex-col bg-[#161B33] border ${borderClass} rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_4px_12px_rgba(0,0,0,0.45)] transition-all duration-150`}
+              className={`min-w-0 w-full ${sizeConfig.cardH} flex flex-col bg-studio-card border ${borderClass} rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_4px_12px_rgba(0,0,0,0.45)] transition-all duration-150`}
             >
               {/* Dark Cyan Input Header Label Bar */}
-              <div className="h-[26px] shrink-0 flex items-center justify-between px-1.5 bg-[#312E81] border-b border-[#334155] gap-1">
+              <div className="h-[26px] shrink-0 flex items-center justify-between px-1.5 bg-studio-sec border-b border-studio-border gap-1">
                 <div className="flex items-center gap-1 min-w-0 flex-1">
-                  <span className="text-[10px] font-mono-tabular text-[#A78BFA] shrink-0">
+                  <span className="text-[10px] font-mono-tabular text-studio-pri-hi shrink-0">
                     {String(inp.number).padStart(2, '0')}
                   </span>
                   {renamingId === inp.id ? (
@@ -530,7 +654,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                           setRenameValue('');
                         }
                       }}
-                      className="w-full min-w-0 px-1 py-0.5 text-[11px] bg-zinc-950/90 text-white border border-[#8B5CF6]/65 rounded focus:outline-none"
+                      className="w-full min-w-0 px-1 py-0.5 text-[11px] bg-zinc-950/90 text-white border border-studio-pri/65 rounded focus:outline-none"
                     />
                   ) : (
                     <span
@@ -539,7 +663,11 @@ export const InputRack: React.FC<InputRackProps> = ({
                         setRenameValue(inp.name);
                       }}
                       className="text-[11px] text-[#F8FAFC] truncate"
-                      title={`${inp.name} (Right-click for options)`}
+                      title={
+                        isVideoInput(inp)
+                          ? `${inp.name} (Right-click for subtitles & audio tracks)`
+                          : inp.name
+                      }
                     >
                       {inp.name}
                     </span>
@@ -551,15 +679,15 @@ export const InputRack: React.FC<InputRackProps> = ({
                     onClick={() => onRemoveInput(inp.id)}
                     title="Close Input"
                     aria-label={`Close ${inp.name}`}
-                    className="p-0.5 rounded text-[#A78BFA] hover:text-white hover:bg-red-600/80 transition-colors shrink-0"
+                    className="p-0.5 rounded text-studio-pri-hi hover:text-white hover:bg-red-600/80 transition-colors shrink-0"
                   >
                     <X className="w-3 h-3" />
                   </button>
                 )}
               </div>
 
-              {/* Thumbnail Canvas + Right-Side Vertical Audio Level Strip (Fixed height across all input types) */}
-              <div className="h-[98px] shrink-0 flex items-stretch bg-black overflow-hidden">
+              {/* Thumbnail Canvas + Right-Side Vertical Audio Level Strip */}
+              <div className={`${sizeConfig.thumbH} shrink-0 flex items-stretch bg-black overflow-hidden`}>
                 <div
                   draggable
                   onDragStart={(e) => {
@@ -584,12 +712,18 @@ export const InputRack: React.FC<InputRackProps> = ({
                   />
 
                   {isProgram && (
-                    <span className="absolute top-1 right-1 px-1 py-0.5 text-[8.5px] font-mono-tabular bg-red-600 text-white rounded shadow">
+                    <span
+                      style={{ backgroundColor: outputColor }}
+                      className="absolute top-1 right-1 px-1 py-0.5 text-[8.5px] font-mono-tabular text-white rounded shadow"
+                    >
                       PGM
                     </span>
                   )}
                   {isPreview && !isProgram && (
-                    <span className="absolute top-1 right-1 px-1 py-0.5 text-[8.5px] font-mono-tabular bg-emerald-600 text-white rounded shadow">
+                    <span
+                      style={{ backgroundColor: previewColor }}
+                      className="absolute top-1 right-1 px-1 py-0.5 text-[8.5px] font-mono-tabular text-white rounded shadow"
+                    >
                       PVW
                     </span>
                   )}
@@ -599,7 +733,40 @@ export const InputRack: React.FC<InputRackProps> = ({
                       <Sparkles className="w-2.5 h-2.5" /> KEY
                     </span>
                   )}
-                  <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-end justify-end p-1 opacity-0 group-hover:opacity-100">
+                  {((inp.subtitleTracks && inp.subtitleTracks.length > 0) ||
+                    (inp.englishSubtitleTracks && inp.englishSubtitleTracks.length > 0) ||
+                    inp.englishSubtitleTrack) && (() => {
+                    const allSubs = inp.subtitleTracks ?? inp.englishSubtitleTracks ?? [];
+                    const activeSub =
+                      allSubs.find((s) => s.id === inp.activeSubtitleTrackId) || allSubs[0];
+                    const shortLang =
+                      activeSub?.language &&
+                      activeSub.language.toLowerCase() !== 'und' &&
+                      activeSub.language.toLowerCase() !== 'unknown'
+                        ? activeSub.language.split(/[-_]/)[0].toUpperCase().slice(0, 3)
+                        : 'CC';
+                    return (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleInputSubtitles?.(inp.id);
+                        }}
+                        title={`${activeSub?.label || inp.englishSubtitleTrack || 'Subtitles'} — Click to ${
+                          inp.subtitlesEnabled !== false ? 'hide' : 'show'
+                        } subtitles (Right-click to switch tracks)`}
+                        className={`absolute bottom-1 left-1 z-10 px-1 py-0.5 text-[8px] font-mono-tabular rounded border flex items-center gap-0.5 transition-colors ${
+                          inp.subtitlesEnabled !== false
+                            ? 'bg-studio-sec/90 text-white border-studio-pri/60 shadow-sm'
+                            : 'bg-zinc-950/80 text-zinc-400 border-white/15 hover:text-white'
+                        }`}
+                      >
+                        <Captions className="w-2.5 h-2.5" />
+                        <span>{shortLang}</span>
+                      </button>
+                    );
+                  })()}
+                  <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-end justify-end p-1 opacity-0 group-hover:opacity-100 pointer-events-none">
                     <span className="px-1 py-0.5 text-[9px] font-mono-tabular bg-zinc-950/85 text-white rounded border border-white/10">
                       PVW
                     </span>
@@ -623,7 +790,7 @@ export const InputRack: React.FC<InputRackProps> = ({
               </div>
 
               {/* Bottom Control Bar: Left 4x2 Overlays (1-4 top, 5-8 bottom) + Right 3-Column Action Buttons */}
-              <div className="h-[50px] shrink-0 px-1 py-1 bg-[#0F172A] border-t border-white/[0.07] flex items-center justify-between gap-1">
+              <div className="h-[50px] shrink-0 px-1 py-1 bg-studio-bg border-t border-white/[0.07] flex items-center justify-between gap-1">
                 {/* 8 Overlays arranged 4 on top, 4 below */}
                 <div className="grid grid-cols-4 gap-0.5 shrink-0">
                   {OVERLAY_NUMBERS.map((ch) => {
@@ -664,7 +831,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                       title="Cut directly to Program"
                       className={`w-full h-[18px] px-0.5 rounded border flex items-center justify-center gap-0.5 text-[8.5px] transition-colors ${
                         isCutFlashing
-                          ? 'bg-[#4C1D95] text-white border-[#A78BFA]/70'
+                          ? 'bg-studio-sec-hover text-white border-studio-pri-hi/70'
                           : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border-white/10'
                       }`}
                     >
@@ -682,8 +849,8 @@ export const InputRack: React.FC<InputRackProps> = ({
                       title="Quick Play (Transition directly to Program)"
                       className={`w-full h-[18px] px-0.5 rounded border flex items-center justify-center gap-0.5 text-[8.5px] transition-colors ${
                         isQPlayFlashing
-                          ? 'bg-[#8B5CF6] text-white border-[#A78BFA]'
-                          : 'bg-[#312E81]/80 hover:bg-[#7C3AED] text-[#A78BFA] hover:text-white border-[#8B5CF6]/35'
+                          ? 'bg-studio-pri text-white border-studio-pri-hi'
+                          : 'bg-studio-sec/80 hover:bg-[#7C3AED] text-studio-pri-hi hover:text-white border-studio-pri/35'
                       }`}
                     >
                       <Zap className="w-2.5 h-2.5 shrink-0" />
@@ -711,7 +878,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                       onClick={() => onDuplicateInput(inp.id)}
                       title={`Duplicate ${inp.name}`}
                       aria-label={`Duplicate ${inp.name}`}
-                      className="w-[18px] h-[18px] rounded border flex items-center justify-center transition-colors bg-[#312E81]/85 hover:bg-[#7C3AED] text-[#A78BFA] hover:text-white border-[#8B5CF6]/40"
+                      className="w-[18px] h-[18px] rounded border flex items-center justify-center transition-colors bg-studio-sec/85 hover:bg-[#7C3AED] text-studio-pri-hi hover:text-white border-studio-pri/40"
                     >
                       <Copy className="w-2.5 h-2.5" />
                     </button>
@@ -758,7 +925,7 @@ export const InputRack: React.FC<InputRackProps> = ({
         {filteredInputs.length === 0 && (
           <div className="col-span-full py-10 text-center text-sm text-zinc-400">
             No inputs match this filter. Click{' '}
-            <span className="text-[#8B5CF6]">Add Input</span> below to add a source.
+            <span className="text-studio-pri">Add Input</span> below to add a source.
           </div>
         )}
           </div>
@@ -769,12 +936,12 @@ export const InputRack: React.FC<InputRackProps> = ({
       </div>
 
       {/* Full-Width Bottom Panel (Add Input, Stream, Record, External, Bible, Songs, Performance) — never pushed by StudioDock */}
-      <div className="shrink-0 relative z-20 px-2 py-1 bg-[#161B33]/95 backdrop-blur-md border border-white/[0.09] rounded-lg flex flex-wrap items-center justify-between gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_6px_18px_rgba(0,0,0,0.45)]">
+      <div className="shrink-0 relative z-20 px-2 py-1 bg-studio-card/95 backdrop-blur-md border border-white/[0.09] rounded-lg flex flex-wrap items-center justify-between gap-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_6px_18px_rgba(0,0,0,0.45)]">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={onOpenAddModal}
-            className="px-2.5 py-1 text-[11px] bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md active:translate-y-px text-white rounded-md border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0"
+            className="px-2.5 py-1 text-[11px] bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md active:translate-y-px text-white rounded-md border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0"
           >
             <Plus className="w-3 h-3" />
             <span>Add Input</span>
@@ -794,8 +961,8 @@ export const InputRack: React.FC<InputRackProps> = ({
                     title={`Stream to ${activeLabel}`}
                     className={`px-2.5 py-1 text-[11px] rounded-l-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap ${
                       isStreaming || mainStreamState === 'connecting'
-                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                        : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                        ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                        : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:text-white hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
                     }`}
                   >
                     <Radio className="w-3 h-3" />
@@ -816,8 +983,8 @@ export const InputRack: React.FC<InputRackProps> = ({
                     aria-expanded={streamMenuOpen}
                     className={`px-1.5 py-1 text-[11px] border-y border-r flex items-center justify-center transition-all duration-150 ${
                       streamMenuOpen
-                        ? 'bg-[#4C1D95]/85 text-white border-[#8B5CF6]/55'
-                        : 'bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45'
+                        ? 'bg-studio-sec-hover/85 text-white border-studio-pri/55'
+                        : 'bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:text-white hover:border-studio-pri/45'
                     }`}
                   >
                     <ChevronDown className="w-3 h-3" />
@@ -828,13 +995,13 @@ export const InputRack: React.FC<InputRackProps> = ({
                     onClick={() => onOpenStreamSettings(activeSlot?.id)}
                     title="Configure Stream Settings"
                     aria-label="Configure Stream Settings"
-                    className="px-1.5 py-1 text-[11px] rounded-r-md border-y border-r bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45 flex items-center justify-center transition-all duration-150"
+                    className="px-1.5 py-1 text-[11px] rounded-r-md border-y border-r bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:text-white hover:border-studio-pri/45 flex items-center justify-center transition-all duration-150"
                   >
                     <Settings className="w-3 h-3" />
                   </button>
 
                   {streamMenuOpen && (
-                    <div className="absolute bottom-full left-0 mb-1.5 w-64 z-50 bg-[#161B33]/98 backdrop-blur-xl border border-white/15 rounded-lg shadow-[0_14px_38px_rgba(0,0,0,0.8)] overflow-hidden py-1">
+                    <div className="absolute bottom-full left-0 mb-1.5 w-64 z-50 bg-studio-card/98 backdrop-blur-xl border border-white/15 rounded-lg shadow-[0_14px_38px_rgba(0,0,0,0.8)] overflow-hidden py-1">
                       <div className="px-2.5 py-1 border-b border-white/[0.08] flex items-center justify-between text-[10px] tracking-wider uppercase text-zinc-400">
                         <span>Stream Channels</span>
                         <span className="text-zinc-500">1 – 4</span>
@@ -854,8 +1021,8 @@ export const InputRack: React.FC<InputRackProps> = ({
                             key={slot.id}
                             className={`flex items-center justify-between gap-1 px-2 py-1.5 transition-colors ${
                               selected
-                                ? 'bg-[#312E81]/75 text-white'
-                                : 'text-zinc-200 hover:bg-[#312E81]/45 hover:text-white'
+                                ? 'bg-studio-sec/75 text-white'
+                                : 'text-zinc-200 hover:bg-studio-sec/45 hover:text-white'
                             }`}
                           >
                             <button
@@ -866,7 +1033,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                               }}
                               className="flex-1 min-w-0 text-left flex items-center gap-2 text-xs"
                             >
-                              <span className="w-4 h-4 rounded bg-zinc-900/90 border border-white/10 text-[10px] font-mono-tabular text-[#A78BFA] flex items-center justify-center shrink-0">
+                              <span className="w-4 h-4 rounded bg-zinc-900/90 border border-white/10 text-[10px] font-mono-tabular text-studio-pri-hi flex items-center justify-center shrink-0">
                                 {slot.slotNumber}
                               </span>
                               <div className="min-w-0 flex-1">
@@ -881,7 +1048,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                                 <div className="text-[10px] text-zinc-400 truncate">{subtitle}</div>
                               </div>
                               {selected && (
-                                <Check className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
+                                <Check className="w-3.5 h-3.5 text-studio-pri-hi shrink-0" />
                               )}
                             </button>
                             <button
@@ -913,8 +1080,8 @@ export const InputRack: React.FC<InputRackProps> = ({
               onClick={onToggleRecording}
               className={`px-2.5 py-1 text-[11px] rounded-l-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap ${
                 isRecording
-                  ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                  : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                  ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:text-white hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
               }`}
             >
               {isRecording ? (
@@ -932,7 +1099,7 @@ export const InputRack: React.FC<InputRackProps> = ({
               onClick={onOpenRecordSettings}
               title="Configure Recording Format, Type, Resolution & Storage"
               aria-label="Configure Recording Settings"
-              className="px-1.5 py-1 text-[11px] rounded-r-md border-y border-r bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45 flex items-center justify-center transition-all duration-150"
+              className="px-1.5 py-1 text-[11px] rounded-r-md border-y border-r bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:text-white hover:border-studio-pri/45 flex items-center justify-center transition-all duration-150"
             >
               <Settings className="w-3 h-3" />
             </button>
@@ -943,13 +1110,258 @@ export const InputRack: React.FC<InputRackProps> = ({
             onClick={onToggleExternal}
             className={`px-2.5 py-1 text-[11px] rounded-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
               isExternalOpen
-                ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:text-white hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
             }`}
           >
             <MonitorUp className="w-3 h-3" />
             <span>External</span>
           </button>
+
+          {/* NDI / SRT Split Toggle Control + Dropdown Arrow */}
+          <div ref={ndiMenuRef} className="relative flex items-stretch shrink-0">
+            {(() => {
+              const isNdiLive = ndiEnabled && ndiSrtStatus?.ndiState === 'live';
+              const isNdiConnecting = ndiEnabled && ndiSrtStatus?.ndiState === 'connecting';
+              const isNdiError = ndiEnabled && ndiSrtStatus?.ndiState === 'error';
+              const isAnyOutputOn = ndiEnabled || srtEnabled;
+              const rxCount = ndiSrtStatus?.receiverCount ?? 0;
+              const ndiReceiverUrl =
+                typeof window !== 'undefined' ? `${window.location.origin}/ndi` : '/ndi';
+
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onToggleNdi?.()}
+                    aria-pressed={ndiEnabled}
+                    title={
+                      ndiEnabled
+                        ? `NDI Output Active (${ndiSrtStatus?.ndiMessage || 'Live'}) — Click to stop`
+                        : 'Enable NDI Output Feed (synced with Settings → Outputs / NDI / SRT)'
+                    }
+                    className={`px-2.5 py-1 text-[11px] rounded-l-md border flex items-center gap-1.5 transition-all duration-150 whitespace-nowrap ${
+                      isAnyOutputOn
+                        ? 'bg-studio-sec/80 hover:bg-studio-sec-hover/90 backdrop-blur-md text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                        : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:text-white hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                    }`}
+                  >
+                    <Network
+                      className={`w-3 h-3 ${
+                        isNdiError
+                          ? 'text-rose-400'
+                          : isNdiConnecting
+                          ? 'text-amber-300 animate-pulse'
+                          : isNdiLive
+                          ? 'text-emerald-400'
+                          : isAnyOutputOn
+                          ? 'text-studio-pri-hi'
+                          : 'text-zinc-300'
+                      }`}
+                    />
+                    <span className="font-mono-tabular">
+                      {ndiEnabled
+                        ? rxCount > 0
+                          ? `NDI · ${rxCount}`
+                          : 'NDI ON'
+                        : srtEnabled
+                        ? 'SRT ON'
+                        : 'NDI'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNdiMenuOpen((o) => !o)}
+                    aria-expanded={ndiMenuOpen}
+                    title="Outputs / NDI / SRT Quick Controls & Settings"
+                    aria-label="Outputs NDI SRT Options"
+                    className={`px-1.5 py-1 text-[11px] rounded-r-md border-y border-r flex items-center justify-center transition-all duration-150 ${
+                      ndiMenuOpen || isAnyOutputOn
+                        ? 'bg-studio-sec/75 text-white border-studio-pri/50 hover:bg-studio-sec-hover/85'
+                        : 'bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:text-white hover:border-studio-pri/45'
+                    }`}
+                  >
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform duration-150 ${
+                        ndiMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {ndiMenuOpen && (
+                    <div className="absolute bottom-full left-0 mb-1.5 w-72 bg-zinc-950/98 backdrop-blur-xl border border-white/15 rounded-lg shadow-[0_14px_34px_rgba(0,0,0,0.75)] z-50 p-2.5 text-xs space-y-2.5">
+                      <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                        <div className="flex items-center gap-1.5">
+                          <Network className="w-3.5 h-3.5 text-studio-pri-hi" />
+                          <span className="font-semibold text-white">Outputs / NDI / SRT</span>
+                        </div>
+                        <span
+                          className={`px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border ${
+                            isNdiLive || ndiSrtStatus?.srtState === 'live'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                              : isNdiConnecting || ndiSrtStatus?.srtState === 'connecting'
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                              : isNdiError || ndiSrtStatus?.srtState === 'error'
+                              ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                              : 'bg-zinc-900 text-zinc-400 border-white/10'
+                          }`}
+                        >
+                          {isNdiLive
+                            ? `LIVE · ${rxCount} RX`
+                            : ndiSrtStatus?.srtState === 'live'
+                            ? 'SRT LIVE'
+                            : isNdiConnecting
+                            ? 'CONNECTING'
+                            : 'STANDBY'}
+                        </span>
+                      </div>
+
+                      {/* Quick Master Toggles */}
+                      <div className="space-y-1.5">
+                        <label className="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-zinc-900/90 border border-white/[0.07] cursor-pointer hover:border-white/15">
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-medium text-white">NDI Output Feed</div>
+                            <div className="text-[9.5px] text-zinc-400 font-mono-tabular truncate">
+                              {ndiEnabled
+                                ? `${ndiSrtStatus?.ndiBitrateKbps ?? 0} kbps · ${rxCount} receiver${rxCount === 1 ? '' : 's'}`
+                                : 'Off — click to broadcast'}
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={ndiEnabled}
+                            onChange={(e) => onUpdateNdiPrefs?.({ ndiEnabled: e.target.checked })}
+                            className="accent-studio-pri w-3.5 h-3.5 shrink-0"
+                          />
+                        </label>
+
+                        {/* Output 1 & Output 2 quick source selectors */}
+                        <div className="grid grid-cols-1 gap-1.5 px-2 py-1.5 rounded bg-zinc-900/60 border border-white/[0.06]">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="flex items-center gap-1.5 text-[10.5px] text-zinc-200 cursor-pointer shrink-0">
+                              <input
+                                type="checkbox"
+                                checked={ndiOutput1Enabled}
+                                onChange={(e) =>
+                                  onUpdateNdiPrefs?.({ ndiOutput1Enabled: e.target.checked })
+                                }
+                                className="accent-studio-pri w-3 h-3"
+                              />
+                              <span>Output 1</span>
+                            </label>
+                            <select
+                              value={output1Source}
+                              onChange={(e) =>
+                                onUpdateNdiPrefs?.({
+                                  output1Source: e.target.value as StudioPreferences['output1Source'],
+                                })
+                              }
+                              className="px-1.5 py-0.5 text-[10.5px] bg-zinc-950 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                            >
+                              <option value="Output">Program Output</option>
+                              <option value="Preview">Preview</option>
+                              <option value="MultiView">MultiView</option>
+                            </select>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="flex items-center gap-1.5 text-[10.5px] text-zinc-200 cursor-pointer shrink-0">
+                              <input
+                                type="checkbox"
+                                checked={ndiOutput2Enabled}
+                                onChange={(e) =>
+                                  onUpdateNdiPrefs?.({ ndiOutput2Enabled: e.target.checked })
+                                }
+                                className="accent-studio-pri w-3 h-3"
+                              />
+                              <span>Output 2</span>
+                            </label>
+                            <select
+                              value={output2Source}
+                              onChange={(e) =>
+                                onUpdateNdiPrefs?.({
+                                  output2Source: e.target.value as StudioPreferences['output2Source'],
+                                })
+                              }
+                              className="px-1.5 py-0.5 text-[10.5px] bg-zinc-950 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                            >
+                              <option value="Preview">Preview</option>
+                              <option value="Output">Program Output</option>
+                              <option value="MultiView">MultiView</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <label className="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-zinc-900/90 border border-white/[0.07] cursor-pointer hover:border-white/15">
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-medium text-white">
+                              SRT {srtMode === 'caller' ? 'Caller' : 'Listener'}
+                            </div>
+                            <div className="text-[9.5px] text-zinc-400 font-mono-tabular truncate">
+                              {srtEnabled
+                                ? ndiSrtStatus?.srtUrl || `Port ${srtPort}`
+                                : `Port ${srtPort} · Standby`}
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={srtEnabled}
+                            onChange={(e) => onUpdateNdiPrefs?.({ srtEnabled: e.target.checked })}
+                            className="accent-studio-pri w-3.5 h-3.5 shrink-0"
+                          />
+                        </label>
+                      </div>
+
+                      {/* Receiver Link & Full Settings */}
+                      <div className="pt-1.5 border-t border-white/10 space-y-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <a
+                            href="/ndi"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setNdiMenuOpen(false)}
+                            className="flex-1 px-2 py-1.5 rounded bg-studio-sec/80 hover:bg-studio-sec-hover text-white border border-studio-pri/50 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Open NDI Receiver</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(ndiReceiverUrl).catch(() => {});
+                              setCopiedNdiUrl(true);
+                              window.setTimeout(() => setCopiedNdiUrl(false), 1800);
+                            }}
+                            title="Copy NDI Receiver URL"
+                            className="px-2 py-1.5 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-white/10 text-[11px] flex items-center gap-1 transition-colors"
+                          >
+                            {copiedNdiUrl ? (
+                              <Check className="w-3 h-3 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNdiMenuOpen(false);
+                            onOpenOutputsSettings?.();
+                          }}
+                          className="w-full px-2 py-1.5 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-white/10 text-[11px] flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <Settings className="w-3 h-3 text-studio-pri-hi" />
+                          <span>Outputs / NDI / SRT Settings...</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </div>
 
           {/* Bible Scripture Studio Split Control: Bible toggles window + Live Icon (Blue highlight ONLY on Live icon) */}
           <div className="flex items-stretch shrink-0">
@@ -966,11 +1378,11 @@ export const InputRack: React.FC<InputRackProps> = ({
               }
               className={`px-2.5 py-1 text-[11px] rounded-l-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
                 isBibleWindowOpen
-                  ? 'bg-zinc-900 text-white border-white/25 hover:bg-[#312E81]/70 hover:border-[#8B5CF6]/45'
-                  : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                  ? 'bg-zinc-900 text-white border-white/25 hover:bg-studio-sec/70 hover:border-studio-pri/45'
+                  : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:text-white hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
               }`}
             >
-              <BookOpen className="w-3 h-3 text-[#A78BFA]" />
+              <BookOpen className="w-3 h-3 text-studio-pri-hi" />
               <span>Bible</span>
             </button>
             <button
@@ -985,13 +1397,13 @@ export const InputRack: React.FC<InputRackProps> = ({
               aria-label={isBibleActive ? 'Turn Bible Live Input Off' : 'Turn Bible Live Input On'}
               className={`px-1.5 py-1 text-[11px] rounded-r-md border-y border-r flex items-center justify-center transition-all duration-150 shrink-0 ${
                 isBibleActive
-                  ? 'bg-[#312E81]/95 hover:bg-[#4C1D95] text-[#A78BFA] border-[#8B5CF6]/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_0_10px_rgba(139,92,246,0.35)]'
-                  : 'bg-zinc-950/90 text-zinc-400 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45'
+                  ? 'bg-studio-sec/95 hover:bg-studio-sec-hover text-studio-pri-hi border-studio-pri/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_0_10px_var(--t-glow-2)]'
+                  : 'bg-zinc-950/90 text-zinc-400 border-white/10 hover:bg-studio-sec/70 hover:text-white hover:border-studio-pri/45'
               }`}
             >
               <Radio
                 className={`w-3 h-3 ${
-                  isBibleActive ? 'text-[#A78BFA]' : 'text-zinc-400'
+                  isBibleActive ? 'text-studio-pri-hi' : 'text-zinc-400'
                 }`}
               />
             </button>
@@ -1012,11 +1424,11 @@ export const InputRack: React.FC<InputRackProps> = ({
               }
               className={`px-2.5 py-1 text-[11px] rounded-l-md border flex items-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
                 isSongsWindowOpen
-                  ? 'bg-zinc-900 text-white border-white/25 hover:bg-[#312E81]/70 hover:border-[#8B5CF6]/45'
-                  : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:text-white hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                  ? 'bg-zinc-900 text-white border-white/25 hover:bg-studio-sec/70 hover:border-studio-pri/45'
+                  : 'bg-zinc-950/90 text-zinc-200 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:text-white hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
               }`}
             >
-              <Music className="w-3 h-3 text-[#A78BFA]" />
+              <Music className="w-3 h-3 text-studio-pri-hi" />
               <span>Songs</span>
             </button>
             <button
@@ -1031,13 +1443,13 @@ export const InputRack: React.FC<InputRackProps> = ({
               aria-label={isSongsActive ? 'Turn Songs Live Input Off' : 'Turn Songs Live Input On'}
               className={`px-1.5 py-1 text-[11px] rounded-r-md border-y border-r flex items-center justify-center transition-all duration-150 shrink-0 ${
                 isSongsActive
-                  ? 'bg-[#312E81]/95 hover:bg-[#4C1D95] text-[#A78BFA] border-[#8B5CF6]/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_0_10px_rgba(139,92,246,0.35)]'
-                  : 'bg-zinc-950/90 text-zinc-400 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45'
+                  ? 'bg-studio-sec/95 hover:bg-studio-sec-hover text-studio-pri-hi border-studio-pri/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_0_10px_var(--t-glow-2)]'
+                  : 'bg-zinc-950/90 text-zinc-400 border-white/10 hover:bg-studio-sec/70 hover:text-white hover:border-studio-pri/45'
               }`}
             >
               <Radio
                 className={`w-3 h-3 ${
-                  isSongsActive ? 'text-[#A78BFA]' : 'text-zinc-400'
+                  isSongsActive ? 'text-studio-pri-hi' : 'text-zinc-400'
                 }`}
               />
             </button>
@@ -1049,6 +1461,26 @@ export const InputRack: React.FC<InputRackProps> = ({
             title="Live System Performance & Output Telemetry"
             className="flex items-center gap-2 px-2 py-0.5 rounded-md bg-zinc-950/85 border border-white/[0.08] text-zinc-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]"
           >
+            <span
+              title="Render Time (% of frame budget)"
+              className="inline-flex items-center gap-1"
+            >
+              <span
+                className={`transition-colors duration-700 ease-out ${getRenderTimeLabelClass(
+                  systemPerformance.renderTimePercent ?? 0
+                )}`}
+              >
+                RT
+              </span>
+              <span
+                className={`transition-all duration-700 ease-out ${getRenderTimeColorClass(
+                  systemPerformance.renderTimePercent ?? 0
+                )}`}
+              >
+                {systemPerformance.renderTimePercent ?? 0}%
+              </span>
+            </span>
+            <span className="text-zinc-700">|</span>
             <span className="inline-flex items-center gap-1">
               <span className="text-zinc-500">CPU</span>
               <span
@@ -1072,7 +1504,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                     ? 'text-red-400'
                     : systemPerformance.memPercent >= 65
                     ? 'text-amber-400'
-                    : 'text-[#8B5CF6]'
+                    : 'text-studio-pri'
                 }
               >
                 {systemPerformance.memPercent}%
@@ -1087,7 +1519,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                     ? 'text-red-400'
                     : systemPerformance.gpuPercent >= 65
                     ? 'text-amber-400'
-                    : 'text-[#A78BFA]'
+                    : 'text-studio-pri-hi'
                 }
               >
                 {systemPerformance.gpuPercent}%
@@ -1105,244 +1537,182 @@ export const InputRack: React.FC<InputRackProps> = ({
         </div>
       </div>
 
-      {/* Right-Click Context Menu */}
-      {contextMenu && contextInput && (
-        <div
-          ref={menuRef}
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          className="fixed z-50 w-56 py-1.5 bg-zinc-900/95 backdrop-blur-md border border-white/15 rounded-xl shadow-2xl shadow-black/75 text-xs text-zinc-200 select-none"
-        >
-          <div className="px-3 py-1.5 border-b border-white/[0.08] flex items-center gap-1.5">
-            <span className="text-[10px] font-mono-tabular text-[#A78BFA] shrink-0">
-              #{String(contextInput.number).padStart(2, '0')}
-            </span>
-            <span className="truncate text-white">{contextInput.name}</span>
-          </div>
+      {/* Right-Click Context Menu — Video Subtitles (All Languages/Formats) & Audio Tracks */}
+      {contextMenu && contextInput && isVideoInput(contextInput) && (() => {
+        const subTracks =
+          contextInput.subtitleTracks && contextInput.subtitleTracks.length > 0
+            ? contextInput.subtitleTracks
+            : contextInput.englishSubtitleTracks && contextInput.englishSubtitleTracks.length > 0
+            ? contextInput.englishSubtitleTracks
+            : contextInput.englishSubtitleTrack
+            ? [{ id: 'native-0', label: contextInput.englishSubtitleTrack }]
+            : [];
+        const isSubOff =
+          contextInput.subtitlesEnabled === false ||
+          subTracks.length === 0 ||
+          contextInput.activeSubtitleTrackId === null;
+        const activeSubId =
+          isSubOff
+            ? null
+            : contextInput.activeSubtitleTrackId || subTracks[0]?.id || null;
 
-          <div className="py-1">
-            <button
-              type="button"
-              onClick={() => {
-                onSelectPreview(contextInput.id);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-emerald-600/20 hover:text-emerald-300 text-left transition-colors"
-            >
-              <Eye className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>Send to Preview</span>
-            </button>
+        const audioTracks =
+          contextInput.audioTracks && contextInput.audioTracks.length > 0
+            ? contextInput.audioTracks
+            : contextInput.hasAudio !== false
+            ? [{ id: 'aud-0', trackIndex: 0, label: 'Track 1 · Default Audio', isDefault: true }]
+            : [];
+        const isAudioMuted =
+          contextInput.audio.muted || contextInput.activeAudioTrackIndex === null;
+        const activeAudIdx = isAudioMuted
+          ? null
+          : contextInput.activeAudioTrackIndex ?? audioTracks[0]?.trackIndex ?? 0;
 
-            <button
-              type="button"
-              onClick={() => {
-                onCutToProgram(contextInput.id);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-red-600/20 hover:text-red-300 text-left transition-colors"
-            >
-              <Scissors className="w-3.5 h-3.5 text-red-400 shrink-0" />
-              <span>Cut to Program</span>
-            </button>
+        return (
+          <div
+            ref={menuRef}
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            className="fixed z-50 w-72 max-h-[75vh] overflow-y-auto studio-scroll py-1.5 bg-zinc-900/95 backdrop-blur-md border border-white/15 rounded-xl shadow-2xl shadow-black/75 text-xs text-zinc-200 select-none"
+          >
+            <div className="px-3 py-1.5 border-b border-white/[0.08] flex items-center gap-1.5">
+              <span className="text-[10px] font-mono-tabular text-studio-pri-hi shrink-0">
+                #{String(contextInput.number).padStart(2, '0')}
+              </span>
+              <span className="truncate text-white font-medium">{contextInput.name}</span>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                onQuickPlay(contextInput.id);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#312E81]/85 hover:text-[#A78BFA] text-left transition-colors"
-            >
-              <Zap className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0" />
-              <span>Quick Play</span>
-            </button>
-          </div>
+            {/* Subtitles Section (All Languages, Text, CC, Bitmap) */}
+            <div className="py-1.5">
+              <div className="px-3 pb-1 flex items-center justify-between gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                <span className="flex items-center gap-1.5">
+                  <Captions className="w-3 h-3 text-studio-pri-hi shrink-0" />
+                  <span>Subtitles</span>
+                </span>
+                {contextInput.subtitleTrackLoading && (
+                  <span className="flex items-center gap-1 text-[9.5px] font-normal normal-case text-studio-pri-hi">
+                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    <span>Rendering...</span>
+                  </span>
+                )}
+              </div>
 
-          <div className="border-t border-white/[0.08] py-1">
-            <button
-              type="button"
-              onClick={() => {
-                onDuplicateInput(contextInput.id);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#312E81]/85 hover:text-white text-left transition-colors"
-            >
-              <Copy className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0" />
-              <span>Duplicate Input</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setRenamingId(contextInput.id);
-                setRenameValue(contextInput.name);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-white/[0.08] hover:text-white text-left transition-colors"
-            >
-              <Pencil className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span>Rename Input</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={contextIndex <= 0}
-              onClick={() => {
-                onMoveInput(contextInput.id, -1);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 disabled:pointer-events-none text-left transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span>Move Earlier</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={contextIndex === -1 || contextIndex >= inputs.length - 1}
-              onClick={() => {
-                onMoveInput(contextInput.id, 1);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 disabled:pointer-events-none text-left transition-colors"
-            >
-              <ArrowRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span>Move Later</span>
-            </button>
-          </div>
-
-          <div className="border-t border-white/[0.08] py-1">
-            <button
-              type="button"
-              onClick={() => {
-                onToggleInputPlay(contextInput.id);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-emerald-600/20 hover:text-emerald-300 text-left transition-colors"
-            >
-              {contextInput.isPlaying ||
-              (contextInput.type === 'colorbars' && contextInput.testToneEnabled) ? (
-                <>
-                  <Pause className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span>Pause</span>
-                </>
+              {subTracks.length === 0 ? (
+                <div className="px-3 py-1.5 text-[11px] text-zinc-500">
+                  No subtitles embedded
+                </div>
               ) : (
                 <>
-                  <Play className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <span>Play</span>
+                  <button
+                    type="button"
+                    disabled={Boolean(contextInput.subtitleTrackLoading)}
+                    onClick={() => {
+                      onSelectVideoSubtitleTrack?.(contextInput.id, null);
+                      setContextMenu(null);
+                    }}
+                    className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left transition-colors disabled:opacity-50 ${
+                      isSubOff
+                        ? 'bg-studio-sec/45 text-white'
+                        : 'hover:bg-white/[0.08] hover:text-white text-zinc-300'
+                    }`}
+                  >
+                    <span className="truncate">Off</span>
+                    {isSubOff && <Check className="w-3.5 h-3.5 text-studio-pri-hi shrink-0" />}
+                  </button>
+
+                  {subTracks.map((tr) => {
+                    const selected = !isSubOff && activeSubId === tr.id;
+                    return (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        disabled={Boolean(contextInput.subtitleTrackLoading)}
+                        onClick={() => {
+                          onSelectVideoSubtitleTrack?.(contextInput.id, tr.id);
+                          setContextMenu(null);
+                        }}
+                        className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left transition-colors disabled:opacity-50 ${
+                          selected
+                            ? 'bg-studio-sec/55 text-white'
+                            : 'hover:bg-white/[0.08] hover:text-white text-zinc-200'
+                        }`}
+                      >
+                        <span className="truncate">{tr.label}</span>
+                        {selected && <Check className="w-3.5 h-3.5 text-studio-pri-hi shrink-0" />}
+                      </button>
+                    );
+                  })}
                 </>
               )}
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                onToggleInputLoop(contextInput.id);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-violet-600/20 hover:text-violet-300 text-left transition-colors"
-            >
-              <Repeat className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-              <span>{contextInput.loop ? 'Disable Loop' : 'Enable Loop'}</span>
-            </button>
-
-            {inputHasAudio(contextInput) && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleInputMute(contextInput.id);
-                    setContextMenu(null);
-                  }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-white/[0.08] hover:text-white text-left transition-colors"
-                >
-                  {contextInput.audio.muted ? (
-                    <>
-                      <Volume2 className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0" />
-                      <span>Unmute Audio</span>
-                    </>
-                  ) : (
-                    <>
-                      <VolumeX className="w-3.5 h-3.5 text-red-400 shrink-0" />
-                      <span>Mute Audio</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleInputPfl(contextInput.id);
-                    setContextMenu(null);
-                  }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#312E81]/40 hover:text-white text-left transition-colors"
-                >
-                  <Headphones className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
-                  <span>{contextInput.audio.pfl ? 'Disable PFL Cue' : 'Toggle PFL Cue'}</span>
-                </button>
-              </>
-            )}
-            {onAssignStingerSource &&
-              (contextInput.type === 'stinger' ||
-                contextInput.type === 'video' ||
-                contextInput.type === 'photos' ||
-                contextInput.type === 'image') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onAssignStingerSource(contextInput.id);
-                    setContextMenu(null);
-                  }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-[#312E81]/40 hover:text-white text-left transition-colors"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
-                  <span>
-                    {stingerInputId === contextInput.id
-                      ? 'Assigned as Stinger Source'
-                      : 'Assign as Stinger Source'}
+            {/* Audio Track Selection Section (All Embedded Tracks & Codecs) */}
+            <div className="border-t border-white/[0.08] py-1.5">
+              <div className="px-3 pb-1 flex items-center justify-between gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                <span className="flex items-center gap-1.5">
+                  <Volume2 className="w-3 h-3 text-studio-pri-hi shrink-0" />
+                  <span>Audio Track</span>
+                </span>
+                {contextInput.audioTrackLoading && (
+                  <span className="flex items-center gap-1 text-[9.5px] font-normal normal-case text-studio-pri-hi">
+                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    <span>Rendering...</span>
                   </span>
-                </button>
+                )}
+              </div>
+
+              {audioTracks.length === 0 ? (
+                <div className="px-3 py-1.5 text-[11px] text-zinc-500">
+                  No audio track in video
+                </div>
+              ) : (
+                <>
+                  {audioTracks.map((aud) => {
+                    const selected = !isAudioMuted && activeAudIdx === aud.trackIndex;
+                    return (
+                      <button
+                        key={aud.id}
+                        type="button"
+                        disabled={Boolean(contextInput.audioTrackLoading)}
+                        onClick={() => {
+                          onSelectVideoAudioTrack?.(contextInput.id, aud.trackIndex);
+                          setContextMenu(null);
+                        }}
+                        className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left transition-colors disabled:opacity-50 ${
+                          selected
+                            ? 'bg-studio-sec/55 text-white'
+                            : 'hover:bg-white/[0.08] hover:text-white text-zinc-200'
+                        }`}
+                      >
+                        <span className="truncate">{aud.label}</span>
+                        {selected && <Check className="w-3.5 h-3.5 text-studio-pri-hi shrink-0" />}
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectVideoAudioTrack?.(contextInput.id, null);
+                      setContextMenu(null);
+                    }}
+                    className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left transition-colors ${
+                      isAudioMuted
+                        ? 'bg-red-600/20 text-red-200'
+                        : 'hover:bg-white/[0.08] hover:text-white text-zinc-300'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <VolumeX className="w-3 h-3 text-red-400 shrink-0" />
+                      <span>Audio Off (Mute)</span>
+                    </span>
+                    {isAudioMuted && <Check className="w-3.5 h-3.5 text-red-400 shrink-0" />}
+                  </button>
+                </>
               )}
+            </div>
           </div>
-
-          <div className="border-t border-white/[0.08] py-1">
-            <button
-              type="button"
-              onClick={() => {
-                onSelectInspect(contextInput.id);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-amber-500/20 hover:text-amber-300 text-left transition-colors"
-            >
-              <Settings className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>Input Settings</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onResetInputEffects(contextInput.id);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-white/[0.08] hover:text-white text-left transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span>Reset Color, Key & PTZ</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={inputs.length <= 2}
-              onClick={() => {
-                onRemoveInput(contextInput.id);
-                setContextMenu(null);
-              }}
-              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-red-600/25 text-red-400 hover:text-red-300 disabled:opacity-35 disabled:pointer-events-none text-left transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5 shrink-0" />
-              <span>Remove Input</span>
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

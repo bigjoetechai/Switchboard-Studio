@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Music, Settings, X } from 'lucide-react';
+import { BookOpen, ListOrdered, Music, Settings, X } from 'lucide-react';
 import {
   INITIAL_INPUTS,
   INITIAL_OVERLAYS,
@@ -9,6 +9,7 @@ import {
   INITIAL_STINGER_CONFIG,
   INITIAL_RECORD_CONFIG,
   INITIAL_STUDIO_PREFERENCES,
+  INITIAL_GRAPHIC_PRESETS,
   DEFAULT_AUDIO,
   DEFAULT_CHROMA,
   DEFAULT_COLOR,
@@ -29,7 +30,11 @@ import {
   OverlayChannelState,
   PlaylistItem,
   RecordConfig,
+  RemoteCommand,
+  RemoteStudioSnapshot,
   ReplayClip,
+  SavedGraphicPreset,
+  ServiceCueItem,
   ShortcutBinding,
   SongItem,
   SongsDisplayState,
@@ -66,6 +71,22 @@ import {
   saveMediaBlob,
 } from './engine/mediaStorage';
 import { BroadcastStreamController, startBroadcastStream } from './engine/liveStreamEngine';
+import {
+  INITIAL_NDI_SRT_STATUS,
+  NdiSrtOutputEngine,
+  NdiSrtRuntimeStatus,
+  OutputSourceChoice,
+} from './engine/ndiOutputEngine';
+import {
+  attachNativeSubtitleTracks,
+  detectNativeVideoAudioTracks,
+  extractVideoAudioTrackUrl,
+  extractVideoBitmapSubtitleOverlayUrl,
+  extractVideoSubtitleTrackCues,
+  extractVideoTracksAndSubtitles,
+  setActiveNativeSubtitleTrack,
+  SubtitleCue,
+} from './engine/videoSubtitleExtractor';
 import { MediaTimeInfo, MonitorDeck } from './components/MonitorDeck';
 import { InputRack } from './components/InputRack';
 import { AddInputModal, CameraAddOptions } from './components/AddInputModal';
@@ -73,6 +94,9 @@ import { DockTab, StudioDock } from './components/StudioDock';
 import { MultiViewerView } from './components/MultiViewerView';
 import { BibleStudioModal } from './components/BibleStudioModal';
 import { SongsStudioWindow } from './components/SongsStudioWindow';
+import { ServiceRunSheetWindow } from './components/ServiceRunSheetWindow';
+import { StageMonitorModal } from './components/StageMonitorModal';
+import { IntroSplash } from './components/IntroSplash';
 import {
   ExternalOutputModal,
   RecordingSettingsModal,
@@ -88,7 +112,8 @@ const PRESETS_STORAGE_KEY = 'visionmix_studio_presets_v1';
 const SHORTCUTS_STORAGE_KEY = 'switchboard_shortcuts_v1';
 const STREAM_SLOTS_STORAGE_KEY = 'switchboard_stream_slots_v1';
 const RECORD_CONFIG_STORAGE_KEY = 'switchboard_record_config_v1';
-const STUDIO_PREFS_STORAGE_KEY = 'switchboard_studio_prefs_v1';
+const STUDIO_PREFS_STORAGE_KEY = 'switchboard_studio_prefs_v2';
+const LEGACY_STUDIO_PREFS_STORAGE_KEY = 'switchboard_studio_prefs_v1';
 const BIBLE_STATE_STORAGE_KEY = 'switchboard_bible_state_v1';
 const BIBLE_QUEUE_STORAGE_KEY = 'switchboard_bible_queue_v1';
 const BIBLE_INPUT_ID = 'inp-bible-live';
@@ -96,6 +121,10 @@ const SONGS_LIBRARY_STORAGE_KEY = 'switchboard_songs_library_v1';
 const SONGS_STATE_STORAGE_KEY = 'switchboard_songs_state_v1';
 const SONGS_QUEUE_STORAGE_KEY = 'switchboard_songs_queue_v1';
 const SONGS_INPUT_ID = 'inp-songs-live';
+const INPUTS_AUTOSAVE_STORAGE_KEY = 'switchboard_inputs_autosave_v1';
+const SERVICE_CUES_STORAGE_KEY = 'switchboard_service_cues_v1';
+const GRAPHIC_PRESETS_STORAGE_KEY = 'switchboard_graphic_presets_v1';
+const QUICK_GFX_INPUT_ID = 'inp-quick-gfx';
 
 export default function App() {
   const [inputs, setInputs] = useState<BroadcastInput[]>(INITIAL_INPUTS);
@@ -164,11 +193,45 @@ export default function App() {
     open: false,
     minimized: false,
   });
-  const [focusedFloatingWindow, setFocusedFloatingWindow] = useState<'bible' | 'songs'>('bible');
+  const [runSheetWindow, setRunSheetWindow] = useState<{ open: boolean; minimized: boolean }>({
+    open: false,
+    minimized: false,
+  });
+  const [stageMonitorOpen, setStageMonitorOpen] = useState<boolean>(false);
+  const [showIntro, setShowIntro] = useState<boolean>(true);
+  const [focusedFloatingWindow, setFocusedFloatingWindow] = useState<'bible' | 'songs' | 'runsheet'>('bible');
   const [settingsModal, setSettingsModal] = useState<{
     open: boolean;
     tab: StudioSettingsTab;
   }>({ open: false, tab: 'display' });
+  const [remoteClientsCount, setRemoteClientsCount] = useState<number>(0);
+
+  const [serviceCues, setServiceCues] = useState<ServiceCueItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(SERVICE_CUES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ServiceCueItem[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore invalid storage
+    }
+    return [];
+  });
+  const [activeCueIndex, setActiveCueIndex] = useState<number>(-1);
+
+  const [graphicPresets, setGraphicPresets] = useState<SavedGraphicPreset[]>(() => {
+    try {
+      const raw = localStorage.getItem(GRAPHIC_PRESETS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as SavedGraphicPreset[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore invalid storage
+    }
+    return INITIAL_GRAPHIC_PRESETS;
+  });
 
   const [studioPreferences, setStudioPreferences] = useState<StudioPreferences>(() => {
     try {
@@ -176,6 +239,11 @@ export default function App() {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<StudioPreferences>;
         return { ...INITIAL_STUDIO_PREFERENCES, ...parsed };
+      }
+      const legacyRaw = localStorage.getItem(LEGACY_STUDIO_PREFS_STORAGE_KEY);
+      if (legacyRaw) {
+        const parsed = JSON.parse(legacyRaw) as Partial<StudioPreferences>;
+        return { ...INITIAL_STUDIO_PREFERENCES, ...parsed, theme: INITIAL_STUDIO_PREFERENCES.theme };
       }
     } catch {
       // ignore invalid storage
@@ -274,10 +342,21 @@ export default function App() {
   const [shortcuts, setShortcuts] = useState<ShortcutBinding[]>(() => {
     try {
       const raw = localStorage.getItem(SHORTCUTS_STORAGE_KEY);
-      return raw ? (JSON.parse(raw) as ShortcutBinding[]) : INITIAL_SHORTCUTS;
+      if (raw) {
+        const parsed = JSON.parse(raw) as ShortcutBinding[];
+        if (Array.isArray(parsed)) {
+          const existingIds = new Set(parsed.map((s) => s.id));
+          const merged = [
+            ...parsed,
+            ...INITIAL_SHORTCUTS.filter((def) => !existingIds.has(def.id)),
+          ];
+          return merged;
+        }
+      }
     } catch {
-      return INITIAL_SHORTCUTS;
+      // ignore invalid storage
     }
+    return INITIAL_SHORTCUTS;
   });
 
   // Production & System Clock Timers
@@ -474,8 +553,13 @@ export default function App() {
     images: new Map(),
     videos: new Map(),
     streams: new Map(),
+    subtitles: new Map(),
+    subtitleOverlays: new Map(),
   });
   const audiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const ndiEngineRef = useRef<NdiSrtOutputEngine | null>(null);
+  const ndiMultiViewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [ndiSrtStatus, setNdiSrtStatus] = useState<NdiSrtRuntimeStatus>(INITIAL_NDI_SRT_STATUS);
 
   const replayBufferRef = useRef<HTMLCanvasElement[]>([]);
   const lastReplaySnapRef = useRef<number>(0);
@@ -493,17 +577,861 @@ export default function App() {
   const ftbOpacityRef = useRef<number>(0);
   const bibleOpacityRef = useRef<number>(0);
   const songsOpacityRef = useRef<number>(0);
-  const workspaceRef = useRef<HTMLDivElement | null>(null);
-  const [workspaceSize, setWorkspaceSize] = useState<{ width: number; height: number }>({
-    width: 1415,
-    height: 770,
-  });
+  const inputsHydratedRef = useRef<boolean>(false);
+  const bibleChapterCacheRef = useRef<Map<string, { verse: number; text: string }[]>>(new Map());
+  const remoteWsRef = useRef<WebSocket | null>(null);
+
+  const subtitleTracksMapRef = useRef<Map<string, Map<string, SubtitleCue[]>>>(new Map());
+  const videoFilesRef = useRef<Map<string, { blob: Blob; filename?: string }>>(new Map());
+  const extractedAudioUrlsRef = useRef<Map<string, Map<number, string>>>(new Map());
+  const extractedSubOverlayUrlsRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const nativeSubCleanupRef = useRef<Map<string, () => void>>(new Map());
+  const videoAltAudioRef = useRef<
+    Map<string, { audio: HTMLAudioElement; cleanup: () => void }>
+  >(new Map());
+  const videoSubOverlayRef = useRef<
+    Map<string, { video: HTMLVideoElement; cleanup: () => void }>
+  >(new Map());
+
+  const detachVideoAltAudio = useCallback((inputId: string) => {
+    const existing = videoAltAudioRef.current.get(inputId);
+    if (!existing) return;
+    try {
+      existing.cleanup();
+      existing.audio.pause();
+      existing.audio.src = '';
+    } catch {
+      // ignore
+    }
+    videoAltAudioRef.current.delete(inputId);
+  }, []);
+
+  const detachVideoSubOverlay = useCallback((inputId: string) => {
+    const existing = videoSubOverlayRef.current.get(inputId);
+    if (existing) {
+      try {
+        existing.cleanup();
+        existing.video.pause();
+        existing.video.src = '';
+      } catch {
+        // ignore
+      }
+      videoSubOverlayRef.current.delete(inputId);
+    }
+    registryRef.current.subtitleOverlays?.delete(inputId);
+  }, []);
+
+  const attachSyncedBitmapSubtitleOverlay = useCallback(
+    (inputId: string, vid: HTMLVideoElement, overlayUrl: string) => {
+      detachVideoSubOverlay(inputId);
+      const ovl = document.createElement('video');
+      ovl.src = overlayUrl;
+      ovl.muted = true;
+      ovl.playsInline = true;
+      ovl.preload = 'auto';
+      ovl.loop = vid.loop;
+      ovl.playbackRate = vid.playbackRate || 1;
+      ovl.crossOrigin = 'anonymous';
+
+      const syncTime = () => {
+        if (Number.isFinite(vid.currentTime)) {
+          try {
+            ovl.currentTime = vid.currentTime;
+          } catch {
+            // ignore until metadata loads
+          }
+        }
+      };
+      const onPlay = () => {
+        ovl.loop = vid.loop;
+        syncTime();
+        ovl.play().catch(() => {});
+      };
+      const onPause = () => {
+        ovl.pause();
+      };
+      const onSeeked = () => {
+        syncTime();
+      };
+      const onRateChange = () => {
+        ovl.playbackRate = vid.playbackRate || 1;
+      };
+      const onTimeUpdate = () => {
+        if (!vid.paused && ovl.readyState >= 2) {
+          if (Math.abs(ovl.currentTime - vid.currentTime) > 0.25) {
+            syncTime();
+          }
+          if (ovl.paused) {
+            ovl.play().catch(() => {});
+          }
+        }
+      };
+
+      vid.addEventListener('play', onPlay);
+      vid.addEventListener('pause', onPause);
+      vid.addEventListener('ended', onPause);
+      vid.addEventListener('seeked', onSeeked);
+      vid.addEventListener('ratechange', onRateChange);
+      vid.addEventListener('timeupdate', onTimeUpdate);
+      ovl.addEventListener(
+        'loadedmetadata',
+        () => {
+          syncTime();
+          if (!vid.paused) {
+            ovl.play().catch(() => {});
+          }
+        },
+        { once: true }
+      );
+
+      videoSubOverlayRef.current.set(inputId, {
+        video: ovl,
+        cleanup: () => {
+          vid.removeEventListener('play', onPlay);
+          vid.removeEventListener('pause', onPause);
+          vid.removeEventListener('ended', onPause);
+          vid.removeEventListener('seeked', onSeeked);
+          vid.removeEventListener('ratechange', onRateChange);
+          vid.removeEventListener('timeupdate', onTimeUpdate);
+        },
+      });
+      registryRef.current.subtitleOverlays?.set(inputId, ovl);
+      if (!vid.paused) {
+        syncTime();
+        ovl.play().catch(() => {});
+      }
+    },
+    [detachVideoSubOverlay]
+  );
+
+  const attachSyncedAltAudio = useCallback(
+    (
+      inputId: string,
+      vid: HTMLVideoElement,
+      audioUrl: string,
+      trackIndex: number,
+      trackLabel: string,
+      silent = false
+    ) => {
+      detachVideoAltAudio(inputId);
+      const altAudio = new Audio(audioUrl);
+      altAudio.crossOrigin = 'anonymous';
+      altAudio.preload = 'auto';
+      altAudio.loop = vid.loop;
+      altAudio.playbackRate = vid.playbackRate || 1;
+
+      const syncTime = () => {
+        if (Number.isFinite(vid.currentTime)) {
+          try {
+            altAudio.currentTime = vid.currentTime;
+          } catch {
+            // ignore until metadata loads
+          }
+        }
+      };
+      const onPlay = () => {
+        altAudio.loop = vid.loop;
+        syncTime();
+        altAudio.play().catch(() => {});
+      };
+      const onPause = () => {
+        altAudio.pause();
+      };
+      const onSeeked = () => {
+        syncTime();
+      };
+      const onRateChange = () => {
+        altAudio.playbackRate = vid.playbackRate || 1;
+      };
+      const onTimeUpdate = () => {
+        if (!vid.paused && altAudio.readyState >= 2) {
+          if (Math.abs(altAudio.currentTime - vid.currentTime) > 0.22) {
+            syncTime();
+          }
+          if (altAudio.paused) {
+            altAudio.play().catch(() => {});
+          }
+        }
+      };
+
+      vid.addEventListener('play', onPlay);
+      vid.addEventListener('pause', onPause);
+      vid.addEventListener('ended', onPause);
+      vid.addEventListener('seeked', onSeeked);
+      vid.addEventListener('ratechange', onRateChange);
+      vid.addEventListener('timeupdate', onTimeUpdate);
+      altAudio.addEventListener(
+        'loadedmetadata',
+        () => {
+          syncTime();
+          if (!vid.paused) {
+            altAudio.play().catch(() => {});
+          }
+        },
+        { once: true }
+      );
+
+      videoAltAudioRef.current.set(inputId, {
+        audio: altAudio,
+        cleanup: () => {
+          vid.removeEventListener('play', onPlay);
+          vid.removeEventListener('pause', onPause);
+          vid.removeEventListener('ended', onPause);
+          vid.removeEventListener('seeked', onSeeked);
+          vid.removeEventListener('ratechange', onRateChange);
+          vid.removeEventListener('timeupdate', onTimeUpdate);
+        },
+      });
+
+      vid.muted = true;
+      audioEngine.attachMediaElement(inputId, altAudio);
+      if (!vid.paused) {
+        syncTime();
+        altAudio.play().catch(() => {});
+      }
+
+      setInputs((prev) =>
+        prev.map((inp) =>
+          inp.id === inputId
+            ? {
+                ...inp,
+                activeAudioTrackIndex: trackIndex,
+                hasAudio: true,
+                audio: { ...inp.audio, muted: false },
+              }
+            : inp
+        )
+      );
+      if (!silent) {
+        showToast(`Audio: ${trackLabel}`);
+      }
+    },
+    [detachVideoAltAudio, showToast]
+  );
+
+  const renderAndAttachVideoAudioTrack = useCallback(
+    async (
+      inputId: string,
+      vid: HTMLVideoElement,
+      trackIndex: number,
+      trackLabel: string,
+      fallbackName: string,
+      silent = false
+    ): Promise<boolean> => {
+      let cachedMap = extractedAudioUrlsRef.current.get(inputId);
+      if (!cachedMap) {
+        cachedMap = new Map<number, string>();
+        extractedAudioUrlsRef.current.set(inputId, cachedMap);
+      }
+
+      let audioUrl = cachedMap.get(trackIndex) || null;
+      if (!audioUrl) {
+        setInputs((prev) =>
+          prev.map((inp) => (inp.id === inputId ? { ...inp, audioTrackLoading: true } : inp))
+        );
+        try {
+          let fileEntry = videoFilesRef.current.get(inputId);
+          if (!fileEntry && vid.src.startsWith('blob:')) {
+            const resp = await fetch(vid.src);
+            if (resp.ok) {
+              const blob = await resp.blob();
+              fileEntry = { blob, filename: `${fallbackName}.mp4` };
+              videoFilesRef.current.set(inputId, fileEntry);
+            }
+          }
+          if (fileEntry) {
+            audioUrl = await extractVideoAudioTrackUrl(
+              fileEntry.blob,
+              trackIndex,
+              fileEntry.filename
+            );
+            if (audioUrl) {
+              cachedMap.set(trackIndex, audioUrl);
+            }
+          }
+        } finally {
+          setInputs((prev) =>
+            prev.map((inp) => (inp.id === inputId ? { ...inp, audioTrackLoading: false } : inp))
+          );
+        }
+      }
+
+      if (!audioUrl) {
+        if (!silent) showToast(`Unable to render ${trackLabel}`);
+        return false;
+      }
+
+      if (registryRef.current.videos.get(inputId) !== vid) {
+        return false;
+      }
+      attachSyncedAltAudio(inputId, vid, audioUrl, trackIndex, trackLabel, silent);
+      return true;
+    },
+    [attachSyncedAltAudio, showToast]
+  );
+
+  const renderAndAttachBitmapSubtitle = useCallback(
+    async (
+      inputId: string,
+      vid: HTMLVideoElement,
+      trackId: string,
+      streamIndex: number,
+      trackLabel: string,
+      fallbackName: string,
+      silent = false
+    ): Promise<boolean> => {
+      let cachedMap = extractedSubOverlayUrlsRef.current.get(inputId);
+      if (!cachedMap) {
+        cachedMap = new Map<string, string>();
+        extractedSubOverlayUrlsRef.current.set(inputId, cachedMap);
+      }
+
+      let overlayUrl = cachedMap.get(trackId) || null;
+      if (!overlayUrl) {
+        setInputs((prev) =>
+          prev.map((inp) => (inp.id === inputId ? { ...inp, subtitleTrackLoading: true } : inp))
+        );
+        try {
+          let fileEntry = videoFilesRef.current.get(inputId);
+          if (!fileEntry && vid.src.startsWith('blob:')) {
+            const resp = await fetch(vid.src);
+            if (resp.ok) {
+              const blob = await resp.blob();
+              fileEntry = { blob, filename: `${fallbackName}.mkv` };
+              videoFilesRef.current.set(inputId, fileEntry);
+            }
+          }
+          if (fileEntry) {
+            overlayUrl = await extractVideoBitmapSubtitleOverlayUrl(
+              fileEntry.blob,
+              streamIndex,
+              fileEntry.filename
+            );
+            if (overlayUrl) {
+              cachedMap.set(trackId, overlayUrl);
+            }
+          }
+        } finally {
+          setInputs((prev) =>
+            prev.map((inp) => (inp.id === inputId ? { ...inp, subtitleTrackLoading: false } : inp))
+          );
+        }
+      }
+
+      if (!overlayUrl) {
+        if (!silent) showToast(`Unable to render bitmap subtitles: ${trackLabel}`);
+        return false;
+      }
+
+      if (registryRef.current.videos.get(inputId) !== vid) {
+        return false;
+      }
+      registryRef.current.subtitles?.delete(inputId);
+      setActiveNativeSubtitleTrack(vid, null);
+      attachSyncedBitmapSubtitleOverlay(inputId, vid, overlayUrl);
+      if (!silent) {
+        showToast(`Subtitles: ${trackLabel}`);
+      }
+      return true;
+    },
+    [attachSyncedBitmapSubtitleOverlay, showToast]
+  );
+
+  const attachVideoSubtitles = useCallback(
+    (
+      inputId: string,
+      vid: HTMLVideoElement,
+      mediaBlob?: Blob,
+      filename?: string,
+      silent = false
+    ) => {
+      nativeSubCleanupRef.current.get(inputId)?.();
+      const cleanupNative = attachNativeSubtitleTracks(vid, (nativeTracks) => {
+        setInputs((prev) =>
+          prev.map((c) => {
+            if (c.id !== inputId) return c;
+            const existingTracks = c.subtitleTracks ?? c.englishSubtitleTracks ?? [];
+            if (existingTracks.length > 0 && !existingTracks[0]?.id.startsWith('native-')) {
+              return c;
+            }
+            const primary = nativeTracks[0];
+            return {
+              ...c,
+              englishSubtitleTrack: c.englishSubtitleTrack || primary?.label,
+              subtitleTracks: nativeTracks,
+              englishSubtitleTracks: nativeTracks,
+              activeSubtitleTrackId:
+                c.activeSubtitleTrackId !== undefined
+                  ? c.activeSubtitleTrackId
+                  : primary?.id ?? null,
+              subtitlesEnabled: c.subtitlesEnabled ?? true,
+            };
+          })
+        );
+      });
+      nativeSubCleanupRef.current.set(inputId, cleanupNative);
+
+      const inspectNativeAudio = () => {
+        const nativeAudio = detectNativeVideoAudioTracks(vid);
+        if (nativeAudio.length === 0) return;
+        setInputs((prev) =>
+          prev.map((c) =>
+            c.id === inputId && (!c.audioTracks || c.audioTracks.length === 0)
+              ? {
+                  ...c,
+                  audioTracks: nativeAudio,
+                  activeAudioTrackIndex:
+                    c.activeAudioTrackIndex !== undefined
+                      ? c.activeAudioTrackIndex
+                      : nativeAudio.find((t) => t.isDefault)?.trackIndex ?? 0,
+                }
+              : c
+          )
+        );
+      };
+      vid.addEventListener('loadedmetadata', inspectNativeAudio, { once: true });
+
+      if (!mediaBlob) return;
+      videoFilesRef.current.set(inputId, { blob: mediaBlob, filename });
+
+      void extractVideoTracksAndSubtitles(mediaBlob, filename).then((result) => {
+        if (!result || registryRef.current.videos.get(inputId) !== vid) return;
+        const { subtitles, audioTracks } = result;
+
+        // Store all inline-extracted text/CC cues
+        const perInputMap = new Map<string, SubtitleCue[]>();
+        subtitles.forEach((tr) => {
+          if (tr.cues.length > 0) {
+            perInputMap.set(tr.id, tr.cues);
+          }
+        });
+        if (perInputMap.size > 0) {
+          subtitleTracksMapRef.current.set(inputId, perInputMap);
+        }
+
+        // Choose default subtitle track (prefer default text/CC track, then any text/CC track, then bitmap)
+        const primarySub =
+          subtitles.find((s) => s.isDefault && s.cues.length > 0) ||
+          subtitles.find((s) => s.cues.length > 0) ||
+          subtitles.find((s) => s.isDefault) ||
+          subtitles[0];
+
+        if (primarySub && primarySub.cues.length > 0) {
+          registryRef.current.subtitles?.set(inputId, primarySub.cues);
+          setActiveNativeSubtitleTrack(vid, null);
+        }
+
+        const defaultAud =
+          audioTracks.length > 0
+            ? audioTracks.find((t) => t.isDefault) ?? audioTracks[0]
+            : null;
+        const defaultAudIdx = defaultAud ? defaultAud.trackIndex : null;
+
+        setInputs((prev) =>
+          prev.map((c) => {
+            if (c.id !== inputId) return c;
+            const nextSubTracks = subtitles.map(
+              ({ id, label, language, streamIndex, kind, codec, isDefault, needsExtract }) => ({
+                id,
+                label,
+                language,
+                streamIndex,
+                kind,
+                codec,
+                isDefault,
+                needsExtract,
+              })
+            );
+            return {
+              ...c,
+              ...(primarySub
+                ? {
+                    englishSubtitleTrack: primarySub.label,
+                    subtitleTracks: nextSubTracks,
+                    englishSubtitleTracks: nextSubTracks,
+                    activeSubtitleTrackId:
+                      c.activeSubtitleTrackId !== undefined
+                        ? c.activeSubtitleTrackId
+                        : primarySub.id,
+                    subtitlesEnabled: c.subtitlesEnabled ?? true,
+                  }
+                : {
+                    subtitleTracks: c.subtitleTracks ?? c.englishSubtitleTracks ?? [],
+                    englishSubtitleTracks: c.englishSubtitleTracks ?? [],
+                  }),
+              ...(audioTracks.length > 0
+                ? {
+                    audioTracks,
+                    hasAudio: true,
+                    activeAudioTrackIndex:
+                      c.activeAudioTrackIndex !== undefined
+                        ? c.activeAudioTrackIndex
+                        : defaultAudIdx,
+                  }
+                : {
+                    audioTracks: [],
+                    hasAudio: false,
+                    activeAudioTrackIndex: null,
+                    audio: { ...c.audio, muted: true },
+                  }),
+            };
+          })
+        );
+
+        // If the primary subtitle track is bitmap (PGS / DVD VobSub / DVB), automatically render its transparent overlay
+        if (
+          primarySub &&
+          primarySub.kind === 'bitmap' &&
+          typeof primarySub.streamIndex === 'number' &&
+          primarySub.streamIndex >= 0
+        ) {
+          void renderAndAttachBitmapSubtitle(
+            inputId,
+            vid,
+            primarySub.id,
+            primarySub.streamIndex,
+            primarySub.label,
+            filename || 'video',
+            true
+          );
+        }
+
+        // Automatically render embedded audio via FFmpeg whenever the default audio codec
+        // is not natively playable by browsers (e.g. AC3, E-AC3, DTS, TrueHD, WMA, MP2, LPCM)
+        // or when the default-flagged audio stream is not stream 0.
+        if (defaultAud && (defaultAud.browserSupported === false || defaultAud.trackIndex > 0)) {
+          void renderAndAttachVideoAudioTrack(
+            inputId,
+            vid,
+            defaultAud.trackIndex,
+            defaultAud.label,
+            filename || 'video',
+            silent
+          );
+        } else if (defaultAud) {
+          // Safety fallback: if browser plays video for 1.2s with 0 decoded audio bytes, auto-render Track 0 via FFmpeg
+          const checkSilentNativeAudio = () => {
+            window.setTimeout(() => {
+              if (
+                registryRef.current.videos.get(inputId) !== vid ||
+                vid.paused ||
+                videoAltAudioRef.current.has(inputId)
+              ) {
+                return;
+              }
+              const decodedBytes = (
+                vid as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }
+              ).webkitAudioDecodedByteCount;
+              if (typeof decodedBytes === 'number' && decodedBytes === 0 && vid.currentTime > 0.5) {
+                void renderAndAttachVideoAudioTrack(
+                  inputId,
+                  vid,
+                  defaultAud.trackIndex,
+                  defaultAud.label,
+                  filename || 'video',
+                  true
+                );
+              }
+            }, 1200);
+          };
+          if (!vid.paused) {
+            checkSilentNativeAudio();
+          } else {
+            vid.addEventListener('playing', checkSilentNativeAudio, { once: true });
+          }
+        }
+
+        if (!silent && subtitles.length > 0) {
+          showToast(
+            subtitles.length > 1
+              ? `${subtitles.length} subtitle tracks detected`
+              : `Subtitles detected: ${subtitles[0].label}`
+          );
+        }
+      });
+    },
+    [renderAndAttachBitmapSubtitle, renderAndAttachVideoAudioTrack, showToast]
+  );
+
+  const handleSelectVideoSubtitleTrack = useCallback(
+    async (inputId: string, trackId: string | null) => {
+      const targetInput = inputs.find((i) => i.id === inputId);
+      const vid = registryRef.current.videos.get(inputId);
+
+      if (trackId === null) {
+        registryRef.current.subtitles?.delete(inputId);
+        detachVideoSubOverlay(inputId);
+        if (vid) setActiveNativeSubtitleTrack(vid, null);
+        setInputs((prev) =>
+          prev.map((inp) =>
+            inp.id === inputId
+              ? { ...inp, subtitlesEnabled: false, activeSubtitleTrackId: null }
+              : inp
+          )
+        );
+        showToast('Subtitles turned off');
+        return;
+      }
+
+      const allSubTracks =
+        targetInput?.subtitleTracks ?? targetInput?.englishSubtitleTracks ?? [];
+      const found = allSubTracks.find((t) => t.id === trackId);
+      const chosenLabel = found?.label || targetInput?.englishSubtitleTrack || 'Subtitles';
+
+      // Path 1: Native HTML5 TextTrack
+      if (found?.kind === 'native' || trackId.startsWith('native-')) {
+        registryRef.current.subtitles?.delete(inputId);
+        detachVideoSubOverlay(inputId);
+        if (vid) {
+          const parsedIdx =
+            typeof found?.nativeIndex === 'number'
+              ? found.nativeIndex
+              : Number(trackId.replace('native-', '')) || 0;
+          setActiveNativeSubtitleTrack(vid, parsedIdx);
+        }
+        setInputs((prev) =>
+          prev.map((inp) =>
+            inp.id === inputId
+              ? {
+                  ...inp,
+                  subtitlesEnabled: true,
+                  activeSubtitleTrackId: trackId,
+                  englishSubtitleTrack: chosenLabel,
+                }
+              : inp
+          )
+        );
+        showToast(`Subtitles: ${chosenLabel}`);
+        return;
+      }
+
+      // Path 2: Bitmap / image-based subtitle stream (PGS, DVD VobSub, DVB, XSUB)
+      if (
+        found?.kind === 'bitmap' &&
+        typeof found.streamIndex === 'number' &&
+        found.streamIndex >= 0 &&
+        vid
+      ) {
+        setInputs((prev) =>
+          prev.map((inp) =>
+            inp.id === inputId
+              ? {
+                  ...inp,
+                  subtitlesEnabled: true,
+                  activeSubtitleTrackId: trackId,
+                  englishSubtitleTrack: chosenLabel,
+                }
+              : inp
+          )
+        );
+        await renderAndAttachBitmapSubtitle(
+          inputId,
+          vid,
+          trackId,
+          found.streamIndex,
+          chosenLabel,
+          targetInput?.name || 'video',
+          false
+        );
+        return;
+      }
+
+      // Path 3: Text / CEA-608 CC subtitle stream (cached or extracted on demand)
+      detachVideoSubOverlay(inputId);
+      if (vid) setActiveNativeSubtitleTrack(vid, null);
+
+      let cues = subtitleTracksMapRef.current.get(inputId)?.get(trackId);
+      if ((!cues || cues.length === 0) && typeof found?.streamIndex === 'number' && found.streamIndex >= 0) {
+        setInputs((prev) =>
+          prev.map((inp) => (inp.id === inputId ? { ...inp, subtitleTrackLoading: true } : inp))
+        );
+        try {
+          let fileEntry = videoFilesRef.current.get(inputId);
+          if (!fileEntry && vid && vid.src.startsWith('blob:')) {
+            const resp = await fetch(vid.src);
+            if (resp.ok) {
+              const blob = await resp.blob();
+              fileEntry = { blob, filename: `${targetInput?.name || 'video'}.mkv` };
+              videoFilesRef.current.set(inputId, fileEntry);
+            }
+          }
+          if (fileEntry) {
+            const extractedCues = await extractVideoSubtitleTrackCues(
+              fileEntry.blob,
+              found.streamIndex,
+              fileEntry.filename
+            );
+            if (extractedCues && extractedCues.length > 0) {
+              cues = extractedCues;
+              let perInputMap = subtitleTracksMapRef.current.get(inputId);
+              if (!perInputMap) {
+                perInputMap = new Map<string, SubtitleCue[]>();
+                subtitleTracksMapRef.current.set(inputId, perInputMap);
+              }
+              perInputMap.set(trackId, extractedCues);
+            }
+          }
+        } finally {
+          setInputs((prev) =>
+            prev.map((inp) => (inp.id === inputId ? { ...inp, subtitleTrackLoading: false } : inp))
+          );
+        }
+      }
+
+      if (cues && cues.length > 0) {
+        registryRef.current.subtitles?.set(inputId, cues);
+      } else {
+        registryRef.current.subtitles?.delete(inputId);
+      }
+
+      setInputs((prev) =>
+        prev.map((inp) =>
+          inp.id === inputId
+            ? {
+                ...inp,
+                subtitlesEnabled: true,
+                activeSubtitleTrackId: trackId,
+                englishSubtitleTrack: chosenLabel,
+              }
+            : inp
+        )
+      );
+      showToast(`Subtitles: ${chosenLabel}`);
+    },
+    [detachVideoSubOverlay, inputs, renderAndAttachBitmapSubtitle, showToast]
+  );
+
+  const handleToggleInputSubtitles = useCallback(
+    (id: string) => {
+      const target = inputs.find((inp) => inp.id === id);
+      if (!target) return;
+      const willEnable = target.subtitlesEnabled === false;
+      if (!willEnable) {
+        void handleSelectVideoSubtitleTrack(id, null);
+        return;
+      }
+      const tracks = target.subtitleTracks ?? target.englishSubtitleTracks ?? [];
+      const fallbackId = target.activeSubtitleTrackId || tracks[0]?.id || 'native-0';
+      void handleSelectVideoSubtitleTrack(id, fallbackId);
+    },
+    [handleSelectVideoSubtitleTrack, inputs]
+  );
+
+  const handleSelectVideoAudioTrack = useCallback(
+    async (inputId: string, trackIndex: number | null) => {
+      audioEngine.ensureContext();
+      const targetInput = inputs.find((i) => i.id === inputId);
+      const vid = registryRef.current.videos.get(inputId);
+      if (!targetInput || !vid) return;
+
+      if (trackIndex === null) {
+        const alt = videoAltAudioRef.current.get(inputId);
+        if (alt) alt.audio.pause();
+        setInputs((prev) =>
+          prev.map((inp) =>
+            inp.id === inputId
+              ? {
+                  ...inp,
+                  activeAudioTrackIndex: null,
+                  audio: { ...inp.audio, muted: true },
+                }
+              : inp
+          )
+        );
+        showToast(`Audio muted: ${targetInput.name}`);
+        return;
+      }
+
+      const trackInfo = targetInput.audioTracks?.find((t) => t.trackIndex === trackIndex);
+      const trackLabel = trackInfo?.label || `Track ${trackIndex + 1}`;
+      const isNativeSupported = trackInfo?.browserSupported !== false;
+
+      // Path 1: Native HTMLMediaElement.audioTracks if browser supports codec & multi-track switching
+      const nativeList = (
+        vid as HTMLVideoElement & {
+          audioTracks?: { length: number; [idx: number]: { enabled: boolean } };
+        }
+      ).audioTracks;
+      if (isNativeSupported && nativeList && nativeList.length > 1 && trackIndex < nativeList.length) {
+        detachVideoAltAudio(inputId);
+        vid.muted = false;
+        for (let i = 0; i < nativeList.length; i++) {
+          nativeList[i].enabled = i === trackIndex;
+        }
+        audioEngine.attachMediaElement(inputId, vid);
+        setInputs((prev) =>
+          prev.map((inp) =>
+            inp.id === inputId
+              ? {
+                  ...inp,
+                  activeAudioTrackIndex: trackIndex,
+                  hasAudio: true,
+                  audio: { ...inp.audio, muted: false },
+                }
+              : inp
+          )
+        );
+        showToast(`Audio: ${trackLabel}`);
+        return;
+      }
+
+      // Path 2: Track 0 with browser-native audio codec (AAC/MP3/Opus/Vorbis/FLAC) plays directly
+      if (trackIndex === 0 && isNativeSupported) {
+        detachVideoAltAudio(inputId);
+        vid.muted = false;
+        audioEngine.attachMediaElement(inputId, vid);
+        setInputs((prev) =>
+          prev.map((inp) =>
+            inp.id === inputId
+              ? {
+                  ...inp,
+                  activeAudioTrackIndex: 0,
+                  hasAudio: true,
+                  audio: { ...inp.audio, muted: false },
+                }
+              : inp
+          )
+        );
+        showToast(`Audio: ${trackLabel}`);
+        return;
+      }
+
+      // Path 3: Any non-browser-native codec (AC3, E-AC3, DTS, TrueHD, WMA, MP2, LPCM)
+      // OR any secondary embedded track (Track 2..32) rendered via server FFmpeg & locked to video playback
+      await renderAndAttachVideoAudioTrack(
+        inputId,
+        vid,
+        trackIndex,
+        trackLabel,
+        targetInput.name,
+        false
+      );
+    },
+    [detachVideoAltAudio, inputs, renderAndAttachVideoAudioTrack, showToast]
+  );
+
+  const handleToggleNdi = useCallback(() => {
+    setStudioPreferences((prev) => {
+      const nextEnabled = !prev.ndiEnabled;
+      showToast(nextEnabled ? 'NDI Output enabled' : 'NDI Output stopped');
+      return {
+        ...prev,
+        ndiEnabled: nextEnabled,
+        ...(nextEnabled && !prev.ndiOutput1Enabled && !prev.ndiOutput2Enabled
+          ? { ndiOutput1Enabled: true }
+          : {}),
+      };
+    });
+  }, [showToast]);
+
   const [perfState, setPerfState] = useState<{
+    renderTimePercent: number;
     cpuPercent: number;
     memPercent: number;
     gpuPercent: number;
     fps: number;
   }>({
+    renderTimePercent: 0,
     cpuPercent: 0,
     memPercent: 0,
     gpuPercent: 0,
@@ -515,15 +1443,39 @@ export default function App() {
     lastSampleMs: number;
     fps: number;
     gpuPercent: number;
+    renderTimePercent: number;
   }>({
     frames: 0,
     costMs: 0,
     lastSampleMs: typeof performance !== 'undefined' ? performance.now() : 0,
     fps: 30,
     gpuPercent: 0,
+    renderTimePercent: 0,
   });
 
-  // Sync latest state to a mutable ref for the 60fps compositor loop
+  const targetFps = useMemo(() => {
+    switch (studioPreferences.masterFrameRate) {
+      case '24p':
+        return 24;
+      case 'PAL 25p':
+        return 25;
+      case 'PAL 50p':
+        return 50;
+      case 'NTSC 59.94p':
+      case '60p':
+        return 60;
+      default:
+        return 30;
+    }
+  }, [studioPreferences.masterFrameRate]);
+
+  const outputResolutionLabel = useMemo(() => {
+    const h = studioPreferences.outputSize.split('x')[1] || '1080';
+    const heightTag = h === '2160' ? '4K' : `${h}p`;
+    return `${heightTag}${targetFps}`;
+  }, [studioPreferences.outputSize, targetFps]);
+
+  // Sync latest state to a mutable ref for the compositor loop
   const stateRef = useRef({
     inputs,
     previewId,
@@ -540,6 +1492,7 @@ export default function App() {
     stingerConfig,
     bibleState,
     songsState,
+    targetFps,
   });
 
   stateRef.current = {
@@ -558,7 +1511,267 @@ export default function App() {
     stingerConfig,
     bibleState,
     songsState,
+    targetFps,
   };
+
+  // Live Settings -> Display Wiring (Theme, Preview/Output Tally Colors, Canvas Resolution, Auto-persist prefs)
+  useEffect(() => {
+    document.documentElement.setAttribute('data-studio-theme', studioPreferences.theme || 'twitter-dark');
+    document.documentElement.style.setProperty(
+      '--studio-preview-color',
+      studioPreferences.previewColor || '#10B981'
+    );
+    document.documentElement.style.setProperty(
+      '--studio-output-color',
+      studioPreferences.outputColor || '#EF4444'
+    );
+    try {
+      localStorage.setItem(STUDIO_PREFS_STORAGE_KEY, JSON.stringify(studioPreferences));
+    } catch {
+      // ignore quota
+    }
+  }, [studioPreferences]);
+
+  useEffect(() => {
+    const [rawW, rawH] = studioPreferences.outputSize.split('x').map((n) => parseInt(n, 10));
+    let w = Number.isFinite(rawW) && rawW > 0 ? rawW : 1920;
+    let h = Number.isFinite(rawH) && rawH > 0 ? rawH : 1080;
+
+    // Respect Output Aspect Ratio when overridden
+    if (studioPreferences.outputAspectRatio === 'Standard') {
+      h = Math.round((w * 3) / 4);
+    } else if (studioPreferences.outputAspectRatio === 'Vertical') {
+      const minor = Math.min(w, h);
+      const major = Math.max(w, h);
+      w = minor;
+      h = major;
+    } else if (studioPreferences.outputAspectRatio === 'Cinema') {
+      h = Math.round((w * 9) / 21);
+    }
+
+    // Scale compositor internal canvas to crisp preview/program resolution without bogging down CPU
+    const maxEdge = 1280;
+    const scale = Math.min(1, maxEdge / Math.max(w, h));
+    const canvasW = Math.max(320, Math.round(w * scale));
+    const canvasH = Math.max(240, Math.round(h * scale));
+
+    if (previewCanvasRef.current) {
+      previewCanvasRef.current.width = canvasW;
+      previewCanvasRef.current.height = canvasH;
+    }
+    if (programCanvasRef.current) {
+      programCanvasRef.current.width = canvasW;
+      programCanvasRef.current.height = canvasH;
+    }
+  }, [studioPreferences.outputSize, studioPreferences.outputAspectRatio]);
+
+  // NDI & SRT Output Engine lifecycle
+  useEffect(() => {
+    const getSourceCanvas = (source: OutputSourceChoice): HTMLCanvasElement | null => {
+      if (source === 'Preview') return previewCanvasRef.current;
+      if (source === 'MultiView') {
+        if (!ndiMultiViewCanvasRef.current) {
+          const c = document.createElement('canvas');
+          c.width = 960;
+          c.height = 540;
+          ndiMultiViewCanvasRef.current = c;
+        }
+        const mv = ndiMultiViewCanvasRef.current;
+        const mctx = mv.getContext('2d');
+        if (mctx) {
+          mctx.fillStyle = '#090D16';
+          mctx.fillRect(0, 0, mv.width, mv.height);
+          const halfW = mv.width / 2;
+          const halfH = mv.height / 2;
+          if (previewCanvasRef.current) {
+            mctx.drawImage(previewCanvasRef.current, 4, 4, halfW - 8, halfH - 8);
+            mctx.strokeStyle = '#10B981';
+            mctx.lineWidth = 2;
+            mctx.strokeRect(4, 4, halfW - 8, halfH - 8);
+          }
+          if (programCanvasRef.current) {
+            mctx.drawImage(programCanvasRef.current, halfW + 4, 4, halfW - 8, halfH - 8);
+            mctx.strokeStyle = '#EF4444';
+            mctx.lineWidth = 2;
+            mctx.strokeRect(halfW + 4, 4, halfW - 8, halfH - 8);
+          }
+          const thumbs = Array.from(thumbCanvasesRef.current.values()).slice(0, 4);
+          const cellW = mv.width / 4;
+          thumbs.forEach((tc, idx) => {
+            mctx.drawImage(tc, idx * cellW + 4, halfH + 4, cellW - 8, halfH - 8);
+            mctx.strokeStyle = 'rgba(255,255,255,0.2)';
+            mctx.lineWidth = 1;
+            mctx.strokeRect(idx * cellW + 4, halfH + 4, cellW - 8, halfH - 8);
+          });
+        }
+        return mv;
+      }
+      return programCanvasRef.current;
+    };
+
+    const engine = new NdiSrtOutputEngine(
+      getSourceCanvas,
+      () => audioEngine.getRecordingAudioStream(),
+      (nextStatus) => setNdiSrtStatus(nextStatus)
+    );
+    ndiEngineRef.current = engine;
+    return () => {
+      engine.dispose();
+      ndiEngineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const engine = ndiEngineRef.current;
+    if (!engine) return;
+    const [rawW, rawH] = studioPreferences.outputSize.split('x').map((n) => parseInt(n, 10));
+    const width = Number.isFinite(rawW) && rawW > 0 ? rawW : 1920;
+    const height = Number.isFinite(rawH) && rawH > 0 ? rawH : 1080;
+    const fps = Math.max(24, Math.min(60, Math.round(parseFloat(studioPreferences.masterFrameRate) || 30)));
+    engine.sync({
+      ndiEnabled: Boolean(studioPreferences.ndiEnabled),
+      output1Enabled: studioPreferences.ndiOutput1Enabled ?? true,
+      output2Enabled: studioPreferences.ndiOutput2Enabled ?? false,
+      output1Source: studioPreferences.output1Source,
+      output2Source: studioPreferences.output2Source,
+      output1Name: studioPreferences.ndiOutput1Name || 'Switchboard - Output 1 (PGM)',
+      output2Name: studioPreferences.ndiOutput2Name || 'Switchboard - Output 2 (PVW)',
+      srtEnabled: Boolean(studioPreferences.srtEnabled),
+      srtMode: studioPreferences.srtMode ?? 'listener',
+      srtHost: studioPreferences.srtHost ?? '',
+      srtPort: studioPreferences.srtPort || 9000,
+      srtLatencyMs: studioPreferences.srtLatencyMs ?? 120,
+      srtBitrateKbps: studioPreferences.srtBitrateKbps ?? 6000,
+      fps,
+      width,
+      height,
+    });
+  }, [
+    studioPreferences.ndiEnabled,
+    studioPreferences.ndiOutput1Enabled,
+    studioPreferences.ndiOutput2Enabled,
+    studioPreferences.output1Source,
+    studioPreferences.output2Source,
+    studioPreferences.ndiOutput1Name,
+    studioPreferences.ndiOutput2Name,
+    studioPreferences.srtEnabled,
+    studioPreferences.srtMode,
+    studioPreferences.srtHost,
+    studioPreferences.srtPort,
+    studioPreferences.srtLatencyMs,
+    studioPreferences.srtBitrateKbps,
+    studioPreferences.outputSize,
+    studioPreferences.masterFrameRate,
+  ]);
+
+  // Auto-rehydrate saved Input Rack state on startup (including IndexedDB media blobs)
+  useEffect(() => {
+    let cancelled = false;
+    const restoreInputs = async () => {
+      try {
+        const raw = localStorage.getItem(INPUTS_AUTOSAVE_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            inputs?: BroadcastInput[];
+            previewId?: string;
+            programId?: string;
+            selectedInputId?: string;
+            overlays?: OverlayChannelState[];
+          };
+          if (Array.isArray(parsed.inputs) && parsed.inputs.length >= 2) {
+            const rehydratedResults = await Promise.all(
+              parsed.inputs.map((inp) => rehydrateInputMedia(inp))
+            );
+            if (cancelled) return;
+            const restoredInputs = rehydratedResults.map((r) => r.input);
+            setInputs(restoredInputs);
+            const fallbackId = restoredInputs[0]?.id || 'inp-cam1';
+            if (parsed.previewId && restoredInputs.some((i) => i.id === parsed.previewId)) {
+              setPreviewId(parsed.previewId);
+            } else {
+              setPreviewId(restoredInputs[1]?.id || fallbackId);
+            }
+            if (parsed.programId && restoredInputs.some((i) => i.id === parsed.programId)) {
+              setProgramId(parsed.programId);
+            } else {
+              setProgramId(fallbackId);
+            }
+            if (
+              parsed.selectedInputId &&
+              restoredInputs.some((i) => i.id === parsed.selectedInputId)
+            ) {
+              setSelectedInputId(parsed.selectedInputId);
+            }
+            if (Array.isArray(parsed.overlays) && parsed.overlays.length > 0) {
+              setOverlays(parsed.overlays.map((o) => ({ ...o, active: false, progress: 0 })));
+            }
+          }
+        }
+      } catch {
+        // ignore corrupted autosave
+      } finally {
+        if (!cancelled) {
+          inputsHydratedRef.current = true;
+        }
+      }
+    };
+    void restoreInputs();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Auto-save Input Rack whenever inputs, routing, or overlays change
+  useEffect(() => {
+    if (!inputsHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const liveTypes = new Set<InputType>(['webcam', 'screen', 'audio_input']);
+        const serializableInputs = inputs
+          .filter((i) => !liveTypes.has(i.type))
+          .map((inp) => ({
+            ...inp,
+            isPlaying: false,
+            testToneEnabled: false,
+            src: inp.src?.startsWith('blob:') ? undefined : inp.src,
+            slides: inp.slides?.map((s) => (s.startsWith('blob:') ? '' : s)),
+            playlistItems: inp.playlistItems?.map((pi) => ({
+              ...pi,
+              url: pi.url.startsWith('blob:') ? '' : pi.url,
+            })),
+          }));
+        localStorage.setItem(
+          INPUTS_AUTOSAVE_STORAGE_KEY,
+          JSON.stringify({
+            inputs: serializableInputs,
+            previewId,
+            programId,
+            selectedInputId,
+            overlays,
+          })
+        );
+      } catch {
+        // ignore quota errors
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [inputs, previewId, programId, selectedInputId, overlays]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SERVICE_CUES_STORAGE_KEY, JSON.stringify(serviceCues));
+    } catch {
+      // ignore quota
+    }
+  }, [serviceCues]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(GRAPHIC_PRESETS_STORAGE_KEY, JSON.stringify(graphicPresets));
+    } catch {
+      // ignore quota
+    }
+  }, [graphicPresets]);
 
   useEffect(() => {
     try {
@@ -842,31 +2055,19 @@ export default function App() {
     }
   }, [songsWindow.open, songsWindow.minimized]);
 
-  useEffect(() => {
-    const el = workspaceRef.current;
-    if (!el) return;
-
-    const updateSize = () => {
-      const rect = el.getBoundingClientRect();
-      const width = Math.round(rect.width);
-      const height = Math.round(rect.height);
-      if (width > 0 && height > 0) {
-        setWorkspaceSize((prev) =>
-          prev.width === width && prev.height === height ? prev : { width, height }
-        );
-      }
-    };
-
-    updateSize();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
-    ro?.observe(el);
-    window.addEventListener('resize', updateSize);
-
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener('resize', updateSize);
-    };
+  const openRunSheetWindow = useCallback(() => {
+    setRunSheetWindow({ open: true, minimized: false });
+    setFocusedFloatingWindow('runsheet');
   }, []);
+
+  const toggleRunSheetWindow = useCallback(() => {
+    if (runSheetWindow.open && !runSheetWindow.minimized) {
+      setRunSheetWindow({ open: false, minimized: false });
+    } else {
+      setRunSheetWindow({ open: true, minimized: false });
+      setFocusedFloatingWindow('runsheet');
+    }
+  }, [runSheetWindow.open, runSheetWindow.minimized]);
 
   useEffect(() => {
     let active = true;
@@ -902,6 +2103,7 @@ export default function App() {
       if (!active) return;
       const tracker = perfTrackerRef.current;
       setPerfState((prev) => ({
+        renderTimePercent: tracker.renderTimePercent,
         cpuPercent: cpuPercent ?? Math.min(99, Math.max(2, Math.round(tracker.gpuPercent * 0.65))),
         memPercent: memPercent ?? prev.memPercent,
         gpuPercent: tracker.gpuPercent,
@@ -960,6 +2162,19 @@ export default function App() {
         reg.videos.set(inp.id, vid);
         if (inp.hasAudio) {
           audioEngine.attachMediaElement(inp.id, vid);
+        }
+        attachVideoSubtitles(inp.id, vid);
+        if (inp.src.startsWith('blob:') && !reg.subtitles?.has(inp.id)) {
+          const inpId = inp.id;
+          const inpName = inp.name;
+          void fetch(inp.src)
+            .then((r) => (r.ok ? r.blob() : null))
+            .then((blob) => {
+              if (blob) {
+                attachVideoSubtitles(inpId, vid, blob, `${inpName}.mp4`, true);
+              }
+            })
+            .catch(() => {});
         }
         vid.addEventListener(
           'loadedmetadata',
@@ -1124,15 +2339,22 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Main Broadcast Video Compositor Loop
+  // Main Broadcast Video Compositor Loop (respects Settings -> Display Master Frame Rate)
   useEffect(() => {
     let raf = 0;
     let frameIndex = 0;
+    let lastRenderMs = 0;
 
     const tick = (timeMs: number) => {
+      const s = stateRef.current;
+      const minIntervalMs = 1000 / Math.max(15, s.targetFps || 30);
+      if (lastRenderMs > 0 && timeMs - lastRenderMs < minIntervalMs * 0.92) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      lastRenderMs = timeMs;
       const frameStart = performance.now();
       frameIndex++;
-      const s = stateRef.current;
       const reg = registryRef.current;
 
       const previewInput = s.inputs.find((i) => i.id === s.previewId);
@@ -1455,6 +2677,11 @@ export default function App() {
       if (elapsed >= 1000) {
         tracker.fps = Math.max(1, Math.round((tracker.frames * 1000) / elapsed));
         const avgFrameMs = tracker.costMs / Math.max(1, tracker.frames);
+        const frameBudgetMs = 1000 / Math.max(15, s.targetFps || 30);
+        tracker.renderTimePercent = Math.max(
+          0,
+          Math.min(100, Math.round((avgFrameMs / frameBudgetMs) * 100))
+        );
         tracker.gpuPercent = Math.max(1, Math.min(99, Math.round((avgFrameMs / 16.67) * 100)));
         tracker.frames = 0;
         tracker.costMs = 0;
@@ -2478,6 +3705,7 @@ export default function App() {
       vid.load();
       registryRef.current.videos.set(id, vid);
       audioEngine.attachMediaElement(id, vid);
+      attachVideoSubtitles(id, vid, file, file.name);
 
       vid.addEventListener(
         'loadedmetadata',
@@ -2642,6 +3870,7 @@ export default function App() {
         });
         registryRef.current.videos.set(id, vid);
         audioEngine.attachMediaElement(id, vid);
+        attachVideoSubtitles(id, vid, files[0], files[0]?.name);
         hasAudio = true;
       } else if (firstItem.mediaType === 'audio') {
         const aud = new Audio(firstItem.url);
@@ -3006,8 +4235,33 @@ export default function App() {
           vid.addEventListener('ended', () => {
             setInputs((prev) => prev.map((c) => (c.id === id ? { ...c, isPlaying: false } : c)));
           });
+          detachVideoAltAudio(id);
+          detachVideoSubOverlay(id);
+          const prevAudCache = extractedAudioUrlsRef.current.get(id);
+          if (prevAudCache) {
+            prevAudCache.forEach((u) => URL.revokeObjectURL(u));
+            extractedAudioUrlsRef.current.delete(id);
+          }
+          const prevSubOvlCache = extractedSubOverlayUrlsRef.current.get(id);
+          if (prevSubOvlCache) {
+            prevSubOvlCache.forEach((u) => URL.revokeObjectURL(u));
+            extractedSubOverlayUrlsRef.current.delete(id);
+          }
+          subtitleTracksMapRef.current.delete(id);
+          registryRef.current.subtitles?.delete(id);
           registryRef.current.videos.set(id, vid);
           audioEngine.attachMediaElement(id, vid);
+          attachVideoSubtitles(id, vid);
+          if (nextItem.url.startsWith('blob:')) {
+            void fetch(nextItem.url)
+              .then((r) => (r.ok ? r.blob() : null))
+              .then((blob) => {
+                if (blob) {
+                  attachVideoSubtitles(id, vid, blob, nextItem.name || 'video.mp4', true);
+                }
+              })
+              .catch(() => {});
+          }
           if (wasPlaying) vid.play().catch(() => {});
         } else if (nextItem.mediaType === 'audio') {
           const aud = new Audio(nextItem.url);
@@ -3070,6 +4324,24 @@ export default function App() {
       vid.pause();
       reg.videos.delete(id);
     }
+    detachVideoAltAudio(id);
+    detachVideoSubOverlay(id);
+    nativeSubCleanupRef.current.get(id)?.();
+    nativeSubCleanupRef.current.delete(id);
+    const cachedAudios = extractedAudioUrlsRef.current.get(id);
+    if (cachedAudios) {
+      cachedAudios.forEach((u) => URL.revokeObjectURL(u));
+      extractedAudioUrlsRef.current.delete(id);
+    }
+    const cachedSubOvls = extractedSubOverlayUrlsRef.current.get(id);
+    if (cachedSubOvls) {
+      cachedSubOvls.forEach((u) => URL.revokeObjectURL(u));
+      extractedSubOverlayUrlsRef.current.delete(id);
+    }
+    subtitleTracksMapRef.current.delete(id);
+    videoFilesRef.current.delete(id);
+    reg.subtitles?.delete(id);
+    reg.subtitleOverlays?.delete(id);
     reg.images.delete(id);
     for (const key of Array.from(reg.images.keys())) {
       if (key.startsWith(`${id}::`)) {
@@ -3138,6 +4410,11 @@ export default function App() {
         vid.crossOrigin = 'anonymous';
         vid.load();
         reg.videos.set(targetId, vid);
+        const existingCues = reg.subtitles?.get(source.id);
+        if (existingCues) {
+          reg.subtitles?.set(targetId, existingCues);
+        }
+        attachVideoSubtitles(targetId, vid);
         if (source.hasAudio) {
           audioEngine.attachMediaElement(targetId, vid);
         }
@@ -3403,8 +4680,10 @@ export default function App() {
     vid.playsInline = true;
     vid.crossOrigin = 'anonymous';
     vid.load();
+    registryRef.current.subtitles?.delete(targetId);
     registryRef.current.videos.set(targetId, vid);
     audioEngine.attachMediaElement(targetId, vid);
+    attachVideoSubtitles(targetId, vid, first, first.name);
 
     vid.addEventListener(
       'loadedmetadata',
@@ -3683,6 +4962,482 @@ export default function App() {
     showToast('Keyboard shortcuts restored to defaults');
   }, [showToast]);
 
+  // Presentation Stepping (Songs Slide / Bible Verse), Quick Graphics, Service Run Sheet & Remote Control
+  const handleStepSongsSlide = useCallback(
+    (delta: -1 | 1) => {
+      const song =
+        songsLibrary.find((s) => s.id === songsState.songId) || songsLibrary[0];
+      if (!song || song.slides.length === 0) return;
+      const currentIdx = songsState.songId === song.id ? songsState.slideIndex : 0;
+      const nextIdx = Math.max(0, Math.min(song.slides.length - 1, currentIdx + delta));
+      const slide = song.slides[nextIdx];
+      if (!slide) return;
+      setSongsState((prev) => ({
+        ...prev,
+        songId: song.id,
+        songTitle: song.title,
+        songAuthor: song.author,
+        slideIndex: nextIdx,
+        slideLabel: slide.label,
+        lines: slide.lines,
+      }));
+    },
+    [songsLibrary, songsState.songId, songsState.slideIndex]
+  );
+
+  const handleStepBibleVerse = useCallback(
+    async (delta: -1 | 1) => {
+      const current = bibleState.scripture;
+      if (!current) {
+        if (savedScriptures.length > 0) {
+          setBibleState((prev) => ({ ...prev, scripture: savedScriptures[0] }));
+        }
+        return;
+      }
+
+      const targetVerseNum = Math.max(1, current.startVerse + delta);
+      const offlineBible = importedBibles.find((b) => b.code === current.version);
+      let chapterVerses: { verse: number; text: string }[] | undefined =
+        offlineBible?.books[current.bookId]?.[current.chapter];
+
+      if (!chapterVerses) {
+        const cacheKey = `${current.version}:${current.bookId}:${current.chapter}`;
+        chapterVerses = bibleChapterCacheRef.current.get(cacheKey);
+        if (!chapterVerses) {
+          try {
+            const res = await fetch(
+              `/api/bible/chapter?version=${encodeURIComponent(current.version)}&book=${current.bookId}&chapter=${current.chapter}`
+            );
+            if (res.ok) {
+              const data = (await res.json()) as {
+                verses?: { verse: number; text: string }[];
+              };
+              if (Array.isArray(data.verses) && data.verses.length > 0) {
+                chapterVerses = data.verses;
+                bibleChapterCacheRef.current.set(cacheKey, chapterVerses);
+              }
+            }
+          } catch {
+            // ignore network errors
+          }
+        }
+      }
+
+      if (chapterVerses && chapterVerses.length > 0) {
+        const found = chapterVerses.find((v) => v.verse === targetVerseNum);
+        if (found) {
+          const nextScripture: BibleScriptureItem = {
+            id: `${current.version}-${current.bookId}-${current.chapter}-${found.verse}`,
+            bookId: current.bookId,
+            bookName: current.bookName,
+            chapter: current.chapter,
+            startVerse: found.verse,
+            endVerse: found.verse,
+            version: current.version,
+            text: found.text,
+            reference: `${current.bookName} ${current.chapter}:${found.verse}`,
+          };
+          setBibleState((prev) => ({ ...prev, scripture: nextScripture }));
+          return;
+        }
+      }
+
+      // Fallback: step through saved scriptures queue
+      if (savedScriptures.length > 1) {
+        const idx = savedScriptures.findIndex((s) => s.id === current.id);
+        const nextIdx =
+          idx === -1
+            ? 0
+            : (idx + delta + savedScriptures.length) % savedScriptures.length;
+        setBibleState((prev) => ({ ...prev, scripture: savedScriptures[nextIdx] }));
+      }
+    },
+    [bibleState.scripture, importedBibles, savedScriptures]
+  );
+
+  const handleStepActivePresentation = useCallback(
+    (delta: -1 | 1) => {
+      if (songsState.active || programId === SONGS_INPUT_ID) {
+        handleStepSongsSlide(delta);
+        return;
+      }
+      if (bibleState.active || programId === BIBLE_INPUT_ID) {
+        void handleStepBibleVerse(delta);
+        return;
+      }
+      if (songsState.songId) {
+        handleStepSongsSlide(delta);
+      } else if (bibleState.scripture) {
+        void handleStepBibleVerse(delta);
+      }
+    },
+    [
+      songsState.active,
+      songsState.songId,
+      bibleState.active,
+      bibleState.scripture,
+      programId,
+      handleStepSongsSlide,
+      handleStepBibleVerse,
+    ]
+  );
+
+  const handleHideLiveGraphics = useCallback(() => {
+    setBibleState((prev) => (prev.active ? { ...prev, active: false } : prev));
+    setSongsState((prev) => (prev.active ? { ...prev, active: false } : prev));
+    setOverlays((prev) =>
+      prev.map((o) =>
+        o.inputId === BIBLE_INPUT_ID ||
+        o.inputId === SONGS_INPUT_ID ||
+        o.inputId === QUICK_GFX_INPUT_ID
+          ? { ...o, active: false }
+          : o
+      )
+    );
+    showToast('Cleared live Bible, Songs & Lower-Third graphics');
+  }, [showToast]);
+
+  const handleTriggerGraphicLive = useCallback(
+    (cfg: TitleConfig, label: string) => {
+      setInputs((prev) => {
+        const exists = prev.some((i) => i.id === QUICK_GFX_INPUT_ID);
+        if (exists) {
+          return prev.map((inp) =>
+            inp.id === QUICK_GFX_INPUT_ID
+              ? { ...inp, name: `GFX · ${label.slice(0, 18)}`, titleConfig: { ...cfg } }
+              : inp
+          );
+        }
+        const nextNum = prev.reduce((max, i) => Math.max(max, i.number), 0) + 1;
+        const quickGfxInput: BroadcastInput = {
+          id: QUICK_GFX_INPUT_ID,
+          number: nextNum,
+          name: `GFX · ${label.slice(0, 18)}`,
+          type: 'title',
+          category: 'titles',
+          colorCorrection: DEFAULT_COLOR(),
+          chromaKey: DEFAULT_CHROMA(false),
+          ptz: DEFAULT_PTZ(),
+          audio: { ...DEFAULT_AUDIO(false), muted: true },
+          hasAudio: false,
+          titleConfig: { ...cfg },
+        };
+        return [...prev, quickGfxInput];
+      });
+      setOverlays((prev) =>
+        prev.map((o) =>
+          o.channel === 1 ? { ...o, inputId: QUICK_GFX_INPUT_ID, active: true } : o
+        )
+      );
+      showToast(`Graphic ON AIR (OVL1): ${label}`);
+    },
+    [showToast]
+  );
+
+  const handleTriggerServiceCue = useCallback(
+    (index: number) => {
+      const cue = serviceCues[index];
+      if (!cue) return;
+      setActiveCueIndex(index);
+
+      if (cue.kind === 'song' && cue.songId) {
+        const song = songsLibrary.find((s) => s.id === cue.songId);
+        if (song && song.slides.length > 0) {
+          setBibleState((prev) => (prev.active ? { ...prev, active: false } : prev));
+          setSongsState((prev) => ({
+            ...prev,
+            active: true,
+            songId: song.id,
+            songTitle: song.title,
+            songAuthor: song.author,
+            slideIndex: 0,
+            slideLabel: song.slides[0].label,
+            lines: song.slides[0].lines,
+          }));
+          showToast(`Cue Live · Song: ${song.title}`);
+        }
+      } else if (cue.kind === 'bible' && cue.scripture) {
+        setSongsState((prev) => (prev.active ? { ...prev, active: false } : prev));
+        setBibleState((prev) => ({
+          ...prev,
+          active: true,
+          version: cue.scripture!.version,
+          scripture: cue.scripture!,
+        }));
+        showToast(`Cue Live · ${cue.scripture.reference}`);
+      } else if (cue.kind === 'input' && cue.inputId) {
+        handleQuickPlay(cue.inputId);
+        showToast(`Cue Live · ${cue.title}`);
+      } else if (cue.kind === 'graphic' && cue.graphicConfig) {
+        handleTriggerGraphicLive(cue.graphicConfig, cue.title);
+      }
+    },
+    [serviceCues, songsLibrary, handleQuickPlay, handleTriggerGraphicLive, showToast]
+  );
+
+  const handleStepServiceCue = useCallback(
+    (delta: -1 | 1) => {
+      if (serviceCues.length === 0) return;
+      const nextIdx =
+        activeCueIndex < 0
+          ? delta > 0
+            ? 0
+            : serviceCues.length - 1
+          : Math.max(0, Math.min(serviceCues.length - 1, activeCueIndex + delta));
+      handleTriggerServiceCue(nextIdx);
+    },
+    [serviceCues.length, activeCueIndex, handleTriggerServiceCue]
+  );
+
+  // Stage Monitor "NEXT UP" Preview computation
+  const stageNextPreview = useMemo(() => {
+    if (songsState.active && songsState.songId) {
+      const song = songsLibrary.find((s) => s.id === songsState.songId);
+      if (song && songsState.slideIndex + 1 < song.slides.length) {
+        const nextSlide = song.slides[songsState.slideIndex + 1];
+        return {
+          label: nextSlide.label || `Slide ${songsState.slideIndex + 2}`,
+          text: nextSlide.lines.join(' / '),
+        };
+      }
+    }
+    if (serviceCues.length > 0) {
+      const nextCue = serviceCues[activeCueIndex + 1];
+      if (nextCue) {
+        return {
+          label: `Next Cue · ${nextCue.kind.toUpperCase()}`,
+          text: `${nextCue.title}${nextCue.subtitle ? ` — ${nextCue.subtitle}` : ''}`,
+        };
+      }
+    }
+    return null;
+  }, [songsState.active, songsState.songId, songsState.slideIndex, songsLibrary, serviceCues, activeCueIndex]);
+
+  // Live Studio WebSocket Host for Mobile Web Controller (/ws/remote?role=studio)
+  const remoteHandlersRef = useRef({
+    handleCut,
+    handleAutoTransition,
+    handleCutDirectToProgram,
+    handleStepBibleVerse,
+    handleStepSongsSlide,
+    handleHideLiveGraphics,
+    handleStepServiceCue,
+  });
+  remoteHandlersRef.current = {
+    handleCut,
+    handleAutoTransition,
+    handleCutDirectToProgram,
+    handleStepBibleVerse,
+    handleStepSongsSlide,
+    handleHideLiveGraphics,
+    handleStepServiceCue,
+  };
+
+  const buildRemoteSnapshot = useCallback((): RemoteStudioSnapshot => {
+    const activeSong = songsLibrary.find((s) => s.id === songsState.songId);
+    const activeCue = activeCueIndex >= 0 ? serviceCues[activeCueIndex] : undefined;
+    return {
+      programId,
+      previewId,
+      ftbActive,
+      masterMuted,
+      isStreaming,
+      isRecording,
+      inputs: inputs.map((i) => ({
+        id: i.id,
+        number: i.number,
+        name: i.name,
+        type: i.type,
+      })),
+      bibleActive: bibleState.active,
+      bibleReference: bibleState.scripture
+        ? `${bibleState.scripture.reference} (${bibleState.scripture.version})`
+        : '',
+      bibleText: bibleState.scripture?.text || '',
+      songsActive: songsState.active,
+      songTitle: songsState.songTitle,
+      songSlideLabel: songsState.slideLabel,
+      songSlideText: songsState.lines.join(' / '),
+      songSlideIndex: songsState.slideIndex,
+      songSlideCount: activeSong?.slides.length || 0,
+      activeCueTitle: activeCue ? activeCue.title : '',
+      readOnly: studioPreferences.webControllerReadOnly,
+      updatedAt: Date.now(),
+    };
+  }, [
+    programId,
+    previewId,
+    ftbActive,
+    masterMuted,
+    isStreaming,
+    isRecording,
+    inputs,
+    bibleState,
+    songsState,
+    songsLibrary,
+    serviceCues,
+    activeCueIndex,
+    studioPreferences.webControllerReadOnly,
+  ]);
+
+  const latestRemoteSnapshotRef = useRef<RemoteStudioSnapshot>(buildRemoteSnapshot());
+  latestRemoteSnapshotRef.current = buildRemoteSnapshot();
+
+  const latestRemotePrefsRef = useRef({
+    enabled: studioPreferences.webControllerEnabled,
+    readOnly: studioPreferences.webControllerReadOnly,
+    passcode: studioPreferences.webControllerPasscode,
+  });
+  latestRemotePrefsRef.current = {
+    enabled: studioPreferences.webControllerEnabled,
+    readOnly: studioPreferences.webControllerReadOnly,
+    passcode: studioPreferences.webControllerPasscode,
+  };
+
+  useEffect(() => {
+    let closedByCleanup = false;
+    let reconnectTimer: number | null = null;
+
+    const connectStudioRemoteBridge = () => {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/remote?role=studio`);
+      remoteWsRef.current = ws;
+
+      ws.onopen = () => {
+        const cfg = latestRemotePrefsRef.current;
+        ws.send(
+          JSON.stringify({
+            type: 'config',
+            enabled: cfg.enabled,
+            readOnly: cfg.readOnly,
+            passcode: cfg.passcode,
+          })
+        );
+        ws.send(
+          JSON.stringify({
+            type: 'snapshot',
+            snapshot: latestRemoteSnapshotRef.current,
+          })
+        );
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            type?: string;
+            count?: number;
+            command?: RemoteCommand;
+          };
+          if (msg.type === 'clients' && typeof msg.count === 'number') {
+            setRemoteClientsCount(msg.count);
+            return;
+          }
+          if (msg.type === 'command' && msg.command) {
+            const cmd = msg.command;
+            const h = remoteHandlersRef.current;
+            switch (cmd.action) {
+              case 'cut':
+                h.handleCut();
+                break;
+              case 'auto':
+                h.handleAutoTransition();
+                break;
+              case 'ftb':
+                setFtbActive((f) => !f);
+                break;
+              case 'mute':
+                setMasterMuted((m) => !m);
+                break;
+              case 'preview':
+                setPreviewId(cmd.inputId);
+                break;
+              case 'program':
+                h.handleCutDirectToProgram(cmd.inputId);
+                break;
+              case 'bible-toggle':
+                setBibleState((prev) => ({ ...prev, active: !prev.active }));
+                break;
+              case 'bible-step':
+                void h.handleStepBibleVerse(cmd.delta);
+                break;
+              case 'songs-toggle':
+                setSongsState((prev) => ({ ...prev, active: !prev.active }));
+                break;
+              case 'songs-step':
+                h.handleStepSongsSlide(cmd.delta);
+                break;
+              case 'hide-gfx':
+                h.handleHideLiveGraphics();
+                break;
+              case 'cue-step':
+                h.handleStepServiceCue(cmd.delta);
+                break;
+            }
+          }
+        } catch {
+          // ignore malformed message
+        }
+      };
+
+      ws.onclose = () => {
+        if (remoteWsRef.current === ws) remoteWsRef.current = null;
+        if (!closedByCleanup) {
+          reconnectTimer = window.setTimeout(connectStudioRemoteBridge, 3000);
+        }
+      };
+    };
+
+    connectStudioRemoteBridge();
+    return () => {
+      closedByCleanup = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      remoteWsRef.current?.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    const ws = remoteWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'config',
+          enabled: studioPreferences.webControllerEnabled,
+          readOnly: studioPreferences.webControllerReadOnly,
+          passcode: studioPreferences.webControllerPasscode,
+        })
+      );
+    }
+  }, [
+    studioPreferences.webControllerEnabled,
+    studioPreferences.webControllerReadOnly,
+    studioPreferences.webControllerPasscode,
+  ]);
+
+  useEffect(() => {
+    const ws = remoteWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'snapshot',
+          snapshot: latestRemoteSnapshotRef.current,
+        })
+      );
+    }
+  }, [
+    programId,
+    previewId,
+    ftbActive,
+    masterMuted,
+    isStreaming,
+    isRecording,
+    inputs,
+    bibleState,
+    songsState,
+    serviceCues,
+    activeCueIndex,
+    studioPreferences.webControllerReadOnly,
+  ]);
+
   // Global Broadcast Hotkeys (paused automatically whenever a modal or editable field is active)
   const anyModalOpen =
     addModalOpen ||
@@ -3693,7 +5448,9 @@ export default function App() {
     verticalSettingsOpen ||
     streamSettingsOpen ||
     recordSettingsOpen ||
-    isExternalOpen;
+    isExternalOpen ||
+    stageMonitorOpen ||
+    showIntro;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -3712,6 +5469,9 @@ export default function App() {
       const matchesBinding = (bindingKey: string) => {
         if (bindingKey === 'Space') return e.code === 'Space';
         if (bindingKey === 'Enter') return e.code === 'Enter' || e.key === 'Enter';
+        if (bindingKey === 'PageDown' || bindingKey === 'PageUp' || bindingKey === 'Escape') {
+          return e.key === bindingKey || e.code === bindingKey;
+        }
         if (/^F[1-9][0-2]?$/i.test(bindingKey)) return e.key.toUpperCase() === bindingKey.toUpperCase();
         return e.key.toLowerCase() === bindingKey.toLowerCase();
       };
@@ -3740,6 +5500,31 @@ export default function App() {
           handleCaptureReplay(5);
           return;
         }
+        if (matched.id === 'sc-next-slide') {
+          e.preventDefault();
+          handleStepActivePresentation(1);
+          return;
+        }
+        if (matched.id === 'sc-prev-slide') {
+          e.preventDefault();
+          handleStepActivePresentation(-1);
+          return;
+        }
+        if (matched.id === 'sc-bible-live') {
+          e.preventDefault();
+          setBibleState((prev) => ({ ...prev, active: !prev.active }));
+          return;
+        }
+        if (matched.id === 'sc-songs-live') {
+          e.preventDefault();
+          setSongsState((prev) => ({ ...prev, active: !prev.active }));
+          return;
+        }
+        if (matched.id === 'sc-hide-gfx') {
+          e.preventDefault();
+          handleHideLiveGraphics();
+          return;
+        }
         const ovMatch = /^sc-ov([1-8])$/.exec(matched.id);
         if (ovMatch) {
           e.preventDefault();
@@ -3763,6 +5548,8 @@ export default function App() {
     handleAutoTransition,
     handleToggleOverlay,
     handleCaptureReplay,
+    handleStepActivePresentation,
+    handleHideLiveGraphics,
   ]);
 
   const previewInput = inputs.find((i) => i.id === previewId);
@@ -3772,14 +5559,16 @@ export default function App() {
     : inputs.find((i) => i.id === verticalConfig.sourceInputId) || programInput;
   const selectedInput = inputs.find((i) => i.id === selectedInputId) || inputs[0];
 
+  const handleIntroComplete = useCallback(() => {
+    setShowIntro(false);
+  }, []);
+
   return (
-    <div className="min-h-screen w-full bg-[#020617] flex items-center justify-center">
-      <div
-        ref={workspaceRef}
-        className="w-[1415px] max-w-full h-[770px] max-h-screen flex flex-col overflow-hidden bg-[#0F172A] bg-[radial-gradient(ellipse_at_top,_rgba(139,92,246,0.11),_transparent_54%),radial-gradient(ellipse_at_bottom_right,_rgba(49,46,129,0.28),_transparent_65%)] text-[#F8FAFC] lg:border lg:border-[#334155] lg:shadow-[0_24px_90px_rgba(4,4,14,0.92)]"
-      >
-      {/* TOP BAR CONTRACT: 3 Zones (Wordmark — 4 Nav Links — 1 Settings Action) */}
-      <header className="shrink-0 flex items-center justify-between gap-6 px-3 py-1.5 bg-[#161B33]/90 backdrop-blur-xl border-b border-[#334155]/85 shadow-[inset_0_-1px_0_rgba(167,139,250,0.06),0_4px_20px_rgba(6,6,18,0.5)] sticky top-0 z-30">
+    <div className="w-screen h-screen overflow-hidden bg-studio-outer flex flex-col">
+      {showIntro && <IntroSplash onComplete={handleIntroComplete} />}
+      <div className="w-full h-full flex flex-col overflow-hidden bg-studio-bg bg-[radial-gradient(ellipse_at_top,_var(--t-glow),_transparent_52%),radial-gradient(ellipse_at_bottom_right,_var(--t-glow-2),_transparent_62%)] text-studio-fg">
+      {/* TOP BAR: Wordmark — Studio Nav — Settings */}
+      <header className="shrink-0 flex items-center justify-between gap-4 px-3 py-1.5 bg-studio-card/90 backdrop-blur-xl border-b border-studio-border/85 shadow-[inset_0_-1px_0_var(--t-glow),0_4px_20px_rgba(0,0,0,0.55)] sticky top-0 z-30">
         <a
           href="#top"
           onClick={(e) => e.preventDefault()}
@@ -3787,7 +5576,7 @@ export default function App() {
         >
           <span
             aria-hidden="true"
-            className="w-7 h-7 rounded-md bg-gradient-to-b from-[#8B5CF6]/90 via-[#6D28D9]/90 to-[#312E81]/95 backdrop-blur-md border border-[#A78BFA]/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_4px_14px_rgba(124,58,237,0.5)] flex items-center justify-center text-white font-display font-extrabold text-[17px] leading-none shrink-0"
+            className="w-7 h-7 rounded-md bg-gradient-to-b from-studio-pri-hi via-studio-pri to-studio-sec backdrop-blur-md border border-studio-pri-hi/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_4px_14px_var(--t-glow-2)] flex items-center justify-center text-white font-display font-extrabold text-[17px] leading-none shrink-0"
           >
             s
           </span>
@@ -3801,49 +5590,59 @@ export default function App() {
           </span>
         </a>
 
-        <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-zinc-300">
+        <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-zinc-300">
           <button
             type="button"
             onClick={() => setMultiViewOpen(true)}
-            className="hover:text-[#A78BFA] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
             MultiView
           </button>
           <button
             type="button"
             onClick={() => setTitleDesignerOpen(true)}
-            className="hover:text-[#A78BFA] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
             Title Designer
           </button>
           <button
             type="button"
+            onClick={toggleRunSheetWindow}
+            className={`hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 ${
+              runSheetWindow.open && !runSheetWindow.minimized ? 'text-studio-pri-hi font-semibold' : ''
+            }`}
+          >
+            Run Sheet
+          </button>
+          <button
+            type="button"
+            onClick={() => setStageMonitorOpen(true)}
+            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+          >
+            Stage Monitor
+          </button>
+          <button
+            type="button"
             onClick={() => setReplayModalOpen(true)}
-            className="hover:text-[#A78BFA] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
             Instant Replay
           </button>
           <button
             type="button"
             onClick={() => setSettingsModal({ open: true, tab: 'options' })}
-            className="hover:text-[#A78BFA] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
           >
             Presets
           </button>
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span
-            title="Current app size in preview window (px)"
-            className="px-2 py-1 text-[11px] font-mono-tabular rounded-md bg-zinc-900/85 border border-white/[0.08] text-zinc-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] whitespace-nowrap shrink-0"
-          >
-            {workspaceSize.width} × {workspaceSize.height}
-          </span>
           <button
             type="button"
             onClick={() => setSettingsModal({ open: true, tab: 'display' })}
             title="Open Main Studio Settings"
-            className="px-3 py-1 text-xs font-semibold rounded-md border bg-[#312E81]/80 hover:bg-[#4C1D95]/88 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_2px_10px_rgba(49,46,129,0.45)] transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1.5"
+            className="px-3 py-1 text-xs font-semibold rounded-md border bg-studio-sec/80 hover:bg-studio-sec-hover/88 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_2px_10px_var(--t-glow-2)] transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1.5"
           >
             <Settings className="w-3.5 h-3.5" />
             <span>Settings</span>
@@ -3916,6 +5715,11 @@ export default function App() {
         fadeAudioOnFtb={audioMasterSettings.fadeAudioOnFtb}
         mainStreamState={mainStreamState}
         verticalStreamState={verticalStreamState}
+        previewColor={studioPreferences.previewColor}
+        outputColor={studioPreferences.outputColor}
+        outputAspectRatio={studioPreferences.outputAspectRatio}
+        outputResolutionLabel={outputResolutionLabel}
+        hideCursor={studioPreferences.hideCursor}
       />
 
       {/* LOWER DECK: INPUT CARDS + RIGHT STUDIO TOOLS DOCK ABOVE FULL-WIDTH BOTTOM PANEL */}
@@ -4030,6 +5834,23 @@ export default function App() {
             setIsExternalFullscreen(false);
             setIsExternalOpen((o) => !o);
           }}
+          ndiEnabled={studioPreferences.ndiEnabled}
+          srtEnabled={studioPreferences.srtEnabled}
+          ndiOutput1Enabled={studioPreferences.ndiOutput1Enabled ?? true}
+          ndiOutput2Enabled={studioPreferences.ndiOutput2Enabled ?? false}
+          output1Source={studioPreferences.output1Source}
+          output2Source={studioPreferences.output2Source}
+          srtPort={studioPreferences.srtPort}
+          srtMode={studioPreferences.srtMode ?? 'listener'}
+          ndiSrtStatus={ndiSrtStatus}
+          onToggleNdi={handleToggleNdi}
+          onUpdateNdiPrefs={(patch) =>
+            setStudioPreferences((prev) => ({ ...prev, ...patch }))
+          }
+          onOpenOutputsSettings={() => setSettingsModal({ open: true, tab: 'outputs' })}
+          onToggleInputSubtitles={handleToggleInputSubtitles}
+          onSelectVideoSubtitleTrack={handleSelectVideoSubtitleTrack}
+          onSelectVideoAudioTrack={handleSelectVideoAudioTrack}
           isBibleActive={isBibleLiveOn}
           isBibleWindowOpen={bibleWindow.open && !bibleWindow.minimized}
           bibleLabel={
@@ -4050,8 +5871,11 @@ export default function App() {
           onToggleSongsLive={handleToggleSongsLive}
           systemPerformance={{
             ...perfState,
-            resolution: streamConfig.resolution,
+            resolution: studioPreferences.outputSize,
           }}
+          previewColor={studioPreferences.previewColor}
+          outputColor={studioPreferences.outputColor}
+          inputSize={studioPreferences.inputSize}
           rightDock={
             <StudioDock
               isOpen={dockOpen}
@@ -4184,6 +6008,15 @@ export default function App() {
           showToast(`Created title: ${name}`);
         }}
         onSendToOverlay1={(id) => handleAssignAndToggleOverlay(id, 1)}
+        graphicPresets={graphicPresets}
+        onSaveGraphicPreset={(preset) => {
+          setGraphicPresets((prev) => [preset, ...prev]);
+          showToast(`Saved template: ${preset.name}`);
+        }}
+        onDeleteGraphicPreset={(id) => {
+          setGraphicPresets((prev) => prev.filter((g) => g.id !== id));
+        }}
+        onTriggerGraphicLive={handleTriggerGraphicLive}
       />
 
       <StudioSettingsModal
@@ -4252,8 +6085,33 @@ export default function App() {
           setStingerConfig(INITIAL_STINGER_CONFIG);
           setIsProductionRunning(false);
           setProductionSeconds(0);
+          try {
+            localStorage.removeItem(INPUTS_AUTOSAVE_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
           showToast('Studio reset to factory defaults');
         }}
+        remoteClientsCount={remoteClientsCount}
+        ndiSrtStatus={ndiSrtStatus}
+      />
+
+      <StageMonitorModal
+        open={stageMonitorOpen}
+        onClose={() => setStageMonitorOpen(false)}
+        systemTimeStr={systemTimeStr}
+        productionSeconds={productionSeconds}
+        isProductionRunning={isProductionRunning}
+        isStreaming={isStreaming}
+        isRecording={isRecording}
+        programInputName={programInput ? `${programInput.number}. ${programInput.name}` : 'None'}
+        bibleDisplay={bibleState}
+        songsDisplay={songsState}
+        nextPreview={stageNextPreview}
+        onPrevSlide={() => handleStepActivePresentation(-1)}
+        onNextSlide={() => handleStepActivePresentation(1)}
+        onHideLive={handleHideLiveGraphics}
+        hideCursor={studioPreferences.hideCursor}
       />
 
       <ExternalOutputModal
@@ -4307,7 +6165,7 @@ export default function App() {
 
       {/* Non-blocking Broadcast Toast */}
       {toast && (
-        <div className="fixed bottom-4 right-4 z-50 px-4 py-2.5 bg-zinc-900/95 backdrop-blur-md border border-[#8B5CF6]/50 text-xs font-medium text-white rounded-xl shadow-xl">
+        <div className="fixed bottom-4 right-4 z-50 px-4 py-2.5 bg-zinc-900/95 backdrop-blur-md border border-studio-pri/50 text-xs font-medium text-white rounded-xl shadow-xl">
           {toast}
         </div>
       )}
@@ -4353,19 +6211,63 @@ export default function App() {
         onShowToast={showToast}
       />
 
+      <ServiceRunSheetWindow
+        open={runSheetWindow.open}
+        minimized={runSheetWindow.minimized}
+        onMinimize={() => setRunSheetWindow((w) => ({ ...w, minimized: true }))}
+        onClose={() => setRunSheetWindow({ open: false, minimized: false })}
+        onFocus={() => setFocusedFloatingWindow('runsheet')}
+        zIndex={focusedFloatingWindow === 'runsheet' ? 46 : 44}
+        isFocused={focusedFloatingWindow === 'runsheet'}
+        cues={serviceCues}
+        activeCueIndex={activeCueIndex}
+        inputs={inputs}
+        songs={songsLibrary}
+        currentBibleScripture={bibleState.scripture}
+        graphicPresets={graphicPresets}
+        onTriggerCue={handleTriggerServiceCue}
+        onStepCue={handleStepServiceCue}
+        onAddCue={(cue) => {
+          setServiceCues((prev) => [
+            ...prev,
+            { ...cue, id: `cue-${Date.now()}-${Math.floor(Math.random() * 1000)}` },
+          ]);
+          showToast(`Added to Run Sheet: ${cue.title}`);
+        }}
+        onMoveCue={(index, delta) => {
+          setServiceCues((prev) => {
+            const target = index + delta;
+            if (target < 0 || target >= prev.length) return prev;
+            const next = [...prev];
+            const [item] = next.splice(index, 1);
+            next.splice(target, 0, item);
+            return next;
+          });
+        }}
+        onRemoveCue={(id) => {
+          setServiceCues((prev) => prev.filter((c) => c.id !== id));
+        }}
+        onClearCues={() => {
+          setServiceCues([]);
+          setActiveCueIndex(-1);
+        }}
+        onHideAllGraphics={handleHideLiveGraphics}
+      />
+
       {/* Minimized Floating Window Restore Bar */}
       {((bibleWindow.open && bibleWindow.minimized) ||
-        (songsWindow.open && songsWindow.minimized)) && (
+        (songsWindow.open && songsWindow.minimized) ||
+        (runSheetWindow.open && runSheetWindow.minimized)) && (
         <div className="fixed bottom-3 left-3 z-[47] flex items-center gap-2">
           {bibleWindow.open && bibleWindow.minimized && (
-            <div className="flex items-center rounded-lg bg-[#161B33]/95 border border-[#8B5CF6]/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
+            <div className="flex items-center rounded-lg bg-studio-card/95 border border-studio-pri/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
               <button
                 type="button"
                 onClick={openBibleWindow}
                 title="Restore Bible Scripture Studio"
-                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#312E81]/80 flex items-center gap-1.5 transition-colors"
+                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-studio-sec/80 flex items-center gap-1.5 transition-colors"
               >
-                <BookOpen className="w-3.5 h-3.5 text-[#A78BFA]" />
+                <BookOpen className="w-3.5 h-3.5 text-studio-pri-hi" />
                 <span>Bible Studio</span>
               </button>
               <button
@@ -4381,14 +6283,14 @@ export default function App() {
           )}
 
           {songsWindow.open && songsWindow.minimized && (
-            <div className="flex items-center rounded-lg bg-[#161B33]/95 border border-[#8B5CF6]/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
+            <div className="flex items-center rounded-lg bg-studio-card/95 border border-studio-pri/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
               <button
                 type="button"
                 onClick={openSongsWindow}
                 title="Restore Songs & Lyrics Studio"
-                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#312E81]/80 flex items-center gap-1.5 transition-colors"
+                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-studio-sec/80 flex items-center gap-1.5 transition-colors"
               >
-                <Music className="w-3.5 h-3.5 text-[#A78BFA]" />
+                <Music className="w-3.5 h-3.5 text-studio-pri-hi" />
                 <span>Songs & Lyrics</span>
               </button>
               <button
@@ -4396,6 +6298,29 @@ export default function App() {
                 onClick={() => setSongsWindow({ open: false, minimized: false })}
                 title="Close Songs & Lyrics Studio"
                 aria-label="Close Songs & Lyrics Studio"
+                className="px-1.5 py-1.5 text-zinc-400 hover:text-white hover:bg-rose-600/80 border-l border-white/10 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {runSheetWindow.open && runSheetWindow.minimized && (
+            <div className="flex items-center rounded-lg bg-studio-card/95 border border-studio-pri/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
+              <button
+                type="button"
+                onClick={openRunSheetWindow}
+                title="Restore Service Run Sheet"
+                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-studio-sec/80 flex items-center gap-1.5 transition-colors"
+              >
+                <ListOrdered className="w-3.5 h-3.5 text-studio-pri-hi" />
+                <span>Run Sheet</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRunSheetWindow({ open: false, minimized: false })}
+                title="Close Service Run Sheet"
+                aria-label="Close Service Run Sheet"
                 className="px-1.5 py-1.5 text-zinc-400 hover:text-white hover:bg-rose-600/80 border-l border-white/10 transition-colors"
               >
                 <X className="w-3.5 h-3.5" />

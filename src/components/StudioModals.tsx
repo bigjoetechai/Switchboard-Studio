@@ -26,6 +26,9 @@ import {
   ChevronDown,
   Plus,
   ExternalLink,
+  Copy,
+  Check,
+  Wifi,
 } from 'lucide-react';
 import {
   AudioBusId,
@@ -38,6 +41,7 @@ import {
   RecordingResolution,
   RecordingType,
   ReplayClip,
+  SavedGraphicPreset,
   ShortcutBinding,
   StingerConfig,
   StreamConnectionState,
@@ -60,6 +64,7 @@ import {
   VIDEO_RESOLUTIONS,
   inputHasAudio,
 } from '../data/initialStudio';
+import { INITIAL_NDI_SRT_STATUS, NdiSrtRuntimeStatus } from '../engine/ndiOutputEngine';
 import { drawTitleGraphic } from '../engine/videoCompositor';
 
 /* ============================================================================
@@ -120,7 +125,7 @@ const EditableBitrateCombobox: React.FC<EditableBitrateComboboxProps> = ({
               onChange(clamped);
             }
           }}
-          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono-tabular bg-[#0F172A] border border-white/10 rounded-l-md text-white disabled:opacity-45 focus:outline-none focus:border-[#8B5CF6]"
+          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono-tabular bg-studio-bg border border-white/10 rounded-l-md text-white disabled:opacity-45 focus:outline-none focus:border-studio-pri"
         />
         <button
           type="button"
@@ -128,13 +133,13 @@ const EditableBitrateCombobox: React.FC<EditableBitrateComboboxProps> = ({
           onClick={() => setOpen((o) => !o)}
           title="Select Video Bitrate Preset"
           aria-label="Select Video Bitrate Preset"
-          className="px-2 bg-zinc-900/90 hover:bg-[#312E81]/75 disabled:opacity-45 text-zinc-300 hover:text-white border-y border-r border-white/10 hover:border-[#8B5CF6]/50 rounded-r-md flex items-center justify-center transition-colors shrink-0"
+          className="px-2 bg-zinc-900/90 hover:bg-studio-sec/75 disabled:opacity-45 text-zinc-300 hover:text-white border-y border-r border-white/10 hover:border-studio-pri/50 rounded-r-md flex items-center justify-center transition-colors shrink-0"
         >
           <ChevronDown className="w-3.5 h-3.5" />
         </button>
       </div>
       {open && !disabled && (
-        <div className="absolute left-0 right-0 top-full mt-1 max-h-44 overflow-y-auto studio-scroll z-50 bg-[#161B33]/98 backdrop-blur-xl border border-white/15 rounded-lg shadow-[0_14px_36px_rgba(0,0,0,0.85)] py-1">
+        <div className="absolute left-0 right-0 top-full mt-1 max-h-44 overflow-y-auto studio-scroll z-50 bg-studio-card/98 backdrop-blur-xl border border-white/15 rounded-lg shadow-[0_14px_36px_rgba(0,0,0,0.85)] py-1">
           {VIDEO_BITRATE_PRESETS.map((preset) => {
             const selected = value === preset.value;
             return (
@@ -148,8 +153,8 @@ const EditableBitrateCombobox: React.FC<EditableBitrateComboboxProps> = ({
                 }}
                 className={`w-full px-2.5 py-1.5 text-left text-[11px] font-mono-tabular transition-colors ${
                   selected
-                    ? 'bg-[#312E81]/80 text-white'
-                    : 'text-zinc-200 hover:bg-[#312E81]/55 hover:text-white'
+                    ? 'bg-studio-sec/80 text-white'
+                    : 'text-zinc-200 hover:bg-studio-sec/55 hover:text-white'
                 }`}
               >
                 {preset.label}
@@ -197,10 +202,10 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-[#161B33]/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
-        <div className="flex items-center justify-between px-4 py-3 bg-[#1E1B4B] border-b border-white/[0.08]">
+      <div className="w-full max-w-2xl bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+        <div className="flex items-center justify-between px-4 py-3 bg-studio-elev border-b border-white/[0.08]">
           <div className="flex items-center gap-2">
-            <RotateCcw className="w-4 h-4 text-[#A78BFA]" />
+            <RotateCcw className="w-4 h-4 text-studio-pri-hi" />
             <h2 className="text-base font-display font-semibold text-white">
               Instant Replay & Slow-Motion Engine
             </h2>
@@ -208,7 +213,7 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-zinc-400 hover:text-white rounded-lg hover:bg-[#312E81]/70 transition-colors"
+            className="p-1 text-zinc-400 hover:text-white rounded-lg hover:bg-studio-sec/70 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -216,12 +221,12 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
 
         <div className="p-4 space-y-4">
           {/* Rolling Ring Buffer Status */}
-          <div className="p-3 bg-[#0F172A] border border-white/[0.08] rounded-lg flex flex-wrap items-center justify-between gap-3">
+          <div className="p-3 bg-studio-bg border border-white/[0.08] rounded-lg flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-xs font-semibold text-white">
                 Rolling Program Ring Buffer
               </div>
-              <div className="text-xs font-mono-tabular text-[#A78BFA] mt-0.5">
+              <div className="text-xs font-mono-tabular text-studio-pri-hi mt-0.5">
                 {bufferedSec}s captured · {bufferFrameCount} frames @ {bufferFps}fps
               </div>
             </div>
@@ -233,7 +238,7 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
                   type="button"
                   disabled={bufferFrameCount < 5}
                   onClick={() => onCaptureClip(sec)}
-                  className="px-3 py-1.5 text-xs font-semibold bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md disabled:opacity-40 text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded transition-all"
+                  className="px-3 py-1.5 text-xs font-semibold bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md disabled:opacity-40 text-white border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded transition-all"
                 >
                   Mark Last {sec}s
                 </button>
@@ -252,8 +257,8 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
                   onClick={() => setSpeed(sp)}
                   className={`px-2.5 py-1 text-xs font-mono-tabular rounded border transition-all ${
                     speed === sp
-                      ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                      : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                      ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                      : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                   }`}
                 >
                   {sp}x
@@ -263,7 +268,7 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
                 <button
                   type="button"
                   onClick={onStopReplay}
-                  className="ml-2 px-3 py-1 text-xs font-semibold bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded flex items-center gap-1 transition-all"
+                  className="ml-2 px-3 py-1 text-xs font-semibold bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded flex items-center gap-1 transition-all"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   Stop Replay
@@ -275,15 +280,15 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
           {/* Saved Clips */}
           <div className="space-y-2 max-h-64 overflow-y-auto studio-scroll">
             {clips.length === 0 ? (
-              <div className="py-8 text-center text-xs text-zinc-400 bg-[#0F172A] border border-white/[0.08] rounded-lg">
+              <div className="py-8 text-center text-xs text-zinc-400 bg-studio-bg border border-white/[0.08] rounded-lg">
                 No replay clips marked yet. Let the Program output run for a few seconds and click{' '}
-                <span className="text-[#A78BFA] font-medium">Mark Last 5s</span>.
+                <span className="text-studio-pri-hi font-medium">Mark Last 5s</span>.
               </div>
             ) : (
               clips.map((clip) => (
                 <div
                   key={clip.id}
-                  className="p-2.5 bg-[#0F172A] border border-white/[0.08] rounded-lg flex items-center justify-between gap-3"
+                  className="p-2.5 bg-studio-bg border border-white/[0.08] rounded-lg flex items-center justify-between gap-3"
                 >
                   <div>
                     <div className="text-xs font-semibold text-white">{clip.label}</div>
@@ -298,7 +303,7 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
                         onPlayClip(clip.id, speed);
                         onClose();
                       }}
-                      className="px-3 py-1.5 text-xs font-semibold bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded flex items-center gap-1 transition-all"
+                      className="px-3 py-1.5 text-xs font-semibold bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded flex items-center gap-1 transition-all"
                     >
                       <Play className="w-3 h-3 fill-current" />
                       <span>Play ({speed}x)</span>
@@ -306,7 +311,7 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
                     <button
                       type="button"
                       onClick={() => onDeleteClip(clip.id)}
-                      className="p-1.5 text-zinc-400 hover:text-white rounded border border-transparent hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 transition-all"
+                      className="p-1.5 text-zinc-400 hover:text-white rounded border border-transparent hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 transition-all"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -331,6 +336,10 @@ interface TitleDesignerModalProps {
   onUpdateTitle: (id: string, cfg: TitleConfig) => void;
   onCreateTitleInput: (name: string, cfg: TitleConfig) => void;
   onSendToOverlay1: (id: string) => void;
+  graphicPresets?: SavedGraphicPreset[];
+  onSaveGraphicPreset?: (preset: SavedGraphicPreset) => void;
+  onDeleteGraphicPreset?: (id: string) => void;
+  onTriggerGraphicLive?: (cfg: TitleConfig, label: string) => void;
 }
 
 export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
@@ -340,8 +349,13 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
   onUpdateTitle,
   onCreateTitleInput,
   onSendToOverlay1,
+  graphicPresets = [],
+  onSaveGraphicPreset,
+  onDeleteGraphicPreset,
+  onTriggerGraphicLive,
 }) => {
   const [selectedId, setSelectedId] = useState<string>(titleInputs[0]?.id ?? '');
+  const [presetLabel, setPresetLabel] = useState<string>('');
   const [draft, setDraft] = useState<TitleConfig>({
     template: 'lower-third-news',
     headline: 'LIVE STUDIO UPDATE',
@@ -397,22 +411,22 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl bg-[#161B33]/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
-        <div className="flex items-center justify-between px-5 py-3.5 bg-[#1E1B4B] border-b border-white/[0.08]">
+      <div className="w-full max-w-3xl bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+        <div className="flex items-center justify-between px-5 py-3.5 bg-studio-elev border-b border-white/[0.08]">
           <div className="flex items-center gap-2">
-            <Type className="w-4 h-4 text-[#A78BFA]" />
+            <Type className="w-4 h-4 text-studio-pri-hi" />
             <h2 className="text-base font-display font-semibold text-white">
               GT Title & Lower-Third Designer
             </h2>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-[#312E81]/70 transition-colors">
+          <button type="button" onClick={onClose} className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-studio-sec/70 transition-colors">
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-5 grid grid-cols-1 md:grid-cols-[1.2fr_1fr] gap-4">
           <div className="space-y-3">
-            <div className="aspect-video bg-[#0F172A] border border-white/10 rounded-lg overflow-hidden">
+            <div className="aspect-video bg-studio-bg border border-white/10 rounded-lg overflow-hidden">
               <canvas ref={previewCanvasRef} width={640} height={360} className="w-full h-full block" />
             </div>
 
@@ -420,7 +434,7 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
               <select
                 value={selectedId}
                 onChange={(e) => setSelectedId(e.target.value)}
-                className="flex-1 px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="flex-1 px-2.5 py-1.5 text-xs bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               >
                 {titleInputs.map((ti) => (
                   <option key={ti.id} value={ti.id}>
@@ -436,12 +450,101 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
                     onUpdateTitle(selectedId, draft);
                     onSendToOverlay1(selectedId);
                     onClose();
+                  } else if (onTriggerGraphicLive) {
+                    onTriggerGraphicLive(draft, draft.headline || 'Graphic');
+                    onClose();
                   }
                 }}
-                className="px-3 py-1.5 text-xs font-semibold bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-md whitespace-nowrap transition-all"
+                className="px-3 py-1.5 text-xs font-semibold bg-studio-sec/75 hover:bg-studio-sec-hover/85 text-white border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-md whitespace-nowrap transition-all"
               >
                 Apply & Toggle OVL 1
               </button>
+            </div>
+
+            {/* 1-Click Saved Lower-Third & Ticker Templates */}
+            <div className="p-2.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-zinc-200">
+                  Lower-Third &amp; Ticker Templates
+                </span>
+                {onSaveGraphicPreset && (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={presetLabel}
+                      onChange={(e) => setPresetLabel(e.target.value)}
+                      placeholder="Template name..."
+                      className="w-32 px-2 py-0.5 text-[10.5px] bg-studio-card border border-white/10 rounded text-white focus:outline-none focus:border-studio-pri"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const name =
+                          presetLabel.trim() ||
+                          `${draft.template === 'ticker' ? 'Ticker' : 'Lower Third'} · ${draft.headline.slice(0, 18)}`;
+                        onSaveGraphicPreset({
+                          id: `gfx-${Date.now()}`,
+                          name,
+                          category:
+                            draft.template === 'ticker'
+                              ? 'ticker'
+                              : draft.template.startsWith('lower-third')
+                              ? 'lower-third'
+                              : 'other',
+                          config: { ...draft },
+                        });
+                        setPresetLabel('');
+                      }}
+                      className="px-2 py-0.5 text-[10.5px] rounded bg-studio-sec hover:bg-studio-sec-hover text-white border border-studio-pri/50 whitespace-nowrap"
+                    >
+                      Save Template
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="max-h-[126px] overflow-y-auto studio-scroll space-y-1">
+                {graphicPresets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-studio-card/85 border border-white/[0.06] hover:border-studio-pri/45 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...preset.config })}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <div className="text-[11px] text-white truncate">{preset.name}</div>
+                      <div className="text-[10px] text-zinc-400 truncate">
+                        {preset.config.headline} — {preset.config.subtitle}
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onTriggerGraphicLive && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraft({ ...preset.config });
+                            onTriggerGraphicLive(preset.config, preset.name);
+                          }}
+                          className="px-2 py-0.5 text-[10px] rounded bg-studio-sec hover:bg-studio-sec-hover text-white border border-studio-pri/50"
+                        >
+                          On Air
+                        </button>
+                      )}
+                      {onDeleteGraphicPreset && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteGraphicPreset(preset.id)}
+                          title="Delete template"
+                          className="p-0.5 text-zinc-400 hover:text-rose-400 rounded"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -451,7 +554,7 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
               <select
                 value={draft.template}
                 onChange={(e) => setDraft({ ...draft, template: e.target.value as TitleTemplate })}
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               >
                 <option value="lower-third-news">News Lower Third</option>
                 <option value="lower-third-modern">Modern Lower Third</option>
@@ -469,7 +572,7 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
                 type="text"
                 value={draft.headline}
                 onChange={(e) => setDraft({ ...draft, headline: e.target.value })}
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               />
             </div>
 
@@ -479,7 +582,7 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
                 type="text"
                 value={draft.subtitle}
                 onChange={(e) => setDraft({ ...draft, subtitle: e.target.value })}
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               />
             </div>
 
@@ -492,13 +595,13 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
                       type="text"
                       value={draft.homeTeam || 'HOME'}
                       onChange={(e) => setDraft({ ...draft, homeTeam: e.target.value })}
-                      className="w-2/3 px-2 py-1 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white"
+                      className="w-2/3 px-2 py-1 text-xs bg-studio-bg border border-white/10 rounded-md text-white"
                     />
                     <input
                       type="number"
                       value={draft.homeScore ?? 0}
                       onChange={(e) => setDraft({ ...draft, homeScore: parseInt(e.target.value, 10) || 0 })}
-                      className="w-1/3 px-2 py-1 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white"
+                      className="w-1/3 px-2 py-1 text-xs bg-studio-bg border border-white/10 rounded-md text-white"
                     />
                   </div>
                 </div>
@@ -509,13 +612,13 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
                       type="text"
                       value={draft.awayTeam || 'AWAY'}
                       onChange={(e) => setDraft({ ...draft, awayTeam: e.target.value })}
-                      className="w-2/3 px-2 py-1 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white"
+                      className="w-2/3 px-2 py-1 text-xs bg-studio-bg border border-white/10 rounded-md text-white"
                     />
                     <input
                       type="number"
                       value={draft.awayScore ?? 0}
                       onChange={(e) => setDraft({ ...draft, awayScore: parseInt(e.target.value, 10) || 0 })}
-                      className="w-1/3 px-2 py-1 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white"
+                      className="w-1/3 px-2 py-1 text-xs bg-studio-bg border border-white/10 rounded-md text-white"
                     />
                   </div>
                 </div>
@@ -529,7 +632,7 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
                   type="color"
                   value={draft.accentColor}
                   onChange={(e) => setDraft({ ...draft, accentColor: e.target.value })}
-                  className="w-full h-8 bg-[#0F172A] border border-white/10 rounded-md cursor-pointer"
+                  className="w-full h-8 bg-studio-bg border border-white/10 rounded-md cursor-pointer"
                 />
               </div>
               <div>
@@ -538,7 +641,7 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
                   type="color"
                   value={draft.textColor}
                   onChange={(e) => setDraft({ ...draft, textColor: e.target.value })}
-                  className="w-full h-8 bg-[#0F172A] border border-white/10 rounded-md cursor-pointer"
+                  className="w-full h-8 bg-studio-bg border border-white/10 rounded-md cursor-pointer"
                 />
               </div>
             </div>
@@ -550,7 +653,7 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
                   onCreateTitleInput(`GFX · ${draft.headline.slice(0, 16) || 'Title'}`, draft);
                   onClose();
                 }}
-                className="px-3 py-1.5 text-xs font-medium bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-white border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-md transition-all"
+                className="px-3 py-1.5 text-xs font-medium bg-zinc-800 hover:bg-studio-sec/70 hover:backdrop-blur-md text-white border border-white/10 hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-md transition-all"
               >
                 Save as New Input
               </button>
@@ -560,7 +663,7 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
                   if (selectedId) onUpdateTitle(selectedId, draft);
                   onClose();
                 }}
-                className="px-4 py-1.5 text-xs font-semibold bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-md transition-all"
+                className="px-4 py-1.5 text-xs font-semibold bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-md transition-all"
               >
                 Update Selected
               </button>
@@ -586,10 +689,7 @@ export type StudioSettingsTab =
   | 'audio'
   | 'audio-outputs'
   | 'web-controller'
-  | 'tally'
   | 'shortcuts'
-  | 'activators'
-  | 'scripting'
   | 'alerts'
   | 'about';
 
@@ -604,10 +704,7 @@ const SETTINGS_MENU_ITEMS: { id: StudioSettingsTab; label: string }[] = [
   { id: 'audio', label: 'Audio' },
   { id: 'audio-outputs', label: 'Audio Outputs' },
   { id: 'web-controller', label: 'Web Controller' },
-  { id: 'tally', label: 'Tally Lights' },
   { id: 'shortcuts', label: 'Shortcuts' },
-  { id: 'activators', label: 'Activators' },
-  { id: 'scripting', label: 'Scripting' },
   { id: 'alerts', label: 'Alerts' },
   { id: 'about', label: 'About' },
 ];
@@ -664,6 +761,8 @@ interface StudioSettingsModalProps {
   onLoadPreset: (id: string) => void;
   onDeletePreset: (id: string) => void;
   onResetStudio: () => void;
+  remoteClientsCount?: number;
+  ndiSrtStatus?: NdiSrtRuntimeStatus;
 }
 
 export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
@@ -710,14 +809,15 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   onLoadPreset,
   onDeletePreset,
   onResetStudio,
+  remoteClientsCount = 0,
+  ndiSrtStatus = INITIAL_NDI_SRT_STATUS,
 }) => {
   const [tab, setTab] = useState<StudioSettingsTab>(initialTab);
   const [presetName, setPresetName] = useState('Main Show Layout');
   const [rebindingId, setRebindingId] = useState<string | null>(null);
-  const [newActEvent, setNewActEvent] = useState('Program Tally Active');
-  const [newActAction, setNewActAction] = useState('Send Tally Red LED');
-  const [newScriptName, setNewScriptName] = useState('');
-  const [newScriptCode, setNewScriptCode] = useState('SetTransition(Fade, 500)\nAutoTransition()');
+  const [copiedRemoteUrl, setCopiedRemoteUrl] = useState(false);
+  const [copiedNdiUrl, setCopiedNdiUrl] = useState(false);
+  const [copiedSrtUrl, setCopiedSrtUrl] = useState(false);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const patchPrefs = (patch: Partial<StudioPreferences>) => {
@@ -804,25 +904,30 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   };
 
   const selectClass =
-    'w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/15 rounded text-zinc-100 focus:outline-none focus:border-[#8B5CF6]';
+    'w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/15 rounded text-zinc-100 focus:outline-none focus:border-studio-pri';
   const inputClass =
-    'w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/15 rounded text-zinc-100 focus:outline-none focus:border-[#8B5CF6]';
-  const checkboxClass = 'w-3.5 h-3.5 accent-[#8B5CF6] rounded cursor-pointer';
+    'w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/15 rounded text-zinc-100 focus:outline-none focus:border-studio-pri';
+  const checkboxClass = 'w-3.5 h-3.5 accent-studio-pri rounded cursor-pointer';
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl h-[84vh] max-h-[680px] bg-[#161B33]/98 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.88)] flex flex-col">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-transparent flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-5xl h-[84vh] max-h-[680px] bg-studio-card border border-studio-pri/45 rounded-xl overflow-hidden shadow-[0_28px_80px_rgba(0,0,0,0.88),0_0_0_1px_var(--t-glow-2)] flex flex-col">
         {/* Modal Header */}
-        <div className="shrink-0 flex items-center justify-between px-4 py-2.5 bg-[#1E1B4B] border-b border-white/[0.08] gap-2">
+        <div className="shrink-0 flex items-center justify-between px-4 py-2.5 bg-studio-elev border-b border-white/[0.08] gap-2">
           <div className="flex items-center gap-2">
-            <Settings className="w-4 h-4 text-[#A78BFA]" />
+            <Settings className="w-4 h-4 text-studio-pri-hi" />
             <h2 className="text-sm font-display font-semibold text-white">Settings</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Settings"
-            className="p-1 text-zinc-400 hover:text-white rounded border border-transparent hover:bg-[#312E81]/70 hover:border-[#8B5CF6]/45 transition-all shrink-0"
+            className="p-1 text-zinc-400 hover:text-white rounded border border-transparent hover:bg-studio-sec/70 hover:border-studio-pri/45 transition-all shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -832,7 +937,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
           <nav
             aria-label="Settings Menu"
-            className="shrink-0 sm:w-[208px] bg-[#0F172A] border-b sm:border-b-0 sm:border-r border-white/[0.08] py-1 flex sm:flex-col items-stretch overflow-x-auto sm:overflow-y-auto studio-scroll"
+            className="shrink-0 sm:w-[208px] bg-studio-bg border-b sm:border-b-0 sm:border-r border-white/[0.08] py-1 flex sm:flex-col items-stretch overflow-x-auto sm:overflow-y-auto studio-scroll"
           >
             {SETTINGS_MENU_ITEMS.map((item) => {
               const isActive = tab === item.id;
@@ -843,7 +948,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   onClick={() => setTab(item.id)}
                   className={`px-4 py-[7px] text-[12px] text-left whitespace-nowrap transition-colors border-l-2 ${
                     isActive
-                      ? 'bg-[#312E81] text-white font-medium border-l-[#A78BFA]'
+                      ? 'bg-studio-sec text-white font-medium border-l-studio-pri-hi'
                       : 'border-l-transparent text-zinc-300 hover:bg-white/[0.05] hover:text-white'
                   }`}
                 >
@@ -853,7 +958,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             })}
           </nav>
 
-          <div className="flex-1 min-w-0 p-5 overflow-y-auto studio-scroll bg-[#161B33]">
+          <div className="flex-1 min-w-0 p-5 overflow-y-auto studio-scroll bg-studio-card">
             {/* 1. DISPLAY */}
             {tab === 'display' && (
               <div className="max-w-xl mx-auto space-y-3.5 text-xs">
@@ -866,6 +971,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                     }
                     className={selectClass}
                   >
+                    <option value="twitter-dark">Sky Black / Twitter (Default)</option>
                     <option value="bold-tech">Bold Tech (tweakcn)</option>
                     <option value="cosmic-night">Cosmic Night (tweakcn)</option>
                     <option value="cobalt-dark">Switchboard Cobalt Dark</option>
@@ -967,8 +1073,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                           onClick={() => patchPrefs({ fullscreenSlot: slot })}
                           className={`py-2 px-3 rounded border font-semibold transition-all ${
                             preferences.fullscreenSlot === slot
-                              ? 'bg-[#312E81] text-white border-[#8B5CF6]/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
-                              : 'bg-[#1E1B4B] text-zinc-300 border-white/10 hover:bg-[#312E81]/50 hover:text-white'
+                              ? 'bg-studio-sec text-white border-studio-pri/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                              : 'bg-studio-elev text-zinc-300 border-white/10 hover:bg-studio-sec/50 hover:text-white'
                           }`}
                         >
                           Fullscreen {slot}
@@ -1019,7 +1125,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                             onChange={(e) =>
                               patchPrefs({ [key]: parseInt(e.target.value, 10) || 0 })
                             }
-                            className="px-2 py-1 text-xs font-mono-tabular bg-[#0F172A] border border-white/15 rounded text-zinc-200 disabled:opacity-40"
+                            className="px-2 py-1 text-xs font-mono-tabular bg-studio-bg border border-white/15 rounded text-zinc-200 disabled:opacity-40"
                           />
                         ))}
                       </div>
@@ -1079,15 +1185,15 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                 </div>
 
                 {preferences.showAdvancedSettings && (
-                  <div className="pt-2 border-t border-[#8B5CF6]/25 grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
-                    <span className="sm:text-right text-[#A78BFA]">Safe Area Guides:</span>
+                  <div className="pt-2 border-t border-studio-pri/25 grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
+                    <span className="sm:text-right text-studio-pri-hi">Safe Area Guides:</span>
                     <div>
                       <button
                         type="button"
                         onClick={onToggleGuides}
                         className={`px-3 py-1.5 rounded border flex items-center gap-1.5 transition-all ${
                           showGuides
-                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                            ? 'bg-studio-sec/85 text-white border-studio-pri/60'
                             : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white'
                         }`}
                       >
@@ -1101,83 +1207,314 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             )}
 
             {/* 2. OUTPUTS / NDI / SRT (+ Vertical 9:16 Simulcast Output) */}
-            {tab === 'outputs' && (
-              <div className="space-y-4 text-xs">
-                <div className="p-3.5 bg-[#0F172A] border border-white/[0.08] rounded-lg space-y-3">
-                  <div className="font-semibold text-white">Studio Video Outputs, NDI &amp; SRT</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">Output 1 Source</label>
-                      <select
-                        value={preferences.output1Source}
-                        onChange={(e) =>
-                          patchPrefs({
-                            output1Source: e.target.value as StudioPreferences['output1Source'],
-                          })
-                        }
-                        className={selectClass}
+            {tab === 'outputs' && (() => {
+              const ndiReceiverUrl =
+                typeof window !== 'undefined' ? `${window.location.origin}/ndi` : '/ndi';
+              const srtHostDisplay =
+                preferences.srtMode === 'caller'
+                  ? preferences.srtHost || '127.0.0.1'
+                  : ndiSrtStatus.lanAddresses[0] || '0.0.0.0';
+              const srtPreviewUrl =
+                ndiSrtStatus.srtUrl ||
+                `srt://${srtHostDisplay}:${preferences.srtPort || 9000}?mode=${
+                  preferences.srtMode || 'listener'
+                }&latency=${(preferences.srtLatencyMs || 120) * 1000}`;
+
+              return (
+                <div className="space-y-4 text-xs">
+                  {/* Output 1 & Output 2 NDI Routing */}
+                  <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Wifi className="w-3.5 h-3.5 text-studio-pri-hi" />
+                        <span className="font-semibold text-white">Studio Video Outputs &amp; NDI Broadcast</span>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border ${
+                          ndiSrtStatus.ndiState === 'live'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                            : ndiSrtStatus.ndiState === 'connecting'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                            : ndiSrtStatus.ndiState === 'error'
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                            : 'bg-zinc-900 text-zinc-400 border-white/10'
+                        }`}
                       >
-                        <option value="Output">Program Output</option>
-                        <option value="Preview">Preview</option>
-                        <option value="MultiView">MultiView</option>
-                      </select>
+                        {ndiSrtStatus.ndiState === 'live'
+                          ? `NDI LIVE · ${ndiSrtStatus.receiverCount} RX · ${ndiSrtStatus.ndiBitrateKbps} kbps`
+                          : ndiSrtStatus.ndiMessage || 'NDI Standby'}
+                      </span>
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-zinc-400 mb-1">Output 2 Source</label>
-                      <select
-                        value={preferences.output2Source}
-                        onChange={(e) =>
-                          patchPrefs({
-                            output2Source: e.target.value as StudioPreferences['output2Source'],
-                          })
-                        }
-                        className={selectClass}
-                      >
-                        <option value="Preview">Preview</option>
-                        <option value="Output">Program Output</option>
-                        <option value="MultiView">MultiView</option>
-                      </select>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-2.5 rounded-md bg-zinc-950/75 border border-white/[0.07]">
+                      <label className="flex items-center gap-2 text-zinc-100 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={preferences.ndiEnabled}
+                          onChange={(e) => patchPrefs({ ndiEnabled: e.target.checked })}
+                          className={checkboxClass}
+                        />
+                        <span>Enable NDI Output Feed (Synced with bottom NDI toggle)</span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <a
+                          href="/ndi"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1 rounded bg-studio-sec/80 hover:bg-studio-sec-hover text-white border border-studio-pri/50 text-[11px] font-medium flex items-center gap-1 transition-colors"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Open NDI Receiver</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(ndiReceiverUrl).catch(() => {});
+                            setCopiedNdiUrl(true);
+                            window.setTimeout(() => setCopiedNdiUrl(false), 1800);
+                          }}
+                          className="px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-white/10 text-[11px] flex items-center gap-1 transition-colors"
+                        >
+                          {copiedNdiUrl ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedNdiUrl ? 'Copied' : 'Copy URL'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-2.5 rounded-md bg-zinc-950/60 border border-white/[0.06] space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-zinc-200">Output 1</span>
+                          <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={preferences.ndiOutput1Enabled ?? true}
+                              onChange={(e) => patchPrefs({ ndiOutput1Enabled: e.target.checked })}
+                              className={checkboxClass}
+                            />
+                            <span>NDI Ch 1</span>
+                          </label>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">Source</label>
+                          <select
+                            value={preferences.output1Source}
+                            onChange={(e) =>
+                              patchPrefs({
+                                output1Source: e.target.value as StudioPreferences['output1Source'],
+                              })
+                            }
+                            className={selectClass}
+                          >
+                            <option value="Output">Program Output</option>
+                            <option value="Preview">Preview</option>
+                            <option value="MultiView">MultiView</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">NDI Channel Name</label>
+                          <input
+                            type="text"
+                            value={preferences.ndiOutput1Name ?? 'Switchboard - Output 1 (PGM)'}
+                            onChange={(e) => patchPrefs({ ndiOutput1Name: e.target.value })}
+                            placeholder="Switchboard - Output 1 (PGM)"
+                            className="w-full px-2 py-1 text-xs bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="p-2.5 rounded-md bg-zinc-950/60 border border-white/[0.06] space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-zinc-200">Output 2</span>
+                          <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={preferences.ndiOutput2Enabled ?? false}
+                              onChange={(e) => patchPrefs({ ndiOutput2Enabled: e.target.checked })}
+                              className={checkboxClass}
+                            />
+                            <span>NDI Ch 2</span>
+                          </label>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">Source</label>
+                          <select
+                            value={preferences.output2Source}
+                            onChange={(e) =>
+                              patchPrefs({
+                                output2Source: e.target.value as StudioPreferences['output2Source'],
+                              })
+                            }
+                            className={selectClass}
+                          >
+                            <option value="Preview">Preview</option>
+                            <option value="Output">Program Output</option>
+                            <option value="MultiView">MultiView</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] text-zinc-400 mb-1">NDI Channel Name</label>
+                          <input
+                            type="text"
+                            value={preferences.ndiOutput2Name ?? 'Switchboard - Output 2 (PVW)'}
+                            onChange={(e) => patchPrefs({ ndiOutput2Name: e.target.value })}
+                            placeholder="Switchboard - Output 2 (PVW)"
+                            className="w-full px-2 py-1 text-xs bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                          />
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-5 pt-1">
-                    <label className="flex items-center gap-2 text-zinc-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={preferences.ndiEnabled}
-                        onChange={(e) => patchPrefs({ ndiEnabled: e.target.checked })}
-                        className={checkboxClass}
-                      />
-                      <span>Enable NDI Output Feed</span>
-                    </label>
-                    <label className="flex items-center gap-2 text-zinc-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={preferences.srtEnabled}
-                        onChange={(e) => patchPrefs({ srtEnabled: e.target.checked })}
-                        className={checkboxClass}
-                      />
-                      <span>Enable SRT Listener</span>
-                    </label>
-                    {preferences.srtEnabled && (
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-zinc-400">SRT Port:</span>
+
+                  {/* SRT Transport Output */}
+                  <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Radio className="w-3.5 h-3.5 text-studio-pri-hi" />
+                        <span className="font-semibold text-white">SRT Transport Output (MPEG-TS over UDP)</span>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border ${
+                          ndiSrtStatus.srtState === 'live'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                            : ndiSrtStatus.srtState === 'connecting'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                            : ndiSrtStatus.srtState === 'error'
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                            : 'bg-zinc-900 text-zinc-400 border-white/10'
+                        }`}
+                      >
+                        {ndiSrtStatus.srtState === 'live'
+                          ? `SRT LIVE · ${ndiSrtStatus.srtBitrateKbps} kbps`
+                          : ndiSrtStatus.srtMessage || 'SRT Standby'}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label className="flex items-center gap-2 text-zinc-100 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={preferences.srtEnabled}
+                          onChange={(e) => patchPrefs({ srtEnabled: e.target.checked })}
+                          className={checkboxClass}
+                        />
+                        <span>Enable SRT Output (Feeds Output 1 + Master Audio)</span>
+                      </label>
+                      {!ndiSrtStatus.srtSupported && (
+                        <span className="text-[10.5px] text-amber-400">
+                          SRT protocol unavailable in server FFmpeg build
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">SRT Mode</label>
+                        <select
+                          value={preferences.srtMode ?? 'listener'}
+                          onChange={(e) =>
+                            patchPrefs({ srtMode: e.target.value as 'listener' | 'caller' })
+                          }
+                          className={selectClass}
+                        >
+                          <option value="listener">Listener</option>
+                          <option value="caller">Caller</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">Port</label>
                         <input
                           type="number"
+                          min={1024}
+                          max={65535}
                           value={preferences.srtPort}
                           onChange={(e) =>
-                            patchPrefs({ srtPort: parseInt(e.target.value, 10) || 9000 })
+                            patchPrefs({
+                              srtPort: Math.max(1024, Math.min(65535, parseInt(e.target.value, 10) || 9000)),
+                            })
                           }
-                          className="w-20 px-2 py-1 text-xs font-mono-tabular bg-zinc-900 border border-white/15 rounded text-white"
+                          className="w-full px-2 py-1 text-xs font-mono-tabular bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">Latency (ms)</label>
+                        <input
+                          type="number"
+                          min={20}
+                          max={4000}
+                          value={preferences.srtLatencyMs ?? 120}
+                          onChange={(e) =>
+                            patchPrefs({
+                              srtLatencyMs: Math.max(20, Math.min(4000, parseInt(e.target.value, 10) || 120)),
+                            })
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono-tabular bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">Bitrate (kbps)</label>
+                        <input
+                          type="number"
+                          min={1000}
+                          max={25000}
+                          step={500}
+                          value={preferences.srtBitrateKbps ?? 6000}
+                          onChange={(e) =>
+                            patchPrefs({
+                              srtBitrateKbps: Math.max(1000, Math.min(25000, parseInt(e.target.value, 10) || 6000)),
+                            })
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono-tabular bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                        />
+                      </div>
+                    </div>
+
+                    {(preferences.srtMode ?? 'listener') === 'caller' && (
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">
+                          Remote SRT Hostname or IP Address
+                        </label>
+                        <input
+                          type="text"
+                          value={preferences.srtHost ?? ''}
+                          onChange={(e) => patchPrefs({ srtHost: e.target.value })}
+                          placeholder="e.g. 192.168.1.50 or srt.example.com"
+                          className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
                         />
                       </div>
                     )}
+
+                    <div className="flex items-center gap-2 pt-1">
+                      <div className="flex-1 px-2.5 py-1.5 rounded bg-zinc-950 border border-white/10 font-mono-tabular text-[11px] text-studio-pri-hi truncate">
+                        {srtPreviewUrl}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(srtPreviewUrl).catch(() => {});
+                          setCopiedSrtUrl(true);
+                          window.setTimeout(() => setCopiedSrtUrl(false), 1800);
+                        }}
+                        className="px-2.5 py-1.5 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-white/10 text-[11px] flex items-center gap-1 shrink-0 transition-colors"
+                      >
+                        {copiedSrtUrl ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedSrtUrl ? 'Copied' : 'Copy SRT'}</span>
+                      </button>
+                    </div>
                   </div>
-                </div>
 
                 {/* Vertical 9:16 Simulcast Output */}
-                <div className="p-3.5 bg-[#0F172A] border border-white/[0.08] rounded-lg space-y-3">
+                <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
                   <div className="flex items-center gap-1.5 font-semibold text-white">
-                    <Smartphone className="w-3.5 h-3.5 text-[#A78BFA]" />
+                    <Smartphone className="w-3.5 h-3.5 text-studio-pri-hi" />
                     <span>Vertical 9:16 Simulcast Output</span>
                   </div>
 
@@ -1197,7 +1534,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                           }
                           className={`py-1.5 px-2 rounded border text-center transition-all ${
                             verticalConfig.platform === p
-                              ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                              ? 'bg-studio-sec/85 text-white border-studio-pri/60'
                               : 'bg-zinc-950 text-zinc-300 border-white/10 hover:text-white'
                           }`}
                         >
@@ -1222,7 +1559,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                                 : verticalConfig.sourceInputId || inputs[0]?.id || null,
                           })
                         }
-                        className="w-full py-1.5 px-2.5 rounded border bg-[#312E81]/70 text-white border-[#8B5CF6]/50 text-left"
+                        className="w-full py-1.5 px-2.5 rounded border bg-studio-sec/70 text-white border-studio-pri/50 text-left"
                       >
                         {verticalConfig.linkedToProgram ? 'Linked to Main Program' : 'Independent Scene'}
                       </button>
@@ -1341,7 +1678,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                         onClick={() => onUpdateVerticalConfig({ ...verticalConfig, fitMode: 'cover' })}
                         className={`px-2.5 py-1 rounded border text-[11px] ${
                           verticalConfig.fitMode === 'cover'
-                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                            ? 'bg-studio-sec/85 text-white border-studio-pri/60'
                             : 'bg-zinc-900 text-zinc-400 border-white/10'
                         }`}
                       >
@@ -1352,7 +1689,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                         onClick={() => onUpdateVerticalConfig({ ...verticalConfig, fitMode: 'contain' })}
                         className={`px-2.5 py-1 rounded border text-[11px] ${
                           verticalConfig.fitMode === 'contain'
-                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                            ? 'bg-studio-sec/85 text-white border-studio-pri/60'
                             : 'bg-zinc-900 text-zinc-400 border-white/10'
                         }`}
                       >
@@ -1364,8 +1701,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       onClick={onToggleVerticalStreaming}
                       className={`px-3.5 py-1.5 rounded border text-xs font-semibold flex items-center gap-1.5 transition-all ${
                         isVerticalStreaming || verticalStreamState === 'connecting'
-                          ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
-                          : 'bg-zinc-800 hover:bg-[#312E81]/75 text-white border-white/10'
+                          ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                          : 'bg-zinc-800 hover:bg-studio-sec/75 text-white border-white/10'
                       }`}
                     >
                       <Radio className="w-3.5 h-3.5" />
@@ -1380,12 +1717,13 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* 3. OPTIONS (General Options, Transitions, Stinger & Studio Presets) */}
             {tab === 'options' && (
               <div className="space-y-4 text-xs">
-                <div className="p-3.5 bg-[#0F172A] border border-white/[0.08] rounded-lg space-y-2.5">
+                <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-2.5">
                   <div className="font-semibold text-white">General Studio Options</div>
                   <div className="flex flex-wrap gap-4">
                     <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
@@ -1418,7 +1756,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="p-3.5 bg-[#0F172A] border border-white/[0.08] rounded-lg space-y-3">
+                <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-white">Default Transition &amp; Stinger</span>
                     <button
@@ -1426,7 +1764,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       onClick={onToggleGuides}
                       className={`px-2.5 py-1 rounded border flex items-center gap-1.5 transition-all ${
                         showGuides
-                          ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                          ? 'bg-studio-sec/85 text-white border-studio-pri/60'
                           : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white'
                       }`}
                     >
@@ -1446,7 +1784,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                             onClick={() => onChangeTransitionType(t)}
                             className={`py-1.5 px-1.5 rounded border text-[11px] capitalize transition-all ${
                               transitionType === t
-                                ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                                ? 'bg-studio-sec/85 text-white border-studio-pri/60'
                                 : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white'
                             }`}
                           >
@@ -1468,7 +1806,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                             onClick={() => onChangeTransitionDuration(ms)}
                             className={`py-1.5 rounded border font-mono-tabular transition-all ${
                               transitionDuration === ms
-                                ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                                ? 'bg-studio-sec/85 text-white border-studio-pri/60'
                                 : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white'
                             }`}
                           >
@@ -1479,7 +1817,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[11px] text-zinc-400 mb-1 flex items-center gap-1">
-                        <Sparkles className="w-3 h-3 text-[#A78BFA]" />
+                        <Sparkles className="w-3 h-3 text-studio-pri-hi" />
                         <span>Stinger Source Input</span>
                       </label>
                       <select
@@ -1501,7 +1839,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                 </div>
 
                 {/* Studio Presets */}
-                <div className="p-3.5 bg-[#0F172A] border border-white/[0.08] rounded-lg space-y-3">
+                <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
                   <div className="font-semibold text-white">Studio Presets</div>
                   <div className="flex items-center gap-2">
                     <input
@@ -1516,7 +1854,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       onClick={() => {
                         if (presetName.trim()) onSavePreset(presetName.trim());
                       }}
-                      className="px-3 py-1.5 text-xs font-semibold bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border border-[#8B5CF6]/60 rounded flex items-center gap-1.5 shrink-0 transition-all"
+                      className="px-3 py-1.5 text-xs font-semibold bg-studio-sec/85 hover:bg-studio-sec-hover text-white border border-studio-pri/60 rounded flex items-center gap-1.5 shrink-0 transition-all"
                     >
                       <Save className="w-3.5 h-3.5" />
                       <span>Save Preset</span>
@@ -1532,7 +1870,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       presets.map((p) => (
                         <div
                           key={p.id}
-                          className="flex items-center justify-between px-3 py-2 bg-[#161B33] border border-white/[0.07] rounded"
+                          className="flex items-center justify-between px-3 py-2 bg-studio-card border border-white/[0.07] rounded"
                         >
                           <div>
                             <div className="text-xs font-semibold text-white">{p.name}</div>
@@ -1547,7 +1885,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                                 onLoadPreset(p.id);
                                 onClose();
                               }}
-                              className="px-2.5 py-1 text-[11px] bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border border-[#8B5CF6]/55 rounded flex items-center gap-1"
+                              className="px-2.5 py-1 text-[11px] bg-studio-sec/85 hover:bg-studio-sec-hover text-white border border-studio-pri/55 rounded flex items-center gap-1"
                             >
                               <Upload className="w-3 h-3" />
                               Load
@@ -1803,7 +2141,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
                       <label className="sm:text-right text-zinc-300">Save Destination:</label>
-                      <div className="px-2.5 py-1.5 bg-[#0F172A] border border-white/10 rounded text-zinc-300">
+                      <div className="px-2.5 py-1.5 bg-studio-bg border border-white/10 rounded text-zinc-300">
                         {recordConfig.storageLabel}
                       </div>
                     </div>
@@ -1826,7 +2164,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                         onClose();
                         onOpenExternalOutput();
                       }}
-                      className="px-2.5 py-1 rounded border bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/60 flex items-center gap-1.5"
+                      className="px-2.5 py-1 rounded border bg-studio-sec/85 hover:bg-studio-sec-hover text-white border-studio-pri/60 flex items-center gap-1.5"
                     >
                       <ExternalLink className="w-3 h-3" />
                       <span>Open External Monitor</span>
@@ -1917,10 +2255,10 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             {/* 8. AUDIO */}
             {tab === 'audio' && (
               <div className="space-y-4 text-xs">
-                <div className="p-3.5 bg-[#0F172A] border border-white/[0.08] rounded-lg space-y-3">
+                <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-white">Master Audio Bus</span>
-                    <span className="font-mono-tabular text-[#A78BFA]">
+                    <span className="font-mono-tabular text-studio-pri-hi">
                       {masterMuted ? 'MUTED' : `${Math.round(masterVolume * 100)}%`}
                     </span>
                   </div>
@@ -1940,7 +2278,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       className={`px-3 py-1.5 rounded border flex items-center gap-1.5 transition-all ${
                         masterMuted
                           ? 'bg-rose-950/85 text-rose-200 border-rose-500/55'
-                          : 'bg-zinc-900 hover:bg-[#312E81]/70 text-zinc-200 hover:text-white border-white/10'
+                          : 'bg-zinc-900 hover:bg-studio-sec/70 text-zinc-200 hover:text-white border-white/10'
                       }`}
                     >
                       {masterMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
@@ -1958,7 +2296,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       }
                       className={`px-2.5 py-1.5 rounded border text-left flex items-center justify-between transition-all ${
                         audioMasterSettings.fadeAudioOnFtb
-                          ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/55'
+                          ? 'bg-studio-sec/80 text-white border-studio-pri/55'
                           : 'bg-zinc-900 text-zinc-400 border-white/10'
                       }`}
                     >
@@ -1977,7 +2315,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       }
                       className={`px-2.5 py-1.5 rounded border text-left flex items-center justify-between transition-all ${
                         audioMasterSettings.limiterEnabled
-                          ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/55'
+                          ? 'bg-studio-sec/80 text-white border-studio-pri/55'
                           : 'bg-zinc-900 text-zinc-400 border-white/10'
                       }`}
                     >
@@ -1996,7 +2334,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       }
                       className={`px-2.5 py-1.5 rounded border text-left flex items-center justify-between transition-all ${
                         audioMasterSettings.duckingEnabled
-                          ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/55'
+                          ? 'bg-studio-sec/80 text-white border-studio-pri/55'
                           : 'bg-zinc-900 text-zinc-400 border-white/10'
                       }`}
                     >
@@ -2008,7 +2346,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="p-3.5 bg-[#0F172A] border border-white/[0.08] rounded-lg space-y-3">
+                <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
                   <div className="font-semibold text-white">Audio Engine &amp; Devices</div>
                   <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
                     <label className="sm:text-right text-zinc-300">Sample Rate:</label>
@@ -2060,14 +2398,14 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             {/* 9. AUDIO OUTPUTS (Audio Buses A, B, C & D) */}
             {tab === 'audio-outputs' && (
               <div className="space-y-3 text-xs">
-                <div className="p-3 bg-[#0F172A] border border-white/[0.08] rounded-lg flex flex-wrap items-center justify-between gap-2">
+                <div className="p-3 bg-studio-bg border border-white/[0.08] rounded-lg flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-semibold text-white">
                       Audio Outputs — Auxiliary Buses A, B, C &amp; D
                     </div>
                     <div className="text-[11px] text-zinc-400 mt-0.5">
                       Enable, mix, mute, cue, and route Audio Buses A–D. Toggle{' '}
-                      <span className="text-[#A78BFA] font-mono-tabular">M</span> on a bus to pass it
+                      <span className="text-studio-pri-hi font-mono-tabular">M</span> on a bus to pass it
                       through the Master Bus.
                     </div>
                   </div>
@@ -2087,8 +2425,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                         key={busId}
                         className={`p-3 rounded-lg border transition-all space-y-2.5 ${
                           isEnabled
-                            ? 'bg-[#0F172A] border-[#8B5CF6]/30'
-                            : 'bg-[#0F172A]/55 border-white/[0.06] opacity-75'
+                            ? 'bg-studio-bg border-studio-pri/30'
+                            : 'bg-studio-bg/55 border-white/[0.06] opacity-75'
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2096,7 +2434,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                             <span
                               className={`px-2 py-0.5 text-[11px] font-mono-tabular rounded border ${
                                 isEnabled
-                                  ? 'bg-[#312E81]/85 text-[#A78BFA] border-[#8B5CF6]/60'
+                                  ? 'bg-studio-sec/85 text-studio-pri-hi border-studio-pri/60'
                                   : 'bg-zinc-900 text-zinc-500 border-white/10'
                               }`}
                             >
@@ -2114,7 +2452,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                               onClick={() => updateAudioBus(busId, { enabled: !isEnabled })}
                               className={`px-2.5 py-1 text-[10.5px] font-mono-tabular rounded border transition-all ${
                                 isEnabled
-                                  ? 'bg-[#312E81]/80 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/60'
+                                  ? 'bg-studio-sec/80 hover:bg-studio-sec-hover text-white border-studio-pri/60'
                                   : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
                               }`}
                             >
@@ -2128,7 +2466,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                               title={`Headphone Cue Bus ${busId}`}
                               className={`px-2 py-1 text-[10.5px] rounded border flex items-center gap-1 transition-all disabled:opacity-40 ${
                                 isEnabled && bus.pfl
-                                  ? 'bg-[#312E81]/85 text-[#A78BFA] border-[#8B5CF6]/65'
+                                  ? 'bg-studio-sec/85 text-studio-pri-hi border-studio-pri/65'
                                   : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
                               }`}
                             >
@@ -2144,7 +2482,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                               className={`px-2 py-1 text-[10.5px] rounded border flex items-center gap-1 transition-all disabled:opacity-40 ${
                                 isEnabled && bus.muted
                                   ? 'bg-rose-950/85 text-rose-200 border-rose-500/55'
-                                  : 'bg-zinc-900 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:text-white'
+                                  : 'bg-zinc-900 text-zinc-200 border-white/10 hover:bg-studio-sec/70 hover:text-white'
                               }`}
                             >
                               {bus.muted ? (
@@ -2164,7 +2502,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                               title={`Pass Bus ${busId} audio through Master Bus`}
                               className={`px-2.5 py-1 text-[10.5px] font-mono-tabular rounded border transition-all disabled:opacity-40 ${
                                 isEnabled && bus.sendToMaster
-                                  ? 'bg-[#312E81]/90 text-[#A78BFA] border-[#8B5CF6]/70'
+                                  ? 'bg-studio-sec/90 text-studio-pri-hi border-studio-pri/70'
                                   : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
                               }`}
                             >
@@ -2193,7 +2531,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                               disabled={!isEnabled}
                               onClick={() => updateAudioBus(busId, { volume: 1.0 })}
                               title="Reset to 0.0 dB"
-                              className="w-16 text-right text-[11px] font-mono-tabular text-[#A78BFA] hover:text-white disabled:opacity-40"
+                              className="w-16 text-right text-[11px] font-mono-tabular text-studio-pri-hi hover:text-white disabled:opacity-40"
                             >
                               {!isEnabled ? 'OFF' : bus.muted ? 'MUTED' : formatBusGainDb(bus.volume)}
                             </button>
@@ -2220,8 +2558,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                                   onClick={() => toggleInputToBus(inp.id, busId)}
                                   className={`px-2 py-0.5 text-[10px] rounded border transition-all disabled:opacity-40 ${
                                     routed
-                                      ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/65'
-                                      : 'bg-zinc-900/90 text-zinc-400 border-white/10 hover:text-white hover:border-[#8B5CF6]/40'
+                                      ? 'bg-studio-sec/85 text-white border-studio-pri/65'
+                                      : 'bg-zinc-900/90 text-zinc-400 border-white/10 hover:text-white hover:border-studio-pri/40'
                                   }`}
                                 >
                                   {String(inp.number).padStart(2, '0')} · {inp.name}
@@ -2240,8 +2578,16 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             {/* 10. WEB CONTROLLER */}
             {tab === 'web-controller' && (
               <div className="max-w-xl mx-auto space-y-3.5 text-xs">
-                <div className="font-semibold text-white pb-1 border-b border-white/[0.08]">
-                  Remote Web Controller
+                <div className="flex items-center justify-between pb-1 border-b border-white/[0.08]">
+                  <span className="font-semibold text-white">Remote Web Controller</span>
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-tabular text-studio-pri-hi">
+                    <Wifi className="w-3.5 h-3.5" />
+                    <span>
+                      {preferences.webControllerEnabled
+                        ? `${remoteClientsCount} Remote${remoteClientsCount === 1 ? '' : 's'} Connected`
+                        : 'Disabled'}
+                    </span>
+                  </span>
                 </div>
                 <label className="flex items-center gap-2.5 text-zinc-200 cursor-pointer">
                   <input
@@ -2254,22 +2600,38 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                 </label>
 
                 <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
-                  <label className="sm:text-right text-zinc-300">Controller Port:</label>
-                  <input
-                    type="number"
-                    disabled={!preferences.webControllerEnabled}
-                    value={preferences.webControllerPort}
-                    onChange={(e) =>
-                      patchPrefs({ webControllerPort: parseInt(e.target.value, 10) || 8088 })
-                    }
-                    className={`${inputClass} font-mono-tabular disabled:opacity-40`}
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
-                  <label className="sm:text-right text-zinc-300">Web Site Address:</label>
-                  <div className="px-2.5 py-1.5 bg-[#0F172A] border border-white/10 rounded font-mono-tabular text-[#A78BFA] truncate">
-                    {typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'}
+                  <label className="sm:text-right text-zinc-300">Mobile Remote URL:</label>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex-1 min-w-0 px-2.5 py-1.5 bg-studio-bg border border-white/10 rounded font-mono-tabular text-studio-pri-hi truncate">
+                      {typeof window !== 'undefined'
+                        ? `${window.location.origin}/remote`
+                        : 'http://localhost:3000/remote'}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!preferences.webControllerEnabled}
+                      onClick={() => {
+                        const url = `${window.location.origin}/remote`;
+                        void navigator.clipboard?.writeText(url);
+                        setCopiedRemoteUrl(true);
+                        window.setTimeout(() => setCopiedRemoteUrl(false), 1800);
+                      }}
+                      className="px-2.5 py-1.5 rounded border border-white/15 bg-zinc-900 hover:bg-studio-sec text-zinc-200 hover:text-white flex items-center gap-1 shrink-0 disabled:opacity-40"
+                    >
+                      {copiedRemoteUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedRemoteUrl ? 'Copied' : 'Copy'}</span>
+                    </button>
+                    <a
+                      href="/remote"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`px-2.5 py-1.5 rounded border border-studio-pri/60 bg-studio-sec hover:bg-studio-sec-hover text-white flex items-center gap-1 shrink-0 ${
+                        !preferences.webControllerEnabled ? 'pointer-events-none opacity-40' : ''
+                      }`}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open</span>
+                    </a>
                   </div>
                 </div>
 
@@ -2279,7 +2641,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                     type="password"
                     disabled={!preferences.webControllerEnabled}
                     value={preferences.webControllerPasscode}
-                    placeholder="Optional remote PIN..."
+                    placeholder="Optional remote PIN (verified on server)..."
                     onChange={(e) => patchPrefs({ webControllerPasscode: e.target.value })}
                     className={`${inputClass} disabled:opacity-40`}
                   />
@@ -2295,58 +2657,14 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       onChange={(e) => patchPrefs({ webControllerReadOnly: e.target.checked })}
                       className={checkboxClass}
                     />
-                    <span>Read-Only Tally &amp; Preview Mode</span>
+                    <span>Read-Only Tally &amp; Preview Mode (blocks remote control commands)</span>
                   </label>
                 </div>
-              </div>
-            )}
 
-            {/* 11. TALLY LIGHTS */}
-            {tab === 'tally' && (
-              <div className="max-w-xl mx-auto space-y-3.5 text-xs">
-                <div className="font-semibold text-white pb-1 border-b border-white/[0.08]">
-                  Tally Lights &amp; Camera Indicators
-                </div>
-                <label className="flex items-center gap-2.5 text-zinc-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={preferences.tallyEnabled}
-                    onChange={(e) => patchPrefs({ tallyEnabled: e.target.checked })}
-                    className={checkboxClass}
-                  />
-                  <span>Enable Program &amp; Preview Tally Signalling</span>
-                </label>
-
-                <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
-                  <label className="sm:text-right text-zinc-300">Tally Protocol:</label>
-                  <select
-                    disabled={!preferences.tallyEnabled}
-                    value={preferences.tallyProtocol}
-                    onChange={(e) =>
-                      patchPrefs({
-                        tallyProtocol: e.target.value as StudioPreferences['tallyProtocol'],
-                      })
-                    }
-                    className={`${selectClass} disabled:opacity-40`}
-                  >
-                    <option value="WebSocket">WebSocket Network Tally</option>
-                    <option value="TSL UMD 3.1">TSL UMD 3.1 (UDP)</option>
-                    <option value="Serial / USB">Serial / USB Hardware Box</option>
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
-                  <span />
-                  <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={preferences.tallyShowOnCards}
-                      onChange={(e) => patchPrefs({ tallyShowOnCards: e.target.checked })}
-                      className={checkboxClass}
-                    />
-                    <span>Highlight Active Program &amp; Preview Tally Borders on Input Cards</span>
-                  </label>
-                </div>
+                <p className="text-[11px] text-zinc-400 leading-relaxed pt-1">
+                  Open the Mobile Remote URL on any phone, tablet, or second browser tab to trigger
+                  Cut, Auto, FTB, Master Mute, Input switching, and Bible/Songs slides in real time.
+                </p>
               </div>
             )}
 
@@ -2360,7 +2678,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={onResetShortcuts}
-                    className="px-2.5 py-1 text-[11px] bg-zinc-800 hover:bg-[#312E81]/70 text-zinc-200 hover:text-white border border-white/10 rounded shrink-0 transition-all"
+                    className="px-2.5 py-1 text-[11px] bg-zinc-800 hover:bg-studio-sec/70 text-zinc-200 hover:text-white border border-white/10 rounded shrink-0 transition-all"
                   >
                     Reset Defaults
                   </button>
@@ -2371,7 +2689,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                     return (
                       <div
                         key={sc.id}
-                        className="flex items-center justify-between px-3 py-2 bg-[#0F172A] border border-white/[0.08] rounded-lg"
+                        className="flex items-center justify-between px-3 py-2 bg-studio-bg border border-white/[0.08] rounded-lg"
                       >
                         <div>
                           <div className="text-xs font-semibold text-white">{sc.label}</div>
@@ -2382,8 +2700,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                           onClick={() => setRebindingId(isRebinding ? null : sc.id)}
                           className={`px-2.5 py-1 text-xs font-mono-tabular rounded border transition-all ${
                             isRebinding
-                              ? 'bg-[#312E81]/85 text-white border-[#8B5CF6] ring-2 ring-[#8B5CF6]/40'
-                              : 'bg-zinc-900 border-white/15 text-[#A78BFA] hover:border-[#8B5CF6]/60 hover:text-white'
+                              ? 'bg-studio-sec/85 text-white border-studio-pri ring-2 ring-studio-pri/40'
+                              : 'bg-zinc-900 border-white/15 text-studio-pri-hi hover:border-studio-pri/60 hover:text-white'
                           }`}
                         >
                           {isRebinding ? 'Press key...' : sc.key.toUpperCase()}
@@ -2391,183 +2709,6 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       </div>
                     );
                   })}
-                </div>
-              </div>
-            )}
-
-            {/* 13. ACTIVATORS */}
-            {tab === 'activators' && (
-              <div className="space-y-3 text-xs">
-                <div className="font-semibold text-white pb-1 border-b border-white/[0.08]">
-                  Hardware &amp; Event Activators
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 p-2.5 bg-[#0F172A] border border-white/[0.08] rounded-lg">
-                  <select
-                    value={newActEvent}
-                    onChange={(e) => setNewActEvent(e.target.value)}
-                    className={selectClass}
-                  >
-                    <option value="Program Tally Active">Program Tally Active</option>
-                    <option value="Preview Tally Active">Preview Tally Active</option>
-                    <option value="Audio Peak > -3 dB">Audio Peak &gt; -3 dB</option>
-                    <option value="Stream Live Started">Stream Live Started</option>
-                    <option value="Fade To Black Active">Fade To Black Active</option>
-                  </select>
-                  <select
-                    value={newActAction}
-                    onChange={(e) => setNewActAction(e.target.value)}
-                    className={selectClass}
-                  >
-                    <option value="Send Tally Red LED">Send Tally Red LED</option>
-                    <option value="Send MIDI Note On">Send MIDI Note On</option>
-                    <option value="Mute Master Audio">Mute Master Audio</option>
-                    <option value="Auto-Start Local Recording">Auto-Start Local Recording</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      patchPrefs({
-                        activators: [
-                          ...preferences.activators,
-                          {
-                            id: `act-${Date.now()}`,
-                            event: newActEvent,
-                            inputLabel: 'Studio Global',
-                            action: newActAction,
-                            enabled: true,
-                          },
-                        ],
-                      })
-                    }
-                    className="px-3 py-1.5 rounded border bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/60 flex items-center gap-1 justify-center"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add</span>
-                  </button>
-                </div>
-
-                <div className="space-y-1.5">
-                  {preferences.activators.map((act) => (
-                    <div
-                      key={act.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2 bg-[#0F172A] border border-white/[0.08] rounded-lg"
-                    >
-                      <label className="flex items-center gap-2.5 cursor-pointer min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={act.enabled}
-                          onChange={() =>
-                            patchPrefs({
-                              activators: preferences.activators.map((a) =>
-                                a.id === act.id ? { ...a, enabled: !a.enabled } : a
-                              ),
-                            })
-                          }
-                          className={checkboxClass}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-zinc-100 font-medium truncate">
-                            {act.event} → <span className="text-[#A78BFA]">{act.action}</span>
-                          </div>
-                          <div className="text-[10.5px] text-zinc-500">{act.inputLabel}</div>
-                        </div>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          patchPrefs({
-                            activators: preferences.activators.filter((a) => a.id !== act.id),
-                          })
-                        }
-                        className="p-1 text-zinc-400 hover:text-white rounded hover:bg-white/10"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* 14. SCRIPTING */}
-            {tab === 'scripting' && (
-              <div className="space-y-3 text-xs">
-                <div className="font-semibold text-white pb-1 border-b border-white/[0.08]">
-                  Automation Scripts &amp; Macros
-                </div>
-
-                <div className="p-3 bg-[#0F172A] border border-white/[0.08] rounded-lg space-y-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={newScriptName}
-                      onChange={(e) => setNewScriptName(e.target.value)}
-                      placeholder="New script name..."
-                      className={inputClass}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!newScriptName.trim()) return;
-                        patchPrefs({
-                          scripts: [
-                            ...preferences.scripts,
-                            {
-                              id: `scr-${Date.now()}`,
-                              name: newScriptName.trim(),
-                              trigger: 'Manual',
-                              code: newScriptCode,
-                              enabled: true,
-                            },
-                          ],
-                        });
-                        setNewScriptName('');
-                      }}
-                      className="px-3 py-1.5 rounded border bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/60 flex items-center gap-1 shrink-0"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Script</span>
-                    </button>
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={newScriptCode}
-                    onChange={(e) => setNewScriptCode(e.target.value)}
-                    className={`${inputClass} font-mono-tabular text-[11px]`}
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  {preferences.scripts.map((scr) => (
-                    <div
-                      key={scr.id}
-                      className="p-3 bg-[#0F172A] border border-white/[0.08] rounded-lg space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-white">{scr.name}</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 border border-white/10 text-zinc-400">
-                            {scr.trigger}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            patchPrefs({
-                              scripts: preferences.scripts.filter((s) => s.id !== scr.id),
-                            })
-                          }
-                          className="p-1 text-zinc-400 hover:text-white rounded hover:bg-white/10"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <pre className="p-2 rounded bg-[#0F172A] border border-white/[0.06] text-[10.5px] font-mono-tabular text-[#A78BFA] overflow-x-auto">
-                        {scr.code}
-                      </pre>
-                    </div>
-                  ))}
                 </div>
               </div>
             )}
@@ -2643,11 +2784,11 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             {/* 16. ABOUT */}
             {tab === 'about' && (
               <div className="max-w-xl mx-auto space-y-4 text-xs">
-                <div className="p-4 bg-[#0F172A] border border-[#8B5CF6]/30 rounded-lg space-y-2">
+                <div className="p-4 bg-studio-bg border border-studio-pri/30 rounded-lg space-y-2">
                   <div className="text-sm font-display font-semibold text-white">
                     Switchboard — Live Production Studio
                   </div>
-                  <div className="text-[11px] text-[#A78BFA] font-mono-tabular">
+                  <div className="text-[11px] text-studio-pri-hi font-mono-tabular">
                     Broadcast Suite v2.4 · 16:9 + Vertical 9:16 Simulcast Engine
                   </div>
                   <p className="text-zinc-400 leading-relaxed">
@@ -2656,11 +2797,11 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
-                  <div className="p-3 bg-[#0F172A] border border-white/[0.08] rounded-lg">
+                  <div className="p-3 bg-studio-bg border border-white/[0.08] rounded-lg">
                     <div className="text-[10.5px] text-zinc-400">Active Inputs</div>
                     <div className="text-base font-mono-tabular text-white mt-0.5">{inputs.length}</div>
                   </div>
-                  <div className="p-3 bg-[#0F172A] border border-white/[0.08] rounded-lg">
+                  <div className="p-3 bg-studio-bg border border-white/[0.08] rounded-lg">
                     <div className="text-[10.5px] text-zinc-400">Saved Presets</div>
                     <div className="text-base font-mono-tabular text-white mt-0.5">{presets.length}</div>
                   </div>
@@ -2686,7 +2827,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
         {/* Bottom Reference-Style Footer Bar: Import / Export / Default | Show Advanced Settings | OK / Cancel */}
         <div className="shrink-0 bg-[#0A0C12] border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
           {/* Left Cluster aligned with sidebar */}
-          <div className="sm:w-[208px] px-2.5 py-2.5 bg-[#0F172A] sm:border-r border-white/[0.08] flex items-center gap-1.5">
+          <div className="sm:w-[208px] px-2.5 py-2.5 bg-studio-bg sm:border-r border-white/[0.08] flex items-center gap-1.5">
             <input
               ref={importFileInputRef}
               type="file"
@@ -2698,7 +2839,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
               type="button"
               onClick={() => importFileInputRef.current?.click()}
               title="Import Settings JSON"
-              className="flex-1 py-1.5 px-2 text-[11px] rounded bg-[#141822] hover:bg-[#312E81]/75 text-zinc-200 hover:text-white border border-white/10 hover:border-[#8B5CF6]/50 transition-all"
+              className="flex-1 py-1.5 px-2 text-[11px] rounded bg-[#141822] hover:bg-studio-sec/75 text-zinc-200 hover:text-white border border-white/10 hover:border-studio-pri/50 transition-all"
             >
               Import
             </button>
@@ -2706,7 +2847,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
               type="button"
               onClick={() => onExportSettingsJson?.()}
               title="Export Settings JSON"
-              className="flex-1 py-1.5 px-2 text-[11px] rounded bg-[#141822] hover:bg-[#312E81]/75 text-zinc-200 hover:text-white border border-white/10 hover:border-[#8B5CF6]/50 transition-all"
+              className="flex-1 py-1.5 px-2 text-[11px] rounded bg-[#141822] hover:bg-studio-sec/75 text-zinc-200 hover:text-white border border-white/10 hover:border-studio-pri/50 transition-all"
             >
               Export
             </button>
@@ -2714,7 +2855,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
               type="button"
               onClick={() => onResetPreferences?.()}
               title="Reset Settings to Defaults"
-              className="flex-1 py-1.5 px-2 text-[11px] rounded bg-[#141822] hover:bg-[#312E81]/75 text-zinc-200 hover:text-white border border-white/10 hover:border-[#8B5CF6]/50 transition-all"
+              className="flex-1 py-1.5 px-2 text-[11px] rounded bg-[#141822] hover:bg-studio-sec/75 text-zinc-200 hover:text-white border border-white/10 hover:border-studio-pri/50 transition-all"
             >
               Default
             </button>
@@ -2739,14 +2880,14 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   onSaveSettings();
                   onClose();
                 }}
-                className="min-w-[84px] px-4 py-1.5 rounded border bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-xs font-semibold transition-all"
+                className="min-w-[84px] px-4 py-1.5 rounded border bg-studio-sec/85 hover:bg-studio-sec-hover text-white border-studio-pri/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] text-xs font-semibold transition-all"
               >
                 OK
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="min-w-[84px] px-4 py-1.5 rounded bg-[#1E1B4B] hover:bg-zinc-800 border border-white/12 text-zinc-200 hover:text-white text-xs transition-all"
+                className="min-w-[84px] px-4 py-1.5 rounded bg-studio-elev hover:bg-zinc-800 border border-white/12 text-zinc-200 hover:text-white text-xs transition-all"
               >
                 Cancel
               </button>
@@ -2853,7 +2994,7 @@ export const ExternalOutputModal: React.FC<ExternalOutputModalProps> = ({
             type="button"
             onClick={requestBrowserFullscreen}
             title="Toggle Browser Native Fullscreen"
-            className="px-2.5 py-1.5 text-xs bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 transition-all"
+            className="px-2.5 py-1.5 text-xs bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 transition-all"
           >
             <Maximize2 className="w-3.5 h-3.5" />
             <span>Display Fullscreen</span>
@@ -2863,7 +3004,7 @@ export const ExternalOutputModal: React.FC<ExternalOutputModalProps> = ({
               type="button"
               onClick={onToggleFullscreen}
               title="Windowed External View"
-              className="px-2.5 py-1.5 text-xs bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md border border-transparent hover:border-[#8B5CF6]/45 text-zinc-100 rounded-lg flex items-center gap-1.5 transition-all"
+              className="px-2.5 py-1.5 text-xs bg-zinc-800 hover:bg-studio-sec/70 hover:backdrop-blur-md border border-transparent hover:border-studio-pri/45 text-zinc-100 rounded-lg flex items-center gap-1.5 transition-all"
             >
               <Minimize2 className="w-3.5 h-3.5" />
               <span>Window</span>
@@ -2873,7 +3014,7 @@ export const ExternalOutputModal: React.FC<ExternalOutputModalProps> = ({
             type="button"
             onClick={handleClose}
             title="Close External Display (Esc)"
-            className="px-2.5 py-1.5 text-xs bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md border border-transparent hover:border-[#8B5CF6]/45 text-white rounded-lg flex items-center gap-1 transition-all"
+            className="px-2.5 py-1.5 text-xs bg-zinc-800 hover:bg-studio-sec/70 hover:backdrop-blur-md border border-transparent hover:border-studio-pri/45 text-white rounded-lg flex items-center gap-1 transition-all"
           >
             <X className="w-3.5 h-3.5" />
             <span>Exit</span>
@@ -2900,7 +3041,7 @@ export const ExternalOutputModal: React.FC<ExternalOutputModalProps> = ({
                 onToggleFullscreen?.();
                 requestBrowserFullscreen();
               }}
-              className="px-3 py-1.5 text-xs font-medium bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-white rounded-lg border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] flex items-center gap-1.5 transition-all"
+              className="px-3 py-1.5 text-xs font-medium bg-zinc-800 hover:bg-studio-sec/70 hover:backdrop-blur-md text-white rounded-lg border border-white/10 hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] flex items-center gap-1.5 transition-all"
             >
               <Maximize2 className="w-3.5 h-3.5" />
               <span>Fullscreen</span>
@@ -2908,7 +3049,7 @@ export const ExternalOutputModal: React.FC<ExternalOutputModalProps> = ({
             <button
               type="button"
               onClick={launchNativePiP}
-              className="px-3 py-1.5 text-xs font-medium bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 transition-all"
+              className="px-3 py-1.5 text-xs font-medium bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] rounded-lg flex items-center gap-1.5 transition-all"
             >
               <PictureInPicture2 className="w-3.5 h-3.5" />
               <span>Pop Out PiP Window</span>
@@ -2988,7 +3129,7 @@ export const VerticalSettingsModal: React.FC<VerticalSettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-[#161B33]/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+      <div className="w-full max-w-lg bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
         <div className="flex items-center justify-between px-4 py-3 bg-fuchsia-950/90 border-b border-fuchsia-800/60">
           <div className="flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-fuchsia-300" />
@@ -3025,8 +3166,8 @@ export const VerticalSettingsModal: React.FC<VerticalSettingsModalProps> = ({
                   }
                   className={`py-2 px-2 rounded-lg border text-center transition-all ${
                     config.platform === p
-                      ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                      : 'bg-zinc-950 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                      ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                      : 'bg-zinc-950 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                   }`}
                 >
                   {VERTICAL_PLATFORM_DEFAULTS[p].label}
@@ -3053,8 +3194,8 @@ export const VerticalSettingsModal: React.FC<VerticalSettingsModalProps> = ({
                 }
                 className={`px-2.5 py-1 text-[11px] rounded border transition-all ${
                   config.linkedToProgram
-                    ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                    : 'bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-white border-white/10'
+                    ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                    : 'bg-zinc-800 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-white border-white/10'
                 }`}
               >
                 {config.linkedToProgram ? 'Linked to Main Program' : 'Independent Scene'}
@@ -3088,8 +3229,8 @@ export const VerticalSettingsModal: React.FC<VerticalSettingsModalProps> = ({
                   onClick={() => onChangeConfig({ ...config, fitMode: 'cover' })}
                   className={`py-1.5 rounded border text-[11px] transition-all ${
                     config.fitMode === 'cover'
-                      ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                      : 'bg-zinc-950 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                      ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                      : 'bg-zinc-950 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                   }`}
                 >
                   Fill 9:16
@@ -3099,8 +3240,8 @@ export const VerticalSettingsModal: React.FC<VerticalSettingsModalProps> = ({
                   onClick={() => onChangeConfig({ ...config, fitMode: 'contain' })}
                   className={`py-1.5 rounded border text-[11px] transition-all ${
                     config.fitMode === 'contain'
-                      ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                      : 'bg-zinc-950 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                      ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                      : 'bg-zinc-950 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                   }`}
                 >
                   Fit 16:9
@@ -3199,8 +3340,8 @@ export const VerticalSettingsModal: React.FC<VerticalSettingsModalProps> = ({
               onClick={onToggleVerticalStreaming}
               className={`px-3.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-all ${
                 isVerticalStreaming || verticalStreamState === 'connecting'
-                  ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                  : 'bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-white'
+                  ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                  : 'bg-zinc-800 hover:bg-studio-sec/70 hover:backdrop-blur-md border-white/10 hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-white'
               }`}
             >
               <Radio className="w-3.5 h-3.5" />
@@ -3215,7 +3356,7 @@ export const VerticalSettingsModal: React.FC<VerticalSettingsModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-1.5 rounded-lg bg-zinc-800 hover:bg-[#312E81]/70 hover:backdrop-blur-md border border-white/10 hover:border-[#8B5CF6]/45 text-zinc-100 hover:text-white text-xs transition-all"
+              className="px-4 py-1.5 rounded-lg bg-zinc-800 hover:bg-studio-sec/70 hover:backdrop-blur-md border border-white/10 hover:border-studio-pri/45 text-zinc-100 hover:text-white text-xs transition-all"
             >
               Done
             </button>
@@ -3289,10 +3430,10 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-[#161B33]/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
-        <div className="flex items-center justify-between px-4 py-3 bg-[#1E1B4B] border-b border-white/[0.08] gap-2">
+      <div className="w-full max-w-2xl bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+        <div className="flex items-center justify-between px-4 py-3 bg-studio-elev border-b border-white/[0.08] gap-2">
           <div className="flex items-center gap-2">
-            <Radio className="w-4 h-4 text-[#A78BFA]" />
+            <Radio className="w-4 h-4 text-studio-pri-hi" />
             <h2 className="text-sm font-display font-semibold text-white">
               Stream Settings
             </h2>
@@ -3300,7 +3441,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-zinc-400 hover:text-white rounded-lg hover:bg-[#312E81]/70 transition-colors"
+            className="p-1 text-zinc-400 hover:text-white rounded-lg hover:bg-studio-sec/70 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -3323,11 +3464,11 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
                     onClick={() => onSelectSlot(slot.id)}
                     className={`px-2.5 py-2 rounded-md border text-left transition-all ${
                       isSelected
-                        ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                        : 'bg-[#0F172A] text-zinc-300 border-white/10 hover:bg-[#312E81]/55 hover:text-white'
+                        ? 'bg-studio-sec/80 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/55 hover:text-white'
                     }`}
                   >
-                    <div className="text-[10px] font-mono-tabular text-[#A78BFA]">
+                    <div className="text-[10px] font-mono-tabular text-studio-pri-hi">
                       Channel {slot.slotNumber}
                     </div>
                     <div className="text-[11px] font-semibold truncate">{displayName}</div>
@@ -3346,7 +3487,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
               <select
                 value={activeSlot.platformId || ''}
                 onChange={(e) => handleSelectPlatform(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               >
                 <option value="">-- Select Stream Destination (Stream {activeSlot.slotNumber}) --</option>
                 {STREAM_DESTINATIONS.map((dest) => (
@@ -3371,7 +3512,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
                   })
                 }
                 placeholder={`Stream ${activeSlot.slotNumber}`}
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               />
             </div>
           </div>
@@ -3393,8 +3534,8 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
                   }
                   className={`py-1.5 text-[11px] rounded-md border transition-all ${
                     (activeSlot.transportMode || 'auto') === m.id
-                      ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
-                      : 'bg-[#0F172A] text-zinc-300 border-white/10 hover:bg-[#312E81]/50 hover:text-white'
+                      ? 'bg-studio-sec/80 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                      : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/50 hover:text-white'
                   }`}
                 >
                   {m.label}
@@ -3416,7 +3557,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
                 onChange={(e) =>
                   onUpdateSlot(activeSlot.id, { ...activeSlot, rtmpUrl: e.target.value })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-[#0F172A] border border-white/10 rounded-md text-white placeholder:text-zinc-600 focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-studio-bg border border-white/10 rounded-md text-white placeholder:text-zinc-600 focus:outline-none focus:border-studio-pri"
               />
             </div>
 
@@ -3431,7 +3572,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
                 onChange={(e) =>
                   onUpdateSlot(activeSlot.id, { ...activeSlot, whipUrl: e.target.value })
                 }
-                className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-[#0F172A] border border-white/10 rounded-md text-white placeholder:text-zinc-600 focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-studio-bg border border-white/10 rounded-md text-white placeholder:text-zinc-600 focus:outline-none focus:border-studio-pri"
               />
             </div>
           </div>
@@ -3448,7 +3589,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
               onChange={(e) =>
                 onUpdateSlot(activeSlot.id, { ...activeSlot, streamKey: e.target.value })
               }
-              className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-[#0F172A] border border-white/10 rounded-md text-white placeholder:text-zinc-600 focus:outline-none focus:border-[#8B5CF6]"
+              className="w-full px-2.5 py-1.5 text-xs font-mono-tabular bg-studio-bg border border-white/10 rounded-md text-white placeholder:text-zinc-600 focus:outline-none focus:border-studio-pri"
             />
           </div>
 
@@ -3464,7 +3605,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
                     resolution: e.target.value as VideoResolution,
                   })
                 }
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               >
                 {VIDEO_RESOLUTIONS.map((res) => (
                   <option key={res.value} value={res.value}>
@@ -3484,7 +3625,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
                     fps: parseInt(e.target.value, 10) as StreamSlotConfig['fps'],
                   })
                 }
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               >
                 <option value={24}>24 fps</option>
                 <option value={25}>25 fps (PAL)</option>
@@ -3528,8 +3669,8 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
               onClick={onToggleStreaming}
               className={`px-3.5 py-1.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-all ${
                 isStreaming || mainStreamState === 'connecting'
-                  ? 'bg-[#312E81]/80 hover:bg-[#4C1D95]/88 text-white border-[#8B5CF6]/55'
-                  : 'bg-zinc-800 hover:bg-[#312E81]/70 border-white/10 hover:border-[#8B5CF6]/45 text-white'
+                  ? 'bg-studio-sec/80 hover:bg-studio-sec-hover/88 text-white border-studio-pri/55'
+                  : 'bg-zinc-800 hover:bg-studio-sec/70 border-white/10 hover:border-studio-pri/45 text-white'
               }`}
             >
               <Radio className="w-3.5 h-3.5" />
@@ -3546,7 +3687,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3.5 py-1.5 rounded-md bg-zinc-800 hover:bg-[#312E81]/70 border border-white/10 hover:border-[#8B5CF6]/45 text-zinc-200 hover:text-white text-xs transition-all"
+                className="px-3.5 py-1.5 rounded-md bg-zinc-800 hover:bg-studio-sec/70 border border-white/10 hover:border-studio-pri/45 text-zinc-200 hover:text-white text-xs transition-all"
               >
                 Cancel
               </button>
@@ -3556,7 +3697,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
                   onSaveStreamSettings();
                   onClose();
                 }}
-                className="px-4 py-1.5 rounded-md border bg-[#312E81]/85 hover:bg-[#4C1D95]/90 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] text-xs font-semibold flex items-center gap-1.5 transition-all"
+                className="px-4 py-1.5 rounded-md border bg-studio-sec/85 hover:bg-studio-sec-hover/90 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] text-xs font-semibold flex items-center gap-1.5 transition-all"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Save</span>
@@ -3597,10 +3738,10 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-[#161B33]/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
-        <div className="flex items-center justify-between px-4 py-3 bg-[#1E1B4B] border-b border-white/[0.08]">
+      <div className="w-full max-w-lg bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+        <div className="flex items-center justify-between px-4 py-3 bg-studio-elev border-b border-white/[0.08]">
           <div className="flex items-center gap-2">
-            <Disc className="w-4 h-4 text-[#A78BFA]" />
+            <Disc className="w-4 h-4 text-studio-pri-hi" />
             <h2 className="text-sm font-display font-semibold text-white">
               Recording Output Settings
             </h2>
@@ -3608,7 +3749,7 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-zinc-400 hover:text-white rounded-lg hover:bg-[#312E81]/70 transition-colors"
+            className="p-1 text-zinc-400 hover:text-white rounded-lg hover:bg-studio-sec/70 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -3631,8 +3772,8 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
                   onClick={() => onChangeConfig({ ...config, type: item.id })}
                   className={`px-2.5 py-2 rounded-md border text-left transition-all ${
                     config.type === item.id
-                      ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                      : 'bg-[#0F172A] text-zinc-300 border-white/10 hover:bg-[#312E81]/55 hover:text-white'
+                      ? 'bg-studio-sec/80 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                      : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/55 hover:text-white'
                   }`}
                 >
                   <div className="font-semibold">{item.label}</div>
@@ -3651,7 +3792,7 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
                 onChange={(e) =>
                   onChangeConfig({ ...config, format: e.target.value as RecordingFormat })
                 }
-                className="w-full px-2.5 py-1.5 bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               >
                 <option value="mp4-h264">MP4 (H.264 + AAC)</option>
                 <option value="mkv">MKV (Matroska)</option>
@@ -3676,7 +3817,7 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
                     resolution: e.target.value as RecordingResolution,
                   })
                 }
-                className="w-full px-2.5 py-1.5 bg-[#0F172A] border border-white/10 rounded-md text-white disabled:opacity-45 focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 bg-studio-bg border border-white/10 rounded-md text-white disabled:opacity-45 focus:outline-none focus:border-studio-pri"
               >
                 {VIDEO_RESOLUTIONS.map((res) => (
                   <option key={res.value} value={res.value}>
@@ -3711,7 +3852,7 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
                   onChangeConfig({ ...config, filenamePrefix: e.target.value })
                 }
                 placeholder="Switchboard_PGM"
-                className="w-full px-2.5 py-1.5 font-mono-tabular bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 font-mono-tabular bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               />
             </div>
           </div>
@@ -3726,12 +3867,12 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
                 onChange={(e) =>
                   onChangeConfig({ ...config, storageLabel: e.target.value })
                 }
-                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/10 rounded-md text-zinc-200 focus:outline-none focus:border-[#8B5CF6]"
+                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-studio-bg border border-white/10 rounded-md text-zinc-200 focus:outline-none focus:border-studio-pri"
               />
               <button
                 type="button"
                 onClick={onBrowseStorageLocation}
-                className="px-3 py-1.5 rounded-md border bg-[#312E81]/80 hover:bg-[#4C1D95]/88 text-white border-[#8B5CF6]/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center gap-1.5 shrink-0 transition-all"
+                className="px-3 py-1.5 rounded-md border bg-studio-sec/80 hover:bg-studio-sec-hover/88 text-white border-studio-pri/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center gap-1.5 shrink-0 transition-all"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
                 <span>Browse</span>
@@ -3749,8 +3890,8 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
               onClick={onToggleRecording}
               className={`px-3.5 py-1.5 rounded-md border text-xs font-semibold flex items-center gap-1.5 transition-all ${
                 isRecording
-                  ? 'bg-[#312E81]/80 hover:bg-[#4C1D95]/88 text-white border-[#8B5CF6]/55'
-                  : 'bg-zinc-800 hover:bg-[#312E81]/70 border-white/10 hover:border-[#8B5CF6]/45 text-white'
+                  ? 'bg-studio-sec/80 hover:bg-studio-sec-hover/88 text-white border-studio-pri/55'
+                  : 'bg-zinc-800 hover:bg-studio-sec/70 border-white/10 hover:border-studio-pri/45 text-white'
               }`}
             >
               <Disc className="w-3.5 h-3.5" />
@@ -3761,7 +3902,7 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3.5 py-1.5 rounded-md bg-zinc-800 hover:bg-[#312E81]/70 border border-white/10 hover:border-[#8B5CF6]/45 text-zinc-200 hover:text-white text-xs transition-all"
+                className="px-3.5 py-1.5 rounded-md bg-zinc-800 hover:bg-studio-sec/70 border border-white/10 hover:border-studio-pri/45 text-zinc-200 hover:text-white text-xs transition-all"
               >
                 Cancel
               </button>
@@ -3771,7 +3912,7 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
                   onSaveRecordSettings();
                   onClose();
                 }}
-                className="px-4 py-1.5 rounded-md border bg-[#312E81]/85 hover:bg-[#4C1D95]/90 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] text-xs font-semibold flex items-center gap-1.5 transition-all"
+                className="px-4 py-1.5 rounded-md border bg-studio-sec/85 hover:bg-studio-sec-hover/90 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] text-xs font-semibold flex items-center gap-1.5 transition-all"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Save</span>

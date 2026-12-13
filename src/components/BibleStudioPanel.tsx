@@ -399,7 +399,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
             const nextVer = e.target.value as BibleVersionCode;
             onChangeBibleState((prev) => ({ ...prev, version: nextVer }));
           }}
-          className="flex-1 min-w-0 px-2 py-1 text-[11px] font-medium bg-[#0F172A] border border-[#8B5CF6]/45 rounded-md text-white focus:outline-none focus:border-[#A78BFA]"
+          className="flex-1 min-w-0 px-2 py-1 text-[11px] font-medium bg-studio-bg border border-studio-pri/45 rounded-md text-white focus:outline-none focus:border-studio-pri-hi"
         >
           {BIBLE_VERSIONS.map((v) => (
             <option key={v.code} value={v.code}>
@@ -421,8 +421,8 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
           aria-label={isBibleLiveInputOn ? 'Turn Bible Input Off' : 'Turn Bible Input On'}
           className={`p-1.5 rounded-md border flex items-center justify-center transition-all shrink-0 ${
             isBibleLiveInputOn
-              ? 'bg-[#4C1D95]/90 hover:bg-[#2454B0] text-white border-[#8B5CF6]/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]'
-              : 'bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white hover:border-[#8B5CF6]/45'
+              ? 'bg-studio-sec-hover/90 hover:bg-[#2454B0] text-white border-studio-pri/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]'
+              : 'bg-zinc-950/90 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:text-white hover:border-studio-pri/45'
           }`}
         >
           <Radio
@@ -446,7 +446,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
           className={`px-2 py-1 rounded-md border text-[11px] font-semibold flex items-center gap-1 transition-all shrink-0 disabled:opacity-45 ${
             bibleState.active
               ? 'bg-rose-700/85 hover:bg-rose-600 text-white border-rose-400/60'
-              : 'bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/55'
+              : 'bg-studio-sec/85 hover:bg-studio-sec-hover text-white border-studio-pri/55'
           }`}
         >
           {bibleState.active ? (
@@ -472,30 +472,30 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
             value={quickInput}
             onChange={(e) => setQuickInput(e.target.value)}
             placeholder="John 3:16, Ps 23:1-3, or keyword..."
-            className="w-full pl-7 pr-2 py-1 text-[11px] bg-[#0F172A] border border-white/10 rounded-md text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8B5CF6]"
+            className="w-full pl-7 pr-2 py-1 text-[11px] bg-studio-bg border border-white/10 rounded-md text-white placeholder:text-zinc-500 focus:outline-none focus:border-studio-pri"
           />
         </div>
         <button
           type="submit"
-          className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-[#312E81]/80 hover:bg-[#4C1D95]/90 text-white border-[#8B5CF6]/55 transition-colors shrink-0"
+          className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-studio-sec/80 hover:bg-studio-sec-hover/90 text-white border-studio-pri/55 transition-colors shrink-0"
         >
           Go
         </button>
       </form>
 
       {/* Row 3: Active Scripture Transport Bar (Prev / Ref / Next / Queue) */}
-      <div className="shrink-0 flex items-center justify-between gap-1 px-1.5 py-1 rounded-md bg-[#0F172A] border border-white/[0.08]">
+      <div className="shrink-0 flex items-center justify-between gap-1 px-1.5 py-1 rounded-md bg-studio-bg border border-white/[0.08]">
         <button
           type="button"
           onClick={() => handleStepVerse(-1)}
           title="Previous Verse"
-          className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-[#312E81]/70 border border-white/10 text-zinc-200 hover:text-white flex items-center gap-0.5 text-[10.5px]"
+          className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-studio-sec/70 border border-white/10 text-zinc-200 hover:text-white flex items-center gap-0.5 text-[10.5px]"
         >
           <ChevronLeft className="w-3 h-3" />
           <span>Prev</span>
         </button>
 
-        <span className="text-[11px] font-mono-tabular font-semibold text-[#A78BFA] truncate px-1">
+        <span className="text-[11px] font-mono-tabular font-semibold text-studio-pri-hi truncate px-1">
           {bibleState.scripture
             ? `${bibleState.scripture.reference} · ${bibleState.scripture.version}`
             : 'Select a verse'}
@@ -506,7 +506,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
             type="button"
             onClick={() => handleStepVerse(1)}
             title="Next Verse"
-            className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-[#312E81]/70 border border-white/10 text-zinc-200 hover:text-white flex items-center gap-0.5 text-[10.5px]"
+            className="px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-studio-sec/70 border border-white/10 text-zinc-200 hover:text-white flex items-center gap-0.5 text-[10.5px]"
           >
             <span>Next</span>
             <ChevronRight className="w-3 h-3" />
@@ -517,19 +517,19 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
             disabled={!bibleState.scripture}
             onClick={handleQueueCurrent}
             title="Add current scripture to queue"
-            className="p-1 rounded bg-zinc-900 hover:bg-[#312E81]/70 border border-white/10 text-zinc-200 hover:text-white disabled:opacity-40"
+            className="p-1 rounded bg-zinc-900 hover:bg-studio-sec/70 border border-white/10 text-zinc-200 hover:text-white disabled:opacity-40"
           >
             {isCurrentSaved ? (
               <Check className="w-3 h-3 text-emerald-400" />
             ) : (
-              <BookmarkPlus className="w-3 h-3 text-[#A78BFA]" />
+              <BookmarkPlus className="w-3 h-3 text-studio-pri-hi" />
             )}
           </button>
         </div>
       </div>
 
       {/* Row 4: Sub-Tabs (Chapter / Search / Queue / Style) */}
-      <div className="shrink-0 grid grid-cols-4 gap-1 p-0.5 bg-[#0F172A] border border-white/[0.07] rounded-md">
+      <div className="shrink-0 grid grid-cols-4 gap-1 p-0.5 bg-studio-bg border border-white/[0.07] rounded-md">
         {([
           { id: 'browse', label: 'Chapter' },
           { id: 'search', label: searchResults.length ? `Find (${searchResults.length})` : 'Search' },
@@ -542,7 +542,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
             onClick={() => setSubTab(t.id)}
             className={`py-1 px-1 text-[10.5px] font-medium rounded border transition-all truncate ${
               subTab === t.id
-                ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/55'
+                ? 'bg-studio-sec/80 text-white border-studio-pri/55'
                 : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/[0.05]'
             }`}
           >
@@ -556,7 +556,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
         {subTab === 'browse' && (
           <>
             <div className="shrink-0 flex items-center gap-1 pb-1.5">
-              <div className="flex items-center rounded bg-[#0F172A] border border-white/[0.08] p-0.5 text-[10px] shrink-0">
+              <div className="flex items-center rounded bg-studio-bg border border-white/[0.08] p-0.5 text-[10px] shrink-0">
                 {(['ALL', 'OT', 'NT'] as const).map((tf) => (
                   <button
                     key={tf}
@@ -578,7 +578,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                     }}
                     className={`px-1.5 py-0.5 rounded transition-colors ${
                       testamentFilter === tf
-                        ? 'bg-[#312E81] text-white'
+                        ? 'bg-studio-sec text-white'
                         : 'text-zinc-400 hover:text-white'
                     }`}
                   >
@@ -596,7 +596,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                   setSelectedStartVerse(1);
                   setSelectedEndVerse(1);
                 }}
-                className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
               >
                 {filteredBooks.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -613,7 +613,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                   setSelectedStartVerse(1);
                   setSelectedEndVerse(1);
                 }}
-                className="w-14 px-1.5 py-1 text-[11px] font-mono-tabular bg-[#0F172A] border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6] shrink-0"
+                className="w-14 px-1.5 py-1 text-[11px] font-mono-tabular bg-studio-bg border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri shrink-0"
               >
                 {Array.from({ length: currentBook.chapters }, (_, i) => i + 1).map((ch) => (
                   <option key={ch} value={ch}>
@@ -626,7 +626,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
             <div className="flex-1 min-h-0 overflow-y-auto studio-scroll space-y-1 pr-0.5">
               {loadingChapter ? (
                 <div className="py-10 flex flex-col items-center justify-center gap-1.5 text-[11px] text-zinc-400">
-                  <Loader2 className="w-4 h-4 animate-spin text-[#A78BFA]" />
+                  <Loader2 className="w-4 h-4 animate-spin text-studio-pri-hi" />
                   <span>
                     Loading {currentBook.name} {chapter} ({bibleState.version})...
                   </span>
@@ -650,15 +650,15 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                       title="Click to select · Shift+Click for range · Double-click to show on Program"
                       className={`w-full text-left px-2 py-1.5 rounded-md border text-[11px] leading-snug flex items-start gap-2 transition-all ${
                         isSelected
-                          ? 'bg-[#312E81]/65 text-white border-[#8B5CF6]/60'
-                          : 'bg-[#0F172A]/80 text-zinc-200 border-white/[0.06] hover:bg-[#312E81]/30 hover:border-[#8B5CF6]/35'
+                          ? 'bg-studio-sec/65 text-white border-studio-pri/60'
+                          : 'bg-studio-bg/80 text-zinc-200 border-white/[0.06] hover:bg-studio-sec/30 hover:border-studio-pri/35'
                       }`}
                     >
                       <span
                         className={`shrink-0 mt-0.5 px-1 py-0.2 rounded text-[9.5px] font-mono-tabular font-semibold ${
                           isSelected
-                            ? 'bg-[#8B5CF6] text-white'
-                            : 'bg-zinc-900 text-[#A78BFA] border border-white/10'
+                            ? 'bg-studio-pri text-white'
+                            : 'bg-zinc-900 text-studio-pri-hi border border-white/10'
                         }`}
                       >
                         {row.verse}
@@ -676,7 +676,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
           <div className="flex-1 min-h-0 overflow-y-auto studio-scroll space-y-1.5 pr-0.5">
             {searching ? (
               <div className="py-10 flex flex-col items-center justify-center gap-1.5 text-[11px] text-zinc-400">
-                <Loader2 className="w-4 h-4 animate-spin text-[#A78BFA]" />
+                <Loader2 className="w-4 h-4 animate-spin text-studio-pri-hi" />
                 <span>Searching {bibleState.version}...</span>
               </div>
             ) : searchError ? (
@@ -692,10 +692,10 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
               searchResults.map((resItem, idx) => (
                 <div
                   key={`${resItem.book}-${resItem.chapter}-${resItem.verse}-${idx}`}
-                  className="p-2 rounded-md bg-[#0F172A] border border-white/[0.08] hover:border-[#8B5CF6]/45 space-y-1"
+                  className="p-2 rounded-md bg-studio-bg border border-white/[0.08] hover:border-studio-pri/45 space-y-1"
                 >
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10.5px] font-semibold text-[#A78BFA]">
+                    <span className="text-[10.5px] font-semibold text-studio-pri-hi">
                       {resItem.bookName} {resItem.chapter}:{resItem.verse} ({bibleState.version})
                     </span>
                     <div className="flex items-center gap-1">
@@ -709,7 +709,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => handleJumpToSearchResult(resItem, true)}
-                        className="px-1.5 py-0.5 text-[10px] rounded bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border border-[#8B5CF6]/55"
+                        className="px-1.5 py-0.5 text-[10px] rounded bg-studio-sec/85 hover:bg-studio-sec-hover text-white border border-studio-pri/55"
                       >
                         PGM
                       </button>
@@ -740,12 +740,12 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                     key={item.id}
                     className={`p-2 rounded-md border space-y-1 ${
                       isLiveThis
-                        ? 'bg-[#312E81]/55 border-[#8B5CF6]/65'
-                        : 'bg-[#0F172A] border-white/[0.08] hover:border-[#8B5CF6]/40'
+                        ? 'bg-studio-sec/55 border-studio-pri/65'
+                        : 'bg-studio-bg border-white/[0.08] hover:border-studio-pri/40'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[10.5px] font-semibold text-[#A78BFA] flex items-center gap-1">
+                      <span className="text-[10.5px] font-semibold text-studio-pri-hi flex items-center gap-1">
                         <span>{item.reference}</span>
                         <span className="px-1 rounded bg-zinc-900 border border-white/10 text-[9px] text-zinc-300">
                           {item.version}
@@ -762,7 +762,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => handleActivateSaved(item, true)}
-                          className="px-1.5 py-0.5 text-[10px] rounded bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border border-[#8B5CF6]/55"
+                          className="px-1.5 py-0.5 text-[10px] rounded bg-studio-sec/85 hover:bg-studio-sec-hover text-white border border-studio-pri/55"
                         >
                           {isLiveThis ? 'On Air' : 'PGM'}
                         </button>
@@ -792,7 +792,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[10.5px] text-zinc-400">
                 <span className="flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-[#A78BFA]" />
+                  <Sparkles className="w-3 h-3 text-studio-pri-hi" />
                   <span>Graphic Preview</span>
                 </span>
                 <label className="flex items-center gap-1 text-zinc-300 cursor-pointer">
@@ -800,12 +800,12 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                     type="checkbox"
                     checked={instantLiveOnClick}
                     onChange={(e) => setInstantLiveOnClick(e.target.checked)}
-                    className="accent-[#8B5CF6]"
+                    className="accent-studio-pri"
                   />
                   <span>PGM on click</span>
                 </label>
               </div>
-              <div className="w-full aspect-video rounded-md overflow-hidden border border-white/15 bg-[#0F172A]">
+              <div className="w-full aspect-video rounded-md overflow-hidden border border-white/15 bg-studio-bg">
                 <canvas
                   ref={previewCanvasRef}
                   width={640}
@@ -828,8 +828,8 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                     }
                     className={`py-1 px-1 rounded border text-[10px] font-medium transition-all ${
                       bibleState.layout === opt.id
-                        ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
-                        : 'bg-[#0F172A] text-zinc-300 border-white/10 hover:bg-[#312E81]/45 hover:text-white'
+                        ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                        : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
                     }`}
                   >
                     {opt.label}
@@ -852,8 +852,8 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                       }
                       className={`py-1 rounded border text-[10px] font-semibold transition-all ${
                         bibleState.fontScale === opt.id
-                          ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
-                          : 'bg-[#0F172A] text-zinc-300 border-white/10 hover:bg-[#312E81]/45 hover:text-white'
+                          ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                          : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
                       }`}
                     >
                       {opt.label}
@@ -880,7 +880,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                       bgOpacity: parseInt(e.target.value, 10) / 100,
                     }))
                   }
-                  className="w-full accent-[#8B5CF6] cursor-pointer"
+                  className="w-full accent-studio-pri cursor-pointer"
                 />
               </div>
             </div>
@@ -899,7 +899,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                     style={{ backgroundColor: sw.hex }}
                     className={`w-4 h-4 rounded-full border transition-transform ${
                       bibleState.accentColor.toLowerCase() === sw.hex.toLowerCase()
-                        ? 'border-white scale-110 ring-1 ring-[#8B5CF6]'
+                        ? 'border-white scale-110 ring-1 ring-studio-pri'
                         : 'border-white/25 hover:scale-105'
                     }`}
                   />
@@ -916,7 +916,7 @@ export const BibleStudioPanel: React.FC<BibleStudioPanelProps> = ({
                       showVersionBadge: e.target.checked,
                     }))
                   }
-                  className="accent-[#8B5CF6]"
+                  className="accent-studio-pri"
                 />
                 <span>Show Version ({bibleState.version})</span>
               </label>

@@ -158,6 +158,29 @@ export interface PlaylistItem {
   storageId?: string;
 }
 
+export interface VideoSubtitleTrackOption {
+  id: string;
+  label: string;
+  language?: string;
+  streamIndex?: number;
+  kind?: 'text' | 'bitmap' | 'cc' | 'native';
+  codec?: string;
+  isDefault?: boolean;
+  needsExtract?: boolean;
+  nativeIndex?: number;
+}
+
+export interface VideoAudioTrackOption {
+  id: string;
+  trackIndex: number;
+  label: string;
+  language?: string;
+  channels?: number;
+  codec?: string;
+  isDefault?: boolean;
+  browserSupported?: boolean;
+}
+
 export interface BroadcastInput {
   id: string;
   number: number;
@@ -193,6 +216,15 @@ export interface BroadcastInput {
   callLabel?: string;
   bibleDisplay?: BibleDisplayState;
   songsDisplay?: SongsDisplayState;
+  englishSubtitleTrack?: string;
+  subtitlesEnabled?: boolean;
+  subtitleTracks?: VideoSubtitleTrackOption[];
+  englishSubtitleTracks?: VideoSubtitleTrackOption[];
+  activeSubtitleTrackId?: string | null;
+  subtitleTrackLoading?: boolean;
+  audioTracks?: VideoAudioTrackOption[];
+  activeAudioTrackIndex?: number | null;
+  audioTrackLoading?: boolean;
 }
 
 export type OverlayChannelNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
@@ -393,6 +425,8 @@ export interface SongItem {
   slides: SongSlide[];
 }
 
+export type SongsLineMode = 'default' | 2 | 3 | 4;
+
 export interface SongsDisplayState {
   active: boolean;
   layout: SongsLayoutMode;
@@ -403,7 +437,7 @@ export interface SongsDisplayState {
   textStroke: boolean;
   accentColor: string;
   showTitleHeader: boolean;
-  maxLinesPerSlide: 2 | 3 | 4;
+  maxLinesPerSlide: SongsLineMode;
   songId: string | null;
   songTitle: string;
   songAuthor?: string;
@@ -430,7 +464,7 @@ export interface StudioScriptItem {
 
 export interface StudioPreferences {
   // Display
-  theme: 'bold-tech' | 'cosmic-night' | 'cobalt-dark' | 'obsidian-slate' | 'midnight-blue';
+  theme: 'twitter-dark' | 'bold-tech' | 'cosmic-night' | 'cobalt-dark' | 'obsidian-slate' | 'midnight-blue';
   previewColor: string;
   outputColor: string;
   masterFrameRate: 'PAL 25p' | 'NTSC 29.97p' | 'NTSC 30p' | 'PAL 50p' | 'NTSC 59.94p' | '60p' | '24p';
@@ -451,8 +485,16 @@ export interface StudioPreferences {
   output1Source: 'Output' | 'Preview' | 'MultiView';
   output2Source: 'Preview' | 'Output' | 'MultiView';
   ndiEnabled: boolean;
+  ndiOutput1Enabled?: boolean;
+  ndiOutput2Enabled?: boolean;
+  ndiOutput1Name?: string;
+  ndiOutput2Name?: string;
   srtEnabled: boolean;
+  srtMode?: 'listener' | 'caller';
+  srtHost?: string;
   srtPort: number;
+  srtLatencyMs?: number;
+  srtBitrateKbps?: number;
   // Options
   confirmOnClose: boolean;
   startMaximised: boolean;
@@ -499,5 +541,62 @@ export interface StudioPreferences {
   alertOnSilence: boolean;
   alertDroppedFramesThreshold: number;
 }
+
+export type ServiceCueKind = 'song' | 'bible' | 'input' | 'graphic';
+
+export interface ServiceCueItem {
+  id: string;
+  kind: ServiceCueKind;
+  title: string;
+  subtitle: string;
+  songId?: string;
+  scripture?: BibleScriptureItem;
+  inputId?: string;
+  graphicConfig?: TitleConfig;
+}
+
+export interface SavedGraphicPreset {
+  id: string;
+  name: string;
+  category: 'lower-third' | 'ticker' | 'other';
+  config: TitleConfig;
+}
+
+export interface RemoteStudioSnapshot {
+  programId: string;
+  previewId: string;
+  ftbActive: boolean;
+  masterMuted: boolean;
+  isStreaming: boolean;
+  isRecording: boolean;
+  inputs: { id: string; number: number; name: string; type: InputType }[];
+  bibleActive: boolean;
+  bibleReference: string;
+  bibleText: string;
+  songsActive: boolean;
+  songTitle: string;
+  songSlideLabel: string;
+  songSlideText: string;
+  songSlideIndex: number;
+  songSlideCount: number;
+  activeCueTitle: string;
+  readOnly: boolean;
+  updatedAt: number;
+}
+
+export type RemoteCommand =
+  | { action: 'cut' }
+  | { action: 'auto' }
+  | { action: 'ftb' }
+  | { action: 'mute' }
+  | { action: 'preview'; inputId: string }
+  | { action: 'program'; inputId: string }
+  | { action: 'bible-toggle' }
+  | { action: 'bible-step'; delta: -1 | 1 }
+  | { action: 'songs-toggle' }
+  | { action: 'songs-step'; delta: -1 | 1 }
+  | { action: 'hide-gfx' }
+  | { action: 'cue-step'; delta: -1 | 1 };
+
 
 

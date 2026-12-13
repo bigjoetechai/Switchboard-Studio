@@ -897,7 +897,1491 @@ async function startServer() {
     }
   });
 
+  // ---- Universal Embedded Video Subtitle & Audio Detector/Renderer ----
+  const ALLOWED_VIDEO_EXTS = new Set([
+    '.mp4',
+    '.m4v',
+    '.mkv',
+    '.webm',
+    '.mov',
+    '.avi',
+    '.ts',
+    '.m2ts',
+    '.mts',
+    '.mpg',
+    '.mpeg',
+    '.flv',
+    '.wmv',
+    '.ogv',
+    '.3gp',
+    '.vob',
+  ]);
+  const BITMAP_SUBTITLE_CODECS = new Set([
+    'hdmv_pgs_subtitle',
+    'pgssub',
+    'dvd_subtitle',
+    'dvdsub',
+    'dvb_subtitle',
+    'dvbsub',
+    'xsub',
+    'hdmv_text_subtitle',
+  ]);
+  const BROWSER_NATIVE_AUDIO_CODECS = new Set([
+    'aac',
+    'mp3',
+    'opus',
+    'vorbis',
+    'flac',
+    'pcm_s16le',
+    'pcm_u8',
+  ]);
+
+  function runProcessCapture(
+    bin: string,
+    args: string[],
+    timeoutMs: number
+  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      const child = spawn(bin, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          resolve({ code: -1, stdout, stderr: 'Process timed out' });
+        }
+      }, timeoutMs);
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (stdout.length < 6 * 1024 * 1024) {
+          stdout += chunk.toString('utf8');
+        }
+      });
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (stderr.length < 32 * 1024) {
+          stderr += chunk.toString('utf8');
+        }
+      });
+      child.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve({ code: -1, stdout, stderr: err.message });
+        }
+      });
+      child.on('close', (code) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve({ code, stdout, stderr });
+        }
+      });
+    });
+  }
+
+  const formatAudioChannelLayout = (channels?: number): string => {
+    if (!channels || !Number.isFinite(channels)) return '';
+    if (channels === 1) return 'Mono';
+    if (channels === 2) return 'Stereo';
+    if (channels === 6) return '5.1';
+    if (channels === 8) return '7.1';
+    return `${channels}ch`;
+  };
+
+  const formatCodecBadge = (codec?: string): string => {
+    const c = (codec || '').trim().toLowerCase();
+    if (!c) return '';
+    const map: Record<string, string> = {
+      aac: 'AAC',
+      ac3: 'AC3',
+      eac3: 'E-AC3',
+      dts: 'DTS',
+      dca: 'DTS',
+      truehd: 'TrueHD',
+      mlp: 'MLP',
+      flac: 'FLAC',
+      opus: 'Opus',
+      vorbis: 'Vorbis',
+      mp3: 'MP3',
+      mp2: 'MP2',
+      wmav1: 'WMA',
+      wmav2: 'WMA',
+      wmapro: 'WMA Pro',
+      alac: 'ALAC',
+      pcm_s16le: 'PCM',
+      pcm_s24le: 'PCM 24',
+      pcm_s32le: 'PCM 32',
+      pcm_bluray: 'LPCM',
+      pcm_dvd: 'LPCM',
+      hdmv_pgs_subtitle: 'PGS',
+      pgssub: 'PGS',
+      dvd_subtitle: 'DVD',
+      dvdsub: 'DVD',
+      dvb_subtitle: 'DVB',
+      dvbsub: 'DVB',
+      xsub: 'XSUB',
+      subrip: 'SRT',
+      srt: 'SRT',
+      ass: 'ASS',
+      ssa: 'SSA',
+      webvtt: 'VTT',
+      mov_text: 'TX3G',
+      eia_608: 'CC',
+    };
+    return map[c] || c.toUpperCase().slice(0, 8);
+  };
+
+  const formatMediaLangLabel = (lang?: string): string => {
+    const clean = (lang || '').trim().toLowerCase().split(/[-_]/)[0];
+    if (!clean || clean === 'und' || clean === 'unknown' || clean === 'unk') return '';
+    const map: Record<string, string> = {
+      en: 'English',
+      eng: 'English',
+      es: 'Spanish',
+      spa: 'Spanish',
+      fr: 'French',
+      fra: 'French',
+      fre: 'French',
+      de: 'German',
+      deu: 'German',
+      ger: 'German',
+      it: 'Italian',
+      ita: 'Italian',
+      pt: 'Portuguese',
+      por: 'Portuguese',
+      ru: 'Russian',
+      rus: 'Russian',
+      ja: 'Japanese',
+      jpn: 'Japanese',
+      ko: 'Korean',
+      kor: 'Korean',
+      zh: 'Chinese',
+      zho: 'Chinese',
+      chi: 'Chinese',
+      ar: 'Arabic',
+      ara: 'Arabic',
+      hi: 'Hindi',
+      hin: 'Hindi',
+      tr: 'Turkish',
+      tur: 'Turkish',
+      nl: 'Dutch',
+      nld: 'Dutch',
+      dut: 'Dutch',
+      pl: 'Polish',
+      pol: 'Polish',
+      sv: 'Swedish',
+      swe: 'Swedish',
+      no: 'Norwegian',
+      nor: 'Norwegian',
+      da: 'Danish',
+      dan: 'Danish',
+      fi: 'Finnish',
+      fin: 'Finnish',
+      el: 'Greek',
+      ell: 'Greek',
+      gre: 'Greek',
+      he: 'Hebrew',
+      heb: 'Hebrew',
+      th: 'Thai',
+      tha: 'Thai',
+      vi: 'Vietnamese',
+      vie: 'Vietnamese',
+      id: 'Indonesian',
+      ind: 'Indonesian',
+      ms: 'Malay',
+      msa: 'Malay',
+      may: 'Malay',
+      ro: 'Romanian',
+      ron: 'Romanian',
+      rum: 'Romanian',
+      cs: 'Czech',
+      ces: 'Czech',
+      cze: 'Czech',
+      hu: 'Hungarian',
+      hun: 'Hungarian',
+      uk: 'Ukrainian',
+      ukr: 'Ukrainian',
+      tl: 'Tagalog',
+      tgl: 'Tagalog',
+      fil: 'Filipino',
+      fa: 'Persian',
+      fas: 'Persian',
+      per: 'Persian',
+      ur: 'Urdu',
+      urd: 'Urdu',
+      bn: 'Bengali',
+      ben: 'Bengali',
+      ta: 'Tamil',
+      tam: 'Tamil',
+      te: 'Telugu',
+      tel: 'Telugu',
+      sw: 'Swahili',
+      swa: 'Swahili',
+      yo: 'Yoruba',
+      yor: 'Yoruba',
+      ig: 'Igbo',
+      ibo: 'Igbo',
+      ha: 'Hausa',
+      hau: 'Hausa',
+    };
+    return map[clean] || clean.toUpperCase();
+  };
+
+  const streamRequestToTempVideo = async (
+    req: express.Request,
+    prefix: string,
+    maxBytes = 350 * 1024 * 1024
+  ): Promise<{ tmpDir: string; tmpFile: string; totalBytes: number; tooLarge: boolean }> => {
+    const rawName = String(req.query.filename || 'video.mp4');
+    const rawExt = path.extname(rawName).toLowerCase();
+    const safeExt = ALLOWED_VIDEO_EXTS.has(rawExt) ? rawExt : '.mp4';
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    const tmpFile = path.join(tmpDir, `upload${safeExt}`);
+    const wsStream = fs.createWriteStream(tmpFile);
+    let totalBytes = 0;
+    let tooLarge = false;
+
+    await new Promise<void>((resolve, reject) => {
+      req.on('data', (chunk: Buffer) => {
+        totalBytes += chunk.length;
+        if (totalBytes > maxBytes) {
+          tooLarge = true;
+          wsStream.destroy();
+          req.resume();
+          return;
+        }
+        if (!wsStream.write(chunk)) {
+          req.pause();
+          wsStream.once('drain', () => req.resume());
+        }
+      });
+      req.on('end', () => {
+        if (tooLarge) {
+          resolve();
+          return;
+        }
+        wsStream.end(() => resolve());
+      });
+      req.on('error', (err) => {
+        wsStream.destroy();
+        reject(err);
+      });
+      wsStream.on('error', reject);
+    });
+
+    return { tmpDir, tmpFile, totalBytes, tooLarge };
+  };
+
+  app.post('/api/video/subtitles', async (req, res) => {
+    let tmpDir = '';
+    try {
+      const uploaded = await streamRequestToTempVideo(req, 'sb-sub-');
+      tmpDir = uploaded.tmpDir;
+
+      if (uploaded.tooLarge) {
+        res.status(413).json({
+          hasSubtitles: false,
+          hasEnglishSubtitles: false,
+          subtitles: [],
+          englishSubtitles: [],
+          audioTracks: [],
+          error: 'Video exceeds 350MB media probe limit.',
+        });
+        return;
+      }
+      if (uploaded.totalBytes === 0) {
+        res.json({
+          hasSubtitles: false,
+          hasEnglishSubtitles: false,
+          subtitles: [],
+          englishSubtitles: [],
+          audioTracks: [],
+        });
+        return;
+      }
+
+      const probe = await runProcessCapture(
+        'ffprobe',
+        [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration:stream=index,codec_type,codec_name,channels,closed_captions:stream_tags=language,title:stream_disposition=default',
+          '-of',
+          'json',
+          uploaded.tmpFile,
+        ],
+        15000
+      );
+
+      if (probe.code !== 0 || !probe.stdout.trim()) {
+        res.json({
+          hasSubtitles: false,
+          hasEnglishSubtitles: false,
+          subtitles: [],
+          englishSubtitles: [],
+          audioTracks: [],
+        });
+        return;
+      }
+
+      interface ProbeStream {
+        index?: number;
+        codec_type?: string;
+        codec_name?: string;
+        channels?: number;
+        closed_captions?: number;
+        disposition?: { default?: number };
+        tags?: { language?: string; title?: string; LANGUAGE?: string; TITLE?: string };
+      }
+      const parsed = JSON.parse(probe.stdout) as {
+        streams?: ProbeStream[];
+        format?: { duration?: string };
+      };
+      const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+      const rawDuration = Number(parsed.format?.duration);
+      const durationSec =
+        Number.isFinite(rawDuration) && rawDuration > 0 ? Math.min(rawDuration, 86400) : undefined;
+
+      // 1. Collect ALL embedded audio tracks (every language, codec, and channel layout)
+      const audioStreams = streams.filter(
+        (st) =>
+          st.codec_type === 'audio' &&
+          typeof st.index === 'number' &&
+          Number.isInteger(st.index) &&
+          st.index >= 0
+      );
+
+      const audioTracks = audioStreams.slice(0, 32).map((st, trackIndex) => {
+        const rawLang = (st.tags?.language || st.tags?.LANGUAGE || '').trim();
+        const rawTitle = (st.tags?.title || st.tags?.TITLE || '').trim();
+        const langLabel = formatMediaLangLabel(rawLang);
+        const chLabel = formatAudioChannelLayout(st.channels);
+        const codecName = typeof st.codec_name === 'string' ? st.codec_name.toLowerCase() : '';
+        const codecBadge = formatCodecBadge(codecName);
+        const browserSupported = codecName ? BROWSER_NATIVE_AUDIO_CODECS.has(codecName) : true;
+
+        const parts: string[] = [`Track ${trackIndex + 1}`];
+        if (rawTitle) {
+          parts.push(rawTitle.slice(0, 34));
+        } else if (langLabel) {
+          parts.push(langLabel);
+        } else {
+          parts.push('Default Audio');
+        }
+        if (codecBadge && !parts.join(' ').toLowerCase().includes(codecBadge.toLowerCase())) {
+          parts.push(codecBadge);
+        }
+        if (chLabel) parts.push(chLabel);
+
+        return {
+          id: `aud-${trackIndex}`,
+          trackIndex,
+          label: parts.join(' · '),
+          language: rawLang || undefined,
+          channels: typeof st.channels === 'number' ? st.channels : undefined,
+          codec: codecName || undefined,
+          isDefault: Boolean(st.disposition?.default === 1 || trackIndex === 0),
+          browserSupported,
+        };
+      });
+
+      // 2. Collect ALL embedded subtitle tracks (every language, text + bitmap + CEA-608 CC)
+      const subtitleStreams = streams.filter(
+        (st) =>
+          st.codec_type === 'subtitle' &&
+          typeof st.index === 'number' &&
+          Number.isInteger(st.index) &&
+          st.index >= 0
+      );
+
+      const extractVttForStream = async (streamIndex: number): Promise<string | null> => {
+        const extracted = await runProcessCapture(
+          'ffmpeg',
+          ['-v', 'error', '-i', uploaded.tmpFile, '-map', `0:${streamIndex}`, '-f', 'webvtt', 'pipe:1'],
+          15000
+        );
+        if (extracted.code === 0 && extracted.stdout.includes('-->')) {
+          return extracted.stdout;
+        }
+        return null;
+      };
+
+      const subtitles: Array<{
+        id: string;
+        label: string;
+        language?: string;
+        streamIndex: number;
+        kind: 'text' | 'bitmap' | 'cc';
+        codec?: string;
+        isDefault?: boolean;
+        needsExtract?: boolean;
+        vtt?: string;
+      }> = [];
+
+      let inlineExtractedCount = 0;
+      const MAX_INLINE_VTT = 10;
+
+      for (const st of subtitleStreams.slice(0, 24)) {
+        if (typeof st.index !== 'number') continue;
+        const codecName = (st.codec_name || '').trim().toLowerCase();
+        const isBitmap = BITMAP_SUBTITLE_CODECS.has(codecName);
+        const rawLang = (st.tags?.language || st.tags?.LANGUAGE || '').trim();
+        const rawTitle = (st.tags?.title || st.tags?.TITLE || '').trim();
+        const langLabel = formatMediaLangLabel(rawLang);
+        const codecBadge = formatCodecBadge(codecName);
+
+        const baseName =
+          rawTitle
+            ? rawTitle.slice(0, 36)
+            : langLabel
+            ? langLabel
+            : `Subtitle ${subtitles.length + 1}`;
+        const suffix = isBitmap && codecBadge ? ` (${codecBadge})` : '';
+        const candidateLabel = `${baseName}${suffix}`;
+        const uniqueLabel = subtitles.some((x) => x.label === candidateLabel)
+          ? `${candidateLabel} #${subtitles.length + 1}`
+          : candidateLabel;
+
+        if (isBitmap) {
+          subtitles.push({
+            id: `sub-${st.index}`,
+            label: uniqueLabel,
+            language: rawLang || undefined,
+            streamIndex: st.index,
+            kind: 'bitmap',
+            codec: codecName || undefined,
+            isDefault: Boolean(st.disposition?.default === 1),
+            needsExtract: true,
+          });
+          continue;
+        }
+
+        if (inlineExtractedCount < MAX_INLINE_VTT) {
+          const vtt = await extractVttForStream(st.index);
+          if (vtt) {
+            inlineExtractedCount++;
+            subtitles.push({
+              id: `sub-${st.index}`,
+              label: uniqueLabel,
+              language: rawLang || undefined,
+              streamIndex: st.index,
+              kind: 'text',
+              codec: codecName || undefined,
+              isDefault: Boolean(st.disposition?.default === 1),
+              vtt,
+            });
+          } else {
+            // Stream might be an uncommon bitmap/non-WebVTT subtitle codec — offer bitmap render fallback
+            subtitles.push({
+              id: `sub-${st.index}`,
+              label: codecBadge ? `${baseName} (${codecBadge})` : uniqueLabel,
+              language: rawLang || undefined,
+              streamIndex: st.index,
+              kind: 'bitmap',
+              codec: codecName || undefined,
+              isDefault: Boolean(st.disposition?.default === 1),
+              needsExtract: true,
+            });
+          }
+        } else {
+          subtitles.push({
+            id: `sub-${st.index}`,
+            label: uniqueLabel,
+            language: rawLang || undefined,
+            streamIndex: st.index,
+            kind: 'text',
+            codec: codecName || undefined,
+            isDefault: Boolean(st.disposition?.default === 1),
+            needsExtract: true,
+          });
+        }
+      }
+
+      // 3. Detect CEA-608 / EIA-608 closed captions embedded inside video bitstream
+      const hasEmbeddedCc = streams.some(
+        (st) => st.codec_type === 'video' && st.closed_captions === 1
+      );
+      if (hasEmbeddedCc) {
+        const safeFilterPath = uploaded.tmpFile
+          .replace(/\\/g, '/')
+          .replace(/([:'\\])/g, '\\$1');
+        const ccExtract = await runProcessCapture(
+          'ffmpeg',
+          [
+            '-v',
+            'error',
+            '-f',
+            'lavfi',
+            '-i',
+            `movie=${safeFilterPath}[out0+subcc]`,
+            '-map',
+            '0:s',
+            '-f',
+            'webvtt',
+            'pipe:1',
+          ],
+          18000
+        );
+        if (ccExtract.code === 0 && ccExtract.stdout.includes('-->')) {
+          subtitles.push({
+            id: 'sub-cc-0',
+            label: 'Closed Captions (CC)',
+            language: 'und',
+            streamIndex: -1,
+            kind: 'cc',
+            codec: 'eia_608',
+            isDefault: subtitles.length === 0,
+            vtt: ccExtract.stdout,
+          });
+        }
+      }
+
+      const primarySub = subtitles.find((s) => s.isDefault) || subtitles[0];
+      res.json({
+        hasSubtitles: subtitles.length > 0,
+        hasEnglishSubtitles: subtitles.length > 0,
+        trackLabel: primarySub?.label,
+        vtt: primarySub?.vtt,
+        subtitles,
+        englishSubtitles: subtitles,
+        audioTracks,
+        durationSec,
+      });
+    } catch {
+      res.json({
+        hasSubtitles: false,
+        hasEnglishSubtitles: false,
+        subtitles: [],
+        englishSubtitles: [],
+        audioTracks: [],
+      });
+    } finally {
+      if (tmpDir) {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+  });
+
+  app.post('/api/video/subtitle-track', async (req, res) => {
+    const rawStreamIdx = Number(req.query.streamIndex);
+    if (!Number.isInteger(rawStreamIdx) || rawStreamIdx < 0 || rawStreamIdx > 63) {
+      res.status(400).json({ error: 'Invalid subtitle stream index.' });
+      return;
+    }
+
+    let tmpDir = '';
+    try {
+      const uploaded = await streamRequestToTempVideo(req, 'sb-sub1-');
+      tmpDir = uploaded.tmpDir;
+
+      if (uploaded.tooLarge) {
+        res.status(413).json({ error: 'Video exceeds 350MB subtitle extraction limit.' });
+        return;
+      }
+      if (uploaded.totalBytes === 0) {
+        res.status(400).json({ error: 'Empty video payload.' });
+        return;
+      }
+
+      const extracted = await runProcessCapture(
+        'ffmpeg',
+        ['-v', 'error', '-i', uploaded.tmpFile, '-map', `0:${rawStreamIdx}`, '-f', 'webvtt', 'pipe:1'],
+        20000
+      );
+
+      if (extracted.code !== 0 || !extracted.stdout.includes('-->')) {
+        res.status(422).json({ error: 'Unable to extract selected text subtitle track.' });
+        return;
+      }
+
+      res.json({ vtt: extracted.stdout });
+    } catch {
+      res.status(500).json({ error: 'Subtitle track extraction failed.' });
+    } finally {
+      if (tmpDir) {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+  });
+
+  app.post('/api/video/subtitle-overlay', async (req, res) => {
+    const rawStreamIdx = Number(req.query.streamIndex);
+    if (!Number.isInteger(rawStreamIdx) || rawStreamIdx < 0 || rawStreamIdx > 63) {
+      res.status(400).json({ error: 'Invalid bitmap subtitle stream index.' });
+      return;
+    }
+
+    let tmpDir = '';
+    try {
+      const uploaded = await streamRequestToTempVideo(req, 'sb-subovl-');
+      tmpDir = uploaded.tmpDir;
+
+      if (uploaded.tooLarge) {
+        res.status(413).json({ error: 'Video exceeds 350MB subtitle render limit.' });
+        return;
+      }
+      if (uploaded.totalBytes === 0) {
+        res.status(400).json({ error: 'Empty video payload.' });
+        return;
+      }
+
+      // Probe video duration & aspect so transparent bitmap subtitle overlay matches timing and frame ratio
+      const probe = await runProcessCapture(
+        'ffprobe',
+        [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration:stream=codec_type,width,height',
+          '-of',
+          'json',
+          uploaded.tmpFile,
+        ],
+        10000
+      );
+
+      let durSec = 600;
+      let outW = 1280;
+      let outH = 720;
+      if (probe.code === 0 && probe.stdout.trim()) {
+        try {
+          const parsed = JSON.parse(probe.stdout) as {
+            format?: { duration?: string };
+            streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
+          };
+          const d = Number(parsed.format?.duration);
+          if (Number.isFinite(d) && d > 0) {
+            durSec = Math.max(1, Math.min(14400, Math.ceil(d)));
+          }
+          const vStream = parsed.streams?.find(
+            (s) => s.codec_type === 'video' && typeof s.width === 'number' && typeof s.height === 'number'
+          );
+          if (vStream?.width && vStream?.height && vStream.width > 0 && vStream.height > 0) {
+            const scale = Math.min(1, 1280 / vStream.width, 720 / vStream.height);
+            outW = Math.max(320, Math.round((vStream.width * scale) / 2) * 2);
+            outH = Math.max(180, Math.round((vStream.height * scale) / 2) * 2);
+          }
+        } catch {
+          // use defaults
+        }
+      }
+
+      const outOverlayFile = path.join(tmpDir, 'sub_overlay.webm');
+      const filterGraph = `color=c=black@0.0:s=${outW}x${outH}:r=4:d=${durSec},format=rgba[bg];[0:${rawStreamIdx}]scale=${outW}:${outH}:force_original_aspect_ratio=decrease[sub];[bg][sub]overlay=(W-w)/2:(H-h)/2:eof_action=pass:shortest=1,format=yuva420p[v]`;
+
+      const rendered = await runProcessCapture(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-y',
+          '-i',
+          uploaded.tmpFile,
+          '-filter_complex',
+          filterGraph,
+          '-map',
+          '[v]',
+          '-an',
+          '-c:v',
+          'libvpx',
+          '-auto-alt-ref',
+          '0',
+          '-pix_fmt',
+          'yuva420p',
+          '-b:v',
+          '350k',
+          '-deadline',
+          'realtime',
+          '-cpu-used',
+          '8',
+          outOverlayFile,
+        ],
+        75000
+      );
+
+      if (rendered.code !== 0 || !fs.existsSync(outOverlayFile)) {
+        res.status(422).json({ error: 'Unable to render bitmap subtitle overlay.' });
+        return;
+      }
+
+      const overlayBuf = await fs.promises.readFile(outOverlayFile);
+      res.setHeader('Content-Type', 'video/webm');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(overlayBuf);
+    } catch {
+      res.status(500).json({ error: 'Bitmap subtitle overlay rendering failed.' });
+    } finally {
+      if (tmpDir) {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+  });
+
+  app.post('/api/video/audio-track', async (req, res) => {
+    const rawIdx = Number(req.query.trackIndex);
+    if (!Number.isInteger(rawIdx) || rawIdx < 0 || rawIdx > 31) {
+      res.status(400).json({ error: 'Invalid audio track index.' });
+      return;
+    }
+
+    let tmpDir = '';
+    try {
+      const uploaded = await streamRequestToTempVideo(req, 'sb-aud-');
+      tmpDir = uploaded.tmpDir;
+
+      if (uploaded.tooLarge) {
+        res.status(413).json({ error: 'Video exceeds 350MB audio extraction limit.' });
+        return;
+      }
+      if (uploaded.totalBytes === 0) {
+        res.status(400).json({ error: 'Empty video payload.' });
+        return;
+      }
+
+      const outAudioFile = path.join(tmpDir, 'track.m4a');
+      const extracted = await runProcessCapture(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-y',
+          '-i',
+          uploaded.tmpFile,
+          '-map',
+          `0:a:${rawIdx}`,
+          '-vn',
+          '-sn',
+          '-dn',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+          '-ac',
+          '2',
+          '-ar',
+          '48000',
+          '-movflags',
+          '+faststart',
+          outAudioFile,
+        ],
+        55000
+      );
+
+      if (extracted.code === 0 && fs.existsSync(outAudioFile)) {
+        const audioBuf = await fs.promises.readFile(outAudioFile);
+        res.setHeader('Content-Type', 'audio/mp4');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(audioBuf);
+        return;
+      }
+
+      // Fallback transcode to stereo MP3 for unusual channel layouts / codecs
+      const outMp3File = path.join(tmpDir, 'track.mp3');
+      const fallback = await runProcessCapture(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-y',
+          '-i',
+          uploaded.tmpFile,
+          '-map',
+          `0:a:${rawIdx}`,
+          '-vn',
+          '-sn',
+          '-dn',
+          '-af',
+          'aformat=channel_layouts=stereo',
+          '-c:a',
+          'libmp3lame',
+          '-b:a',
+          '192k',
+          '-ar',
+          '48000',
+          outMp3File,
+        ],
+        55000
+      );
+
+      if (fallback.code !== 0 || !fs.existsSync(outMp3File)) {
+        res.status(422).json({ error: 'Unable to render selected audio track.' });
+        return;
+      }
+
+      const mp3Buf = await fs.promises.readFile(outMp3File);
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(mp3Buf);
+    } catch {
+      res.status(500).json({ error: 'Audio track rendering failed.' });
+    } finally {
+      if (tmpDir) {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+  });
+
+  // ---- NDI & SRT Server Hub + Capabilities (/api/outputs/status, /ws/ndi, /ws/srt) ----
+  const getLanAddresses = (): string[] => {
+    const addrs: string[] = [];
+    const nets = os.networkInterfaces();
+    for (const ifaces of Object.values(nets)) {
+      if (!ifaces) continue;
+      for (const info of ifaces) {
+        if (info.family === 'IPv4' && !info.internal && info.address) {
+          addrs.push(info.address);
+        }
+      }
+    }
+    return addrs;
+  };
+
+  let srtProtocolSupported = true;
+  void runProcessCapture('ffmpeg', ['-protocols'], 4000).then((res) => {
+    srtProtocolSupported = res.code === 0 && /\bsrt\b/i.test(res.stdout);
+  });
+
+  interface NdiChannelMeta {
+    id: 'output1' | 'output2';
+    name: string;
+    source: string;
+    width: number;
+    height: number;
+    fps: number;
+  }
+
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+  const remoteWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const ndiWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+  const srtWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+
+  const ndiPublishers = new Set<WebSocket>();
+  const ndiReceivers = new Map<WebSocket, 'output1' | 'output2'>();
+  let activeNdiChannels: NdiChannelMeta[] = [];
+  let activeSrtRelays = 0;
+
+  const broadcastNdiSourcesToReceivers = () => {
+    const payload = JSON.stringify({ type: 'sources', channels: activeNdiChannels });
+    for (const rws of ndiReceivers.keys()) {
+      if (rws.readyState === WebSocket.OPEN) {
+        rws.send(payload);
+      }
+    }
+  };
+
+  const notifyNdiPublisherStats = () => {
+    const payload = JSON.stringify({ type: 'stats', receiverCount: ndiReceivers.size });
+    for (const pws of ndiPublishers) {
+      if (pws.readyState === WebSocket.OPEN) {
+        pws.send(payload);
+      }
+    }
+  };
+
+  app.get('/api/outputs/status', (_req, res) => {
+    res.json({
+      ok: true,
+      ndiHubReady: true,
+      srtSupported: srtProtocolSupported,
+      activeSrtRelays,
+      receiverCount: ndiReceivers.size,
+      channels: activeNdiChannels,
+      lanAddresses: getLanAddresses(),
+    });
+  });
+
+  ndiWss.on('connection', (ws: WebSocket, request: http.IncomingMessage) => {
+    let role = 'receiver';
+    try {
+      const parsed = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+      role = parsed.searchParams.get('role') === 'publisher' ? 'publisher' : 'receiver';
+    } catch {
+      role = 'receiver';
+    }
+
+    if (role === 'publisher') {
+      ndiPublishers.add(ws);
+      notifyNdiPublisherStats();
+
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) {
+          try {
+            const msg = JSON.parse(data.toString()) as {
+              type?: string;
+              channels?: unknown;
+            };
+            if (msg.type === 'manifest' && Array.isArray(msg.channels)) {
+              activeNdiChannels = msg.channels
+                .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+                .slice(0, 2)
+                .map((c) => ({
+                  id: c.id === 'output2' ? 'output2' : 'output1',
+                  name: typeof c.name === 'string' ? c.name.slice(0, 64) : 'Switchboard NDI',
+                  source: typeof c.source === 'string' ? c.source.slice(0, 32) : 'Output',
+                  width: Number.isFinite(Number(c.width)) ? Math.max(320, Math.min(3840, Number(c.width))) : 1920,
+                  height: Number.isFinite(Number(c.height)) ? Math.max(180, Math.min(2160, Number(c.height))) : 1080,
+                  fps: Number.isFinite(Number(c.fps)) ? Math.max(15, Math.min(60, Number(c.fps))) : 30,
+                }));
+              broadcastNdiSourcesToReceivers();
+            } else if (msg.type === 'stop') {
+              activeNdiChannels = [];
+              broadcastNdiSourcesToReceivers();
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+          return;
+        }
+
+        const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+        if (buf.length <= 1) return;
+        const chId: 'output1' | 'output2' = buf[0] === 2 ? 'output2' : 'output1';
+
+        for (const [rws, subscribed] of ndiReceivers.entries()) {
+          if (
+            subscribed === chId &&
+            rws.readyState === WebSocket.OPEN &&
+            rws.bufferedAmount < 2 * 1024 * 1024
+          ) {
+            rws.send(buf);
+          }
+        }
+      });
+
+      const onPubClose = () => {
+        ndiPublishers.delete(ws);
+        if (ndiPublishers.size === 0) {
+          activeNdiChannels = [];
+          broadcastNdiSourcesToReceivers();
+        }
+      };
+      ws.on('close', onPubClose);
+      ws.on('error', onPubClose);
+      return;
+    }
+
+    // NDI Receiver subscriber
+    ndiReceivers.set(ws, 'output1');
+    notifyNdiPublisherStats();
+    ws.send(JSON.stringify({ type: 'sources', channels: activeNdiChannels }));
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      try {
+        const msg = JSON.parse(data.toString()) as { type?: string; channelId?: string };
+        if (msg.type === 'subscribe') {
+          ndiReceivers.set(ws, msg.channelId === 'output2' ? 'output2' : 'output1');
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    const onRecvClose = () => {
+      ndiReceivers.delete(ws);
+      notifyNdiPublisherStats();
+    };
+    ws.on('close', onRecvClose);
+    ws.on('error', onRecvClose);
+  });
+
+  function isValidSrtCallerHost(host: string): boolean {
+    const clean = host.trim().toLowerCase();
+    if (!clean || clean.length > 253 || /[\s/?#@:\\\r\n\0]/.test(clean)) return false;
+    if (clean === '169.254.169.254' || clean.startsWith('169.254.')) return false;
+    if (clean === 'localhost' || clean === '127.0.0.1' || clean === '0.0.0.0') return false;
+    if (net.isIP(clean) === 4) return true;
+    return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(clean);
+  }
+
+  srtWss.on('connection', (ws: WebSocket) => {
+    let srtProc: ChildProcess | null = null;
+    let counted = false;
+
+    const cleanupSrt = () => {
+      if (srtProc) {
+        try {
+          srtProc.stdin?.end();
+          srtProc.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+        srtProc = null;
+      }
+      if (counted) {
+        counted = false;
+        activeSrtRelays = Math.max(0, activeSrtRelays - 1);
+      }
+    };
+
+    const sendSrtStatus = (
+      state: 'connecting' | 'live' | 'error' | 'stopped',
+      message: string,
+      srtUrl?: string
+    ) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'status', state, message, ...(srtUrl ? { srtUrl } : {}) }));
+      }
+    };
+
+    ws.on('message', (data, isBinary) => {
+      if (!isBinary) {
+        try {
+          const msg = JSON.parse(data.toString()) as {
+            type?: string;
+            mode?: unknown;
+            host?: unknown;
+            port?: unknown;
+            latencyMs?: unknown;
+            bitrateKbps?: unknown;
+            fps?: unknown;
+          };
+
+          if (msg.type === 'stop') {
+            cleanupSrt();
+            sendSrtStatus('stopped', 'SRT output stopped');
+            return;
+          }
+
+          if (msg.type === 'start') {
+            if (srtProc) cleanupSrt();
+            if (!srtProtocolSupported) {
+              sendSrtStatus('error', 'Server FFmpeg build does not have SRT protocol enabled.');
+              return;
+            }
+            if (activeSrtRelays >= 2) {
+              sendSrtStatus('error', 'Maximum concurrent SRT outputs reached.');
+              return;
+            }
+
+            const mode = msg.mode === 'caller' ? 'caller' : 'listener';
+            const rawPort = parseInt(String(msg.port ?? 9000), 10);
+            const port = Number.isInteger(rawPort) && rawPort >= 1024 && rawPort <= 65535 ? rawPort : 9000;
+            const rawLatency = parseInt(String(msg.latencyMs ?? 120), 10);
+            const latencyMs = Number.isInteger(rawLatency) ? Math.max(20, Math.min(2000, rawLatency)) : 120;
+            const latencyUs = latencyMs * 1000;
+            const rawBitrate = parseInt(String(msg.bitrateKbps ?? 6000), 10);
+            const bitrateKbps = Number.isInteger(rawBitrate) ? Math.max(500, Math.min(20000, rawBitrate)) : 6000;
+            const rawFps = parseInt(String(msg.fps ?? 30), 10);
+            const fps = Number.isInteger(rawFps) ? Math.max(24, Math.min(60, rawFps)) : 30;
+            const gop = fps * 2;
+
+            let targetUrl = '';
+            let displayUrl = '';
+            if (mode === 'caller') {
+              const host = typeof msg.host === 'string' ? msg.host.trim() : '';
+              if (!isValidSrtCallerHost(host)) {
+                sendSrtStatus('error', 'Enter a valid SRT destination host/IP in Outputs / NDI / SRT settings.');
+                return;
+              }
+              targetUrl = `srt://${host}:${port}?mode=caller&latency=${latencyUs}&transtype=live`;
+              displayUrl = `srt://${host}:${port}`;
+            } else {
+              targetUrl = `srt://0.0.0.0:${port}?mode=listener&latency=${latencyUs}&transtype=live`;
+              const lanIp = getLanAddresses()[0] || '0.0.0.0';
+              displayUrl = `srt://${lanIp}:${port}?mode=caller&latency=${latencyUs}`;
+            }
+
+            activeSrtRelays++;
+            counted = true;
+            sendSrtStatus(
+              'connecting',
+              mode === 'caller' ? `Connecting SRT to ${displayUrl}...` : `Listening for SRT on port ${port}...`,
+              displayUrl
+            );
+
+            const args = [
+              '-loglevel',
+              'error',
+              '-fflags',
+              '+genpts',
+              '-i',
+              'pipe:0',
+              '-c:v',
+              'libx264',
+              '-preset',
+              'veryfast',
+              '-tune',
+              'zerolatency',
+              '-b:v',
+              `${bitrateKbps}k`,
+              '-maxrate',
+              `${bitrateKbps}k`,
+              '-bufsize',
+              `${bitrateKbps * 2}k`,
+              '-pix_fmt',
+              'yuv420p',
+              '-g',
+              String(gop),
+              '-c:a',
+              'aac',
+              '-b:a',
+              '128k',
+              '-ar',
+              '48000',
+              '-f',
+              'mpegts',
+              targetUrl,
+            ];
+
+            srtProc = spawn('ffmpeg', args, {
+              shell: false,
+              stdio: ['pipe', 'ignore', 'pipe'],
+            });
+
+            srtProc.stdin?.on('error', () => {
+              // ignore EPIPE on close
+            });
+
+            let stderrTail = '';
+            srtProc.stderr?.on('data', (chunk: Buffer) => {
+              stderrTail = (stderrTail + chunk.toString()).slice(-400);
+            });
+
+            srtProc.on('spawn', () => {
+              sendSrtStatus(
+                'live',
+                mode === 'listener' ? `SRT Listener active (port ${port})` : `SRT Caller live`,
+                displayUrl
+              );
+            });
+
+            srtProc.on('error', () => {
+              sendSrtStatus('error', 'Failed to start FFmpeg SRT output.');
+              cleanupSrt();
+            });
+
+            srtProc.on('close', (code) => {
+              if (code && code !== 0) {
+                const detail = stderrTail.trim().split('\n').pop() || `SRT exited (${code})`;
+                sendSrtStatus('error', detail.slice(0, 120));
+              } else {
+                sendSrtStatus('stopped', 'SRT output closed');
+              }
+              cleanupSrt();
+            });
+          }
+        } catch {
+          sendSrtStatus('error', 'Malformed SRT control command.');
+        }
+        return;
+      }
+
+      if (srtProc && srtProc.stdin && srtProc.stdin.writable) {
+        try {
+          const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+          srtProc.stdin.write(buf);
+        } catch {
+          // ignore write after close
+        }
+      }
+    });
+
+    ws.on('close', cleanupSrt);
+    ws.on('error', cleanupSrt);
+  });
+
+  // ---- Secure Web Controller WebSocket Hub (/ws/remote) ----
+  const studioSockets = new Set<WebSocket>();
+  const remoteSessions = new Map<
+    WebSocket,
+    { authenticated: boolean; failedAttempts: number; lockedUntil: number }
+  >();
+  let remoteConfig: {
+    enabled: boolean;
+    readOnly: boolean;
+    passcodeSalt: Buffer | null;
+    passcodeHash: Buffer | null;
+  } = {
+    enabled: true,
+    readOnly: false,
+    passcodeSalt: null,
+    passcodeHash: null,
+  };
+  let latestRemoteSnapshot: Record<string, unknown> | null = null;
+
+  const setRemotePasscode = (rawPasscode: string) => {
+    const trimmed = rawPasscode.trim();
+    if (!trimmed) {
+      remoteConfig.passcodeSalt = null;
+      remoteConfig.passcodeHash = null;
+      return;
+    }
+    const salt = crypto.randomBytes(16);
+    const hash = crypto.scryptSync(trimmed, salt, 32);
+    remoteConfig.passcodeSalt = salt;
+    remoteConfig.passcodeHash = hash;
+  };
+
+  const verifyRemotePasscode = (candidate: string): boolean => {
+    if (!remoteConfig.passcodeHash || !remoteConfig.passcodeSalt) return true;
+    const derived = crypto.scryptSync(candidate.trim(), remoteConfig.passcodeSalt, 32);
+    if (derived.length !== remoteConfig.passcodeHash.length) return false;
+    return crypto.timingSafeEqual(derived, remoteConfig.passcodeHash);
+  };
+
+  const notifyStudioClientCount = () => {
+    let authedCount = 0;
+    for (const [sock, sess] of remoteSessions.entries()) {
+      if (sock.readyState === WebSocket.OPEN && sess.authenticated) authedCount++;
+    }
+    const payload = JSON.stringify({ type: 'clients', count: authedCount });
+    for (const s of studioSockets) {
+      if (s.readyState === WebSocket.OPEN) s.send(payload);
+    }
+  };
+
+  const broadcastSnapshotToRemotes = () => {
+    if (!latestRemoteSnapshot) return;
+    const snapshotWithRo = { ...latestRemoteSnapshot, readOnly: remoteConfig.readOnly };
+    const payload = JSON.stringify({ type: 'snapshot', snapshot: snapshotWithRo });
+    for (const [sock, sess] of remoteSessions.entries()) {
+      if (sock.readyState !== WebSocket.OPEN) continue;
+      if (!remoteConfig.enabled) {
+        sock.send(JSON.stringify({ type: 'disabled' }));
+      } else if (sess.authenticated) {
+        sock.send(payload);
+      }
+    }
+  };
+
+  const validateRemoteCommand = (cmd: unknown): Record<string, unknown> | null => {
+    if (!cmd || typeof cmd !== 'object') return null;
+    const obj = cmd as Record<string, unknown>;
+    const action = obj.action;
+    if (typeof action !== 'string') return null;
+
+    switch (action) {
+      case 'cut':
+      case 'auto':
+      case 'ftb':
+      case 'mute':
+      case 'bible-toggle':
+      case 'songs-toggle':
+      case 'hide-gfx':
+        return { action };
+      case 'preview':
+      case 'program':
+        if (typeof obj.inputId === 'string' && obj.inputId.length > 0 && obj.inputId.length <= 128) {
+          return { action, inputId: obj.inputId };
+        }
+        return null;
+      case 'bible-step':
+      case 'songs-step':
+      case 'cue-step':
+        if (obj.delta === -1 || obj.delta === 1) {
+          return { action, delta: obj.delta };
+        }
+        return null;
+      default:
+        return null;
+    }
+  };
+
+  remoteWss.on('connection', (ws: WebSocket, request: http.IncomingMessage) => {
+    let role = 'remote';
+    try {
+      const parsed = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+      role = parsed.searchParams.get('role') === 'studio' ? 'studio' : 'remote';
+    } catch {
+      role = 'remote';
+    }
+
+    if (role === 'studio') {
+      studioSockets.add(ws);
+      notifyStudioClientCount();
+
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) return;
+        try {
+          const msg = JSON.parse(data.toString()) as {
+            type?: string;
+            enabled?: unknown;
+            readOnly?: unknown;
+            passcode?: unknown;
+            snapshot?: unknown;
+          };
+
+          if (msg.type === 'config') {
+            const prevHadPin = Boolean(remoteConfig.passcodeHash);
+            remoteConfig.enabled = Boolean(msg.enabled);
+            remoteConfig.readOnly = Boolean(msg.readOnly);
+            if (typeof msg.passcode === 'string') {
+              setRemotePasscode(msg.passcode);
+            }
+            const hasPinNow = Boolean(remoteConfig.passcodeHash);
+
+            for (const [sock, sess] of remoteSessions.entries()) {
+              if (sock.readyState !== WebSocket.OPEN) continue;
+              if (!remoteConfig.enabled) {
+                sock.send(JSON.stringify({ type: 'disabled' }));
+              } else if (hasPinNow && (!sess.authenticated || !prevHadPin)) {
+                sess.authenticated = false;
+                sock.send(JSON.stringify({ type: 'auth_required' }));
+              } else if (!hasPinNow) {
+                sess.authenticated = true;
+              }
+            }
+            notifyStudioClientCount();
+            broadcastSnapshotToRemotes();
+          } else if (msg.type === 'snapshot' && msg.snapshot && typeof msg.snapshot === 'object') {
+            latestRemoteSnapshot = msg.snapshot as Record<string, unknown>;
+            broadcastSnapshotToRemotes();
+          }
+        } catch {
+          // ignore malformed studio message
+        }
+      });
+
+      ws.on('close', () => {
+        studioSockets.delete(ws);
+        if (studioSockets.size === 0) {
+          for (const [sock, sess] of remoteSessions.entries()) {
+            if (sock.readyState === WebSocket.OPEN && sess.authenticated) {
+              sock.send(JSON.stringify({ type: 'studio_offline' }));
+            }
+          }
+        }
+      });
+      return;
+    }
+
+    // Remote controller client
+    const requiresPin = Boolean(remoteConfig.passcodeHash);
+    const session = { authenticated: !requiresPin, failedAttempts: 0, lockedUntil: 0 };
+    remoteSessions.set(ws, session);
+
+    if (!remoteConfig.enabled) {
+      ws.send(JSON.stringify({ type: 'disabled' }));
+    } else if (requiresPin) {
+      ws.send(JSON.stringify({ type: 'auth_required' }));
+    } else if (studioSockets.size === 0 || !latestRemoteSnapshot) {
+      ws.send(JSON.stringify({ type: 'studio_offline' }));
+    } else {
+      ws.send(
+        JSON.stringify({
+          type: 'snapshot',
+          snapshot: { ...latestRemoteSnapshot, readOnly: remoteConfig.readOnly },
+        })
+      );
+    }
+    notifyStudioClientCount();
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      try {
+        const msg = JSON.parse(data.toString()) as {
+          type?: string;
+          passcode?: unknown;
+          command?: unknown;
+        };
+
+        if (msg.type === 'auth') {
+          if (!remoteConfig.enabled) {
+            ws.send(JSON.stringify({ type: 'disabled' }));
+            return;
+          }
+          const now = Date.now();
+          if (now < session.lockedUntil) {
+            ws.send(
+              JSON.stringify({
+                type: 'auth_required',
+                error: 'Too many incorrect attempts. Please wait a few seconds.',
+              })
+            );
+            return;
+          }
+          const candidate = typeof msg.passcode === 'string' ? msg.passcode : '';
+          if (verifyRemotePasscode(candidate)) {
+            session.authenticated = true;
+            session.failedAttempts = 0;
+            notifyStudioClientCount();
+            if (studioSockets.size === 0 || !latestRemoteSnapshot) {
+              ws.send(JSON.stringify({ type: 'studio_offline' }));
+            } else {
+              ws.send(
+                JSON.stringify({
+                  type: 'snapshot',
+                  snapshot: { ...latestRemoteSnapshot, readOnly: remoteConfig.readOnly },
+                })
+              );
+            }
+          } else {
+            session.failedAttempts++;
+            if (session.failedAttempts >= 5) {
+              session.lockedUntil = now + 15000;
+              session.failedAttempts = 0;
+            }
+            ws.send(
+              JSON.stringify({
+                type: 'auth_required',
+                error: 'Incorrect studio passcode.',
+              })
+            );
+          }
+          return;
+        }
+
+        if (msg.type === 'command') {
+          if (!remoteConfig.enabled) {
+            ws.send(JSON.stringify({ type: 'disabled' }));
+            return;
+          }
+          if (!session.authenticated) {
+            ws.send(JSON.stringify({ type: 'auth_required', error: 'Authentication required.' }));
+            return;
+          }
+          if (remoteConfig.readOnly) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Read-only tally mode is enabled.' }));
+            return;
+          }
+          const validated = validateRemoteCommand(msg.command);
+          if (!validated) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Unsupported remote command.' }));
+            return;
+          }
+          const forward = JSON.stringify({ type: 'command', command: validated });
+          for (const s of studioSockets) {
+            if (s.readyState === WebSocket.OPEN) s.send(forward);
+          }
+        }
+      } catch {
+        // ignore malformed remote message
+      }
+    });
+
+    ws.on('close', () => {
+      remoteSessions.delete(ws);
+      notifyStudioClientCount();
+    });
+    ws.on('error', () => {
+      remoteSessions.delete(ws);
+      notifyStudioClientCount();
+    });
+  });
 
   server.on('upgrade', (request, socket, head) => {
     try {
@@ -905,6 +2389,24 @@ async function startServer() {
       if (reqUrl.pathname === '/ws/rtmp') {
         wss.handleUpgrade(request, socket, head, (ws) => {
           wss.emit('connection', ws, request);
+        });
+        return;
+      }
+      if (reqUrl.pathname === '/ws/remote') {
+        remoteWss.handleUpgrade(request, socket, head, (ws) => {
+          remoteWss.emit('connection', ws, request);
+        });
+        return;
+      }
+      if (reqUrl.pathname === '/ws/ndi') {
+        ndiWss.handleUpgrade(request, socket, head, (ws) => {
+          ndiWss.emit('connection', ws, request);
+        });
+        return;
+      }
+      if (reqUrl.pathname === '/ws/srt') {
+        srtWss.handleUpgrade(request, socket, head, (ws) => {
+          srtWss.emit('connection', ws, request);
         });
         return;
       }

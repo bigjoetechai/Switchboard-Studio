@@ -175,20 +175,20 @@ const VerticalFader: React.FC<VerticalFaderProps> = ({
         style={{ bottom: `${unityRatio * 100}%` }}
         className="pointer-events-none absolute inset-x-0 flex items-center justify-between"
       >
-        <span className="w-1.5 h-[1.5px] bg-[#A78BFA]/70" />
-        <span className="w-1.5 h-[1.5px] bg-[#A78BFA]/70" />
+        <span className="w-1.5 h-[1.5px] bg-studio-pri-hi/70" />
+        <span className="w-1.5 h-[1.5px] bg-studio-pri-hi/70" />
       </div>
 
       {/* Recessed Vertical Rail */}
-      <div className="relative w-1.5 h-full bg-[#020617] rounded-full border border-white/[0.1] shadow-[inset_0_1px_4px_rgba(0,0,0,0.9)] overflow-hidden">
+      <div className="relative w-1.5 h-full bg-studio-outer rounded-full border border-white/[0.1] shadow-[inset_0_1px_4px_rgba(0,0,0,0.9)] overflow-hidden">
         <div
           style={{ height: `${ratio * 100}%` }}
           className={`absolute bottom-0 left-0 right-0 rounded-full transition-[background] duration-150 ${
             muted
               ? 'bg-zinc-700/70'
               : isMaster
-              ? 'bg-gradient-to-t from-[#312E81] via-[#8B5CF6] to-[#A78BFA]'
-              : 'bg-gradient-to-t from-[#312E81] to-[#8B5CF6]'
+              ? 'bg-gradient-to-t from-studio-sec via-studio-pri to-studio-pri-hi'
+              : 'bg-gradient-to-t from-studio-sec to-studio-pri'
           }`}
         />
       </div>
@@ -198,15 +198,15 @@ const VerticalFader: React.FC<VerticalFaderProps> = ({
         style={{ bottom: `calc(${ratio * 100}% - 7px)` }}
         className={`pointer-events-none absolute left-1/2 -translate-x-1/2 w-6 h-3.5 rounded-[3px] border flex items-center justify-center shadow-[0_2px_6px_rgba(0,0,0,0.85)] transition-colors duration-100 ${
           dragging
-            ? 'bg-gradient-to-b from-[#A78BFA] via-[#8B5CF6] to-[#4C1D95] border-[#A78BFA] scale-[1.04]'
+            ? 'bg-gradient-to-b from-studio-pri-hi via-studio-pri to-studio-sec-hover border-studio-pri-hi scale-[1.04]'
             : isMaster
-            ? 'bg-gradient-to-b from-[#F8FAFC] via-[#A78BFA] to-[#8B5CF6] border-[#09090b] group-hover:from-white group-hover:to-[#8B5CF6]'
-            : 'bg-gradient-to-b from-zinc-100 via-zinc-300 to-zinc-400 border-[#09090b] group-hover:from-[#A78BFA] group-hover:via-[#8B5CF6] group-hover:to-[#4C1D95]'
+            ? 'bg-gradient-to-b from-[#F8FAFC] via-studio-pri-hi to-studio-pri border-[#09090b] group-hover:from-white group-hover:to-studio-pri'
+            : 'bg-gradient-to-b from-zinc-100 via-zinc-300 to-zinc-400 border-[#09090b] group-hover:from-studio-pri-hi group-hover:via-studio-pri group-hover:to-studio-sec-hover'
         }`}
       >
         <span
           className={`w-4 h-[1.5px] rounded-full ${
-            dragging ? 'bg-white' : 'bg-[#0F172A]/85'
+            dragging ? 'bg-white' : 'bg-studio-bg/85'
           }`}
         />
       </div>
@@ -223,12 +223,12 @@ const VerticalVuBar: React.FC<VerticalVuBarProps> = ({ level, widthClass = 'w-2'
   const pct = Math.max(0, Math.min(100, Math.round(level * 100)));
   return (
     <div
-      className={`relative ${widthClass} h-full min-h-[118px] bg-[#020617] rounded-[3px] border border-white/[0.08] overflow-hidden`}
+      className={`relative ${widthClass} h-full min-h-[118px] bg-studio-outer rounded-[3px] border border-white/[0.08] overflow-hidden`}
     >
       <div className="absolute inset-0 bg-gradient-to-t from-emerald-500 via-amber-400 to-red-500" />
       <div
         style={{ height: `${100 - pct}%` }}
-        className="absolute top-0 left-0 right-0 bg-[#0F172A]/92 transition-[height] duration-75"
+        className="absolute top-0 left-0 right-0 bg-studio-bg/92 transition-[height] duration-75"
       />
       {/* Subtle segmented broadcast LED meter lines */}
       <div
@@ -371,7 +371,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   return (
     <aside
       aria-label="Audio Mixer & Studio Tools"
-      className={`shrink-0 flex flex-col bg-[#161B33]/95 backdrop-blur-xl border border-white/[0.1] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)] transition-[width] duration-200 ease-out ${
+      className={`shrink-0 flex flex-col bg-studio-card/95 backdrop-blur-xl border border-white/[0.1] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)] transition-[width] duration-200 ease-out ${
         isOpen ? 'w-full lg:w-[440px] max-lg:max-h-[340px]' : 'w-full lg:w-11'
       }`}
     >
@@ -384,7 +384,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
             title="Open Audio Mixer & Studio Tools"
             aria-label="Open Audio Mixer & Studio Tools"
             aria-expanded={false}
-            className="w-8 h-8 rounded-md bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border border-[#8B5CF6]/50 flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all duration-150 shrink-0"
+            className="w-8 h-8 rounded-md bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border border-studio-pri/50 flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all duration-150 shrink-0"
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -399,7 +399,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                   onClick={() => onOpenWithTab(tab.id)}
                   title={tab.fullLabel}
                   aria-label={tab.fullLabel}
-                  className="w-8 h-8 rounded-md bg-[#0F172A]/80 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-300 hover:text-white border border-white/[0.07] flex items-center justify-center transition-all shrink-0"
+                  className="w-8 h-8 rounded-md bg-studio-bg/80 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-300 hover:text-white border border-white/[0.07] flex items-center justify-center transition-all shrink-0"
                 >
                   <Icon className="w-4 h-4" />
                 </button>
@@ -410,14 +410,14 @@ export const StudioDock: React.FC<StudioDockProps> = ({
       ) : (
         <>
           {/* Expanded Right Panel Header: Collapse Arrow to Right + Segmented Dock Tab Bar */}
-          <div className="p-1.5 bg-[#1E1B4B]/95 border-b border-white/[0.08] flex items-center gap-1.5 shrink-0">
+          <div className="p-1.5 bg-studio-elev/95 border-b border-white/[0.08] flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onToggleOpen}
               title="Hide Panel to Right"
               aria-label="Hide Panel to Right"
               aria-expanded={true}
-              className="w-7 h-7 rounded-md bg-zinc-950/80 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-300 hover:text-white border border-white/[0.08] flex items-center justify-center transition-all shrink-0"
+              className="w-7 h-7 rounded-md bg-zinc-950/80 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-300 hover:text-white border border-white/[0.08] flex items-center justify-center transition-all shrink-0"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -434,8 +434,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     onClick={() => setActiveTab(tab.id)}
                     className={`flex-1 px-1.5 py-1 text-[10.5px] rounded-md border flex items-center justify-center gap-1 transition-all duration-150 whitespace-nowrap shrink-0 ${
                       active
-                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                        : 'border-transparent text-zinc-400 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                        ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'border-transparent text-zinc-400 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                     }`}
                   >
                     <Icon className="w-3 h-3 shrink-0" />
@@ -456,7 +456,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
         {activeTab === 'mixer' && (
           <div className="flex-1 min-h-0 flex flex-col gap-2">
             {/* Compact Mixer Utility Bar */}
-            <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 bg-[#0F172A]/90 border border-white/10 rounded-lg">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 bg-studio-bg/90 border border-white/10 rounded-lg">
               <div className="flex items-center gap-1.5">
                 <span className="text-[10.5px] font-mono-tabular text-zinc-300">
                   Inputs ({audioInputs.length})
@@ -466,7 +466,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     type="button"
                     onClick={onOpenAudioBuses}
                     title="Manage Audio Buses A, B, C, D in Settings"
-                    className="px-2 py-0.5 text-[10px] rounded border bg-zinc-900 hover:bg-[#312E81]/75 text-[#A78BFA] hover:text-white border-[#8B5CF6]/40 transition-all whitespace-nowrap"
+                    className="px-2 py-0.5 text-[10px] rounded border bg-zinc-900 hover:bg-studio-sec/75 text-studio-pri-hi hover:text-white border-studio-pri/40 transition-all whitespace-nowrap"
                   >
                     Buses A–D
                   </button>
@@ -484,7 +484,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                   title="Master Bus Peak Limiter (-2 dBFS ceiling)"
                   className={`px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border transition-all ${
                     audioMasterSettings.limiterEnabled
-                      ? 'bg-[#312E81]/75 text-white border-[#8B5CF6]/50'
+                      ? 'bg-studio-sec/75 text-white border-studio-pri/50'
                       : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
                   }`}
                 >
@@ -502,7 +502,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     duckingActive
                       ? 'bg-amber-600/85 text-white border-amber-400/70'
                       : audioMasterSettings.duckingEnabled
-                      ? 'bg-[#312E81]/75 text-white border-[#8B5CF6]/50'
+                      ? 'bg-studio-sec/75 text-white border-studio-pri/50'
                       : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
                   }`}
                 >
@@ -515,8 +515,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                   aria-pressed={showMasterDsp}
                   className={`px-1.5 py-0.5 text-[9.5px] rounded border flex items-center gap-1 transition-all ${
                     showMasterDsp
-                      ? 'bg-[#312E81]/85 text-[#A78BFA] border-[#8B5CF6]/60'
-                      : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/60 hover:text-white'
+                      ? 'bg-studio-sec/85 text-studio-pri-hi border-studio-pri/60'
+                      : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-studio-sec/60 hover:text-white'
                   }`}
                 >
                   <Sliders className="w-3 h-3" />
@@ -527,7 +527,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
 
             {/* Expandable Master DSP & Headphone Cue Panel */}
             {showMasterDsp && (
-              <div className="shrink-0 px-2.5 py-2 bg-[#0F172A]/95 border border-[#8B5CF6]/35 rounded-lg space-y-1.5 shadow-inner">
+              <div className="shrink-0 px-2.5 py-2 bg-studio-bg/95 border border-studio-pri/35 rounded-lg space-y-1.5 shadow-inner">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <span className="text-[10px] font-mono-tabular text-zinc-400">
                     LIMITER GR: {limiterReductionDb.toFixed(1)} dB
@@ -541,7 +541,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                         onClick={() => onUpdateAudioMasterSettings({ duckingDepthDb: db })}
                         className={`px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border transition-all ${
                           audioMasterSettings.duckingDepthDb === db
-                            ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/55'
+                            ? 'bg-studio-sec/80 text-white border-studio-pri/55'
                             : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
                         }`}
                       >
@@ -552,9 +552,9 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                 </div>
                 <div className="pt-1.5 border-t border-white/[0.07] flex items-center gap-2">
                   <div className="flex items-center gap-1 text-[10px] font-mono-tabular text-zinc-300 shrink-0">
-                    <Headphones className="w-3 h-3 text-[#A78BFA]" />
+                    <Headphones className="w-3 h-3 text-studio-pri-hi" />
                     <span>CUE</span>
-                    <span className="text-[#A78BFA]">
+                    <span className="text-studio-pri-hi">
                       {Math.round(audioMasterSettings.pflVolume * 100)}%
                     </span>
                   </div>
@@ -575,7 +575,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       type="button"
                       disabled={activePflCount === 0}
                       onClick={onClearAllPfl}
-                      className="px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:text-white disabled:opacity-40 transition-all shrink-0"
+                      className="px-1.5 py-0.5 text-[9.5px] font-mono-tabular rounded border bg-zinc-900 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:text-white disabled:opacity-40 transition-all shrink-0"
                     >
                       Clear ({activePflCount})
                     </button>
@@ -591,7 +591,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                 if (!cfgInp) return null;
                 const duckRole = cfgInp.audio.duckRole || 'none';
                 return (
-                  <div className="shrink-0 px-2.5 py-2 bg-[#161B33]/95 border border-[#8B5CF6]/45 rounded-lg space-y-2">
+                  <div className="shrink-0 px-2.5 py-2 bg-studio-card/95 border border-studio-pri/45 rounded-lg space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[10.5px] text-white truncate">
                         {String(cfgInp.number).padStart(2, '0')} · {cfgInp.name} Settings
@@ -616,7 +616,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                         }
                         className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border transition-all ${
                           cfgInp.audio.solo
-                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                            ? 'bg-studio-sec/85 text-white border-studio-pri/60'
                             : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white'
                         }`}
                       >
@@ -632,7 +632,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                         }
                         className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border transition-all ${
                           cfgInp.audio.afv
-                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
+                            ? 'bg-studio-sec/85 text-white border-studio-pri/60'
                             : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white'
                         }`}
                       >
@@ -661,7 +661,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       <label className="space-y-0.5">
                         <div className="flex justify-between text-[9.5px] text-zinc-400">
                           <span>PAN</span>
-                          <span className="font-mono-tabular text-[#A78BFA]">
+                          <span className="font-mono-tabular text-studio-pri-hi">
                             {cfgInp.audio.pan === 0
                               ? 'C'
                               : cfgInp.audio.pan < 0
@@ -688,7 +688,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       <label className="space-y-0.5">
                         <div className="flex justify-between text-[9.5px] text-zinc-400">
                           <span>LOW</span>
-                          <span className="font-mono-tabular text-[#A78BFA]">
+                          <span className="font-mono-tabular text-studio-pri-hi">
                             {cfgInp.audio.eqLow > 0 ? '+' : ''}
                             {cfgInp.audio.eqLow}dB
                           </span>
@@ -712,7 +712,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       <label className="space-y-0.5">
                         <div className="flex justify-between text-[9.5px] text-zinc-400">
                           <span>HIGH</span>
-                          <span className="font-mono-tabular text-[#A78BFA]">
+                          <span className="font-mono-tabular text-studio-pri-hi">
                             {cfgInp.audio.eqHigh > 0 ? '+' : ''}
                             {cfgInp.audio.eqHigh}dB
                           </span>
@@ -773,8 +773,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                           key={inp.id}
                           className={`w-full h-[242px] p-1.5 rounded-lg border flex flex-col items-center gap-1.5 transition-colors ${
                             isProgram
-                              ? 'bg-[#0A101C]/90 border-[#8B5CF6]/45'
-                              : 'bg-[#0F172A]/85 border-white/[0.08]'
+                              ? 'bg-[#0A101C]/90 border-studio-pri/45'
+                              : 'bg-studio-bg/85 border-white/[0.08]'
                           }`}
                         >
                         {/* Channel Header */}
@@ -826,8 +826,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                               aria-pressed={Boolean(inp.audio.pfl)}
                               className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
                                 inp.audio.pfl
-                                  ? 'bg-[#312E81]/90 text-[#A78BFA] border-[#8B5CF6]/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                                  : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/60 hover:border-[#8B5CF6]/45 hover:text-white'
+                                  ? 'bg-studio-sec/90 text-studio-pri-hi border-studio-pri/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                                  : 'bg-studio-card text-zinc-400 border-white/10 hover:bg-studio-sec/60 hover:border-studio-pri/45 hover:text-white'
                               }`}
                             >
                               <Headphones className="w-3.5 h-3.5" />
@@ -845,8 +845,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                               aria-pressed={!inp.audio.muted}
                               className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
                                 !inp.audio.muted
-                                  ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                                  : 'bg-[#161B33] text-zinc-500 border-white/10 hover:bg-[#312E81]/60 hover:border-[#8B5CF6]/45 hover:text-white'
+                                  ? 'bg-studio-sec/85 text-white border-studio-pri/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                                  : 'bg-studio-card text-zinc-500 border-white/10 hover:bg-studio-sec/60 hover:border-studio-pri/45 hover:text-white'
                               }`}
                             >
                               {inp.audio.muted ? (
@@ -865,13 +865,13 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                               aria-pressed={settingsInputId === inp.id}
                               className={`relative w-6 h-6 rounded border flex items-center justify-center transition-all ${
                                 settingsInputId === inp.id
-                                  ? 'bg-[#312E81]/90 text-[#A78BFA] border-[#8B5CF6]/70'
-                                  : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/60 hover:border-[#8B5CF6]/45 hover:text-white'
+                                  ? 'bg-studio-sec/90 text-studio-pri-hi border-studio-pri/70'
+                                  : 'bg-studio-card text-zinc-400 border-white/10 hover:bg-studio-sec/60 hover:border-studio-pri/45 hover:text-white'
                               }`}
                             >
                               <Sliders className="w-3 h-3" />
                               {hasSpecialMode && (
-                                <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#A78BFA]" />
+                                <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-studio-pri-hi" />
                               )}
                             </button>
                           </div>
@@ -913,8 +913,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                                   }
                                   className={`h-[22px] text-[10px] font-mono-tabular rounded border transition-all disabled:opacity-35 disabled:cursor-not-allowed ${
                                     active
-                                      ? 'bg-[#312E81]/90 hover:bg-[#4C1D95] text-[#A78BFA] border-[#8B5CF6]/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                                      : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/55 hover:border-[#8B5CF6]/45 hover:text-white'
+                                      ? 'bg-studio-sec/90 hover:bg-studio-sec-hover text-studio-pri-hi border-studio-pri/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                                      : 'bg-studio-card text-zinc-400 border-white/10 hover:bg-studio-sec/55 hover:border-studio-pri/45 hover:text-white'
                                   }`}
                                 >
                                   {busKey}
@@ -944,8 +944,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                                   }
                                   className={`h-[22px] text-[10px] font-mono-tabular rounded border transition-all disabled:opacity-35 disabled:cursor-not-allowed ${
                                     active
-                                      ? 'bg-[#312E81]/90 hover:bg-[#4C1D95] text-[#A78BFA] border-[#8B5CF6]/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                                      : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/55 hover:border-[#8B5CF6]/45 hover:text-white'
+                                      ? 'bg-studio-sec/90 hover:bg-studio-sec-hover text-studio-pri-hi border-studio-pri/75 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                                      : 'bg-studio-card text-zinc-400 border-white/10 hover:bg-studio-sec/55 hover:border-studio-pri/45 hover:text-white'
                                   }`}
                                 >
                                   {busKey}
@@ -962,7 +962,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
               </div>
 
               {/* Pinned Vertical Master Bus Strip — Aligned Flush with Channel Strips */}
-              <div className="w-[92px] shrink-0 h-[242px] self-start p-1.5 rounded-lg bg-[#161B33]/95 border border-[#8B5CF6]/45 shadow-[inset_0_1px_0_rgba(167,139,250,0.16)] flex flex-col items-center gap-1.5">
+              <div className="w-[92px] shrink-0 h-[242px] self-start p-1.5 rounded-lg bg-studio-card/95 border border-studio-pri/45 shadow-[inset_0_1px_0_var(--t-glow)] flex flex-col items-center gap-1.5">
                 <div className="w-full text-center shrink-0">
                   <div className="text-[10px] tracking-wider text-white leading-tight">MASTER</div>
                 </div>
@@ -995,8 +995,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       }
                       className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
                         activePflCount > 0
-                          ? 'bg-[#312E81]/90 text-[#A78BFA] border-[#8B5CF6]/70'
-                          : 'bg-[#161B33] text-zinc-500 border-white/10 disabled:opacity-60'
+                          ? 'bg-studio-sec/90 text-studio-pri-hi border-studio-pri/70'
+                          : 'bg-studio-card text-zinc-500 border-white/10 disabled:opacity-60'
                       }`}
                     >
                       <Headphones className="w-3.5 h-3.5" />
@@ -1009,7 +1009,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       aria-pressed={!masterMuted}
                       className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
                         !masterMuted
-                          ? 'bg-[#312E81]/90 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          ? 'bg-studio-sec/90 hover:bg-studio-sec-hover text-white border-studio-pri/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
                           : 'bg-rose-950/80 hover:bg-rose-900 text-rose-200 border-rose-500/50'
                       }`}
                     >
@@ -1027,8 +1027,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       aria-pressed={showMasterDsp}
                       className={`w-6 h-6 rounded border flex items-center justify-center transition-all ${
                         showMasterDsp
-                          ? 'bg-[#312E81]/90 text-[#A78BFA] border-[#8B5CF6]/70'
-                          : 'bg-[#161B33] text-zinc-400 border-white/10 hover:bg-[#312E81]/60 hover:border-[#8B5CF6]/45 hover:text-white'
+                          ? 'bg-studio-sec/90 text-studio-pri-hi border-studio-pri/70'
+                          : 'bg-studio-card text-zinc-400 border-white/10 hover:bg-studio-sec/60 hover:border-studio-pri/45 hover:text-white'
                       }`}
                     >
                       <Sliders className="w-3 h-3" />
@@ -1040,7 +1040,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                 <div className="w-full shrink-0 space-y-1">
                   <div
                     className={`text-center text-[10px] font-mono-tabular leading-tight ${
-                      masterMuted ? 'text-rose-300' : 'text-[#A78BFA]'
+                      masterMuted ? 'text-rose-300' : 'text-studio-pri-hi'
                     }`}
                   >
                     {masterMuted ? 'MUTED' : gainToDb(masterVolume)}
@@ -1054,7 +1054,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     className={`w-full h-[22px] px-1 text-[9.5px] font-mono-tabular rounded border flex items-center justify-center gap-1 transition-all whitespace-nowrap ${
                       masterMuted
                         ? 'bg-rose-950/85 hover:bg-rose-900 text-rose-200 border-rose-500/55'
-                        : 'bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                        : 'bg-studio-sec/85 hover:bg-studio-sec-hover text-white border-studio-pri/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
                     }`}
                   >
                     {masterMuted ? (
@@ -1070,7 +1070,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     )}
                   </button>
 
-                  <div className="w-full h-[22px] rounded bg-[#0F172A]/85 border border-[#8B5CF6]/30 flex items-center justify-center text-[9px] font-mono-tabular tracking-wider text-[#A78BFA]">
+                  <div className="w-full h-[22px] rounded bg-studio-bg/85 border border-studio-pri/30 flex items-center justify-center text-[9px] font-mono-tabular tracking-wider text-studio-pri-hi">
                     OUT · L/R
                   </div>
                 </div>
@@ -1099,8 +1099,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     onClick={() => setColorSubTab(sub.id as 'color' | 'chroma' | 'ptz')}
                     className={`px-2 py-1 text-[11px] rounded-md border transition-all ${
                       colorSubTab === sub.id
-                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                        : 'border-transparent text-zinc-400 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                        ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'border-transparent text-zinc-400 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                     }`}
                   >
                     {sub.label}
@@ -1123,8 +1123,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     }
                     className={`px-3 py-1 text-xs rounded-lg border transition-all ${
                       selectedInput.chromaKey.enabled
-                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                        ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                     }`}
                   >
                     {selectedInput.chromaKey.enabled ? 'Keyer Enabled' : 'Enable Keyer'}
@@ -1141,11 +1141,11 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                         title="Pick color directly from Preview Monitor"
                         className={`px-2 py-1 text-[11px] rounded border flex items-center gap-1 transition-all ${
                           eyedropperActive
-                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/70 ring-1 ring-[#8B5CF6]/50'
-                            : 'bg-zinc-900 text-zinc-200 border-white/10 hover:bg-[#312E81]/70 hover:border-[#8B5CF6]/45 hover:text-white'
+                            ? 'bg-studio-sec/85 text-white border-studio-pri/70 ring-1 ring-studio-pri/50'
+                            : 'bg-zinc-900 text-zinc-200 border-white/10 hover:bg-studio-sec/70 hover:border-studio-pri/45 hover:text-white'
                         }`}
                       >
-                        <Pipette className="w-3 h-3 text-[#A78BFA]" />
+                        <Pipette className="w-3 h-3 text-studio-pri-hi" />
                         <span>{eyedropperActive ? 'Picking...' : 'Pick Color'}</span>
                       </button>
                     )}
@@ -1188,7 +1188,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     <div key={ctrl.key} className="space-y-1">
                       <div className="flex justify-between text-xs">
                         <span className="text-zinc-300">{ctrl.label}</span>
-                        <span className="font-mono-tabular text-[#A78BFA]">{val}%</span>
+                        <span className="font-mono-tabular text-studio-pri-hi">{val}%</span>
                       </div>
                       <input
                         type="range"
@@ -1243,7 +1243,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     <div key={ctrl.key} className="space-y-1">
                       <div className="flex justify-between text-xs">
                         <span className="text-zinc-300">{ctrl.label}</span>
-                        <span className="font-mono-tabular text-[#A78BFA]">{val}</span>
+                        <span className="font-mono-tabular text-studio-pri-hi">{val}</span>
                       </div>
                       <input
                         type="range"
@@ -1279,7 +1279,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                             ptz: { ...c.ptz, zoom: p.zoom, panX: p.panX, panY: p.panY },
                           }))
                         }
-                        className="px-2.5 py-1 text-[11px] bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-md transition-all"
+                        className="px-2.5 py-1 text-[11px] bg-zinc-900 hover:bg-studio-sec/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-md transition-all"
                       >
                         {p.name}
                       </button>
@@ -1295,8 +1295,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     }
                     className={`px-2.5 py-1 text-[11px] rounded-md border flex items-center gap-1 transition-all ${
                       selectedInput.ptz.flipH
-                        ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                        ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                     }`}
                   >
                     <FlipHorizontal className="w-3 h-3" />
@@ -1318,7 +1318,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     <div key={ctrl.key} className="space-y-1">
                       <div className="flex justify-between text-xs">
                         <span className="text-zinc-300">{ctrl.label}</span>
-                        <span className="font-mono-tabular text-[#A78BFA]">
+                        <span className="font-mono-tabular text-studio-pri-hi">
                           {ctrl.key === 'zoom' ? `${val.toFixed(2)}x` : val}
                         </span>
                       </div>
@@ -1361,8 +1361,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       onClick={() => onToggleOverlay(ovl.channel)}
                       className={`px-2.5 py-0.5 text-[11px] font-mono-tabular rounded-md border transition-all ${
                         ovl.active
-                          ? 'bg-[#312E81]/75 hover:bg-[#4C1D95]/85 backdrop-blur-md text-white border-[#8B5CF6]/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                          : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-[#312E81]/70 hover:backdrop-blur-md hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
+                          ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
                       }`}
                     >
                       {ovl.active ? 'ON AIR' : 'OFF'}
@@ -1375,7 +1375,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       onChange={(e) =>
                         onUpdateOverlay(ovl.channel, { inputId: e.target.value || null })
                       }
-                      className="px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-[#8B5CF6]"
+                      className="px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-studio-pri"
                     >
                       <option value="">-- Unassigned --</option>
                       {inputs.map((inp) => (
@@ -1392,7 +1392,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                           placement: e.target.value as OverlayPlacement,
                         })
                       }
-                      className="px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-[#8B5CF6]"
+                      className="px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-studio-pri"
                     >
                       <option value="fullscreen">Full / Alpha Overlay</option>
                       <option value="pip-tr">PiP Top-Right</option>
@@ -1406,8 +1406,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
             </div>
 
             {selectedInput?.type === 'title' && selectedInput.titleConfig && (
-              <div className="p-3 bg-[#0F172A]/90 border border-[#8B5CF6]/35 rounded-lg space-y-2">
-                <div className="text-xs text-[#A78BFA]">
+              <div className="p-3 bg-studio-bg/90 border border-studio-pri/35 rounded-lg space-y-2">
+                <div className="text-xs text-studio-pri-hi">
                   Live Title Data: {selectedInput.name}
                 </div>
                 <input
@@ -1422,7 +1422,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     }))
                   }
                   placeholder="Headline"
-                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
                 />
                 <input
                   type="text"
@@ -1436,7 +1436,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                     }))
                   }
                   placeholder="Subtitle / Ticker text"
-                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                  className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
                 />
 
                 {selectedInput.titleConfig.template === 'scoreboard' && (
@@ -1476,7 +1476,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                                 : undefined,
                             }))
                           }
-                          className="px-1.5 text-xs bg-[#7C3AED] hover:bg-[#8B5CF6] hover:text-white rounded text-white transition-colors"
+                          className="px-1.5 text-xs bg-[#7C3AED] hover:bg-studio-pri hover:text-white rounded text-white transition-colors"
                         >
                           +
                         </button>
@@ -1518,7 +1518,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                                 : undefined,
                             }))
                           }
-                          className="px-1.5 text-xs bg-[#7C3AED] hover:bg-[#8B5CF6] hover:text-white rounded text-white transition-colors"
+                          className="px-1.5 text-xs bg-[#7C3AED] hover:bg-studio-pri hover:text-white rounded text-white transition-colors"
                         >
                           +
                         </button>
@@ -1555,7 +1555,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                           p.id as '2box' | 'pip' | 'quad' | 'presenter'
                         )
                       }
-                      className="px-2.5 py-1.5 text-[11px] bg-zinc-900 hover:bg-[#312E81]/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-[#8B5CF6]/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-lg transition-all"
+                      className="px-2.5 py-1.5 text-[11px] bg-zinc-900 hover:bg-studio-sec/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border border-white/10 hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] rounded-lg transition-all"
                     >
                       {p.label}
                     </button>
@@ -1601,7 +1601,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                             ),
                           }));
                         }}
-                        className="w-full px-2.5 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-[#8B5CF6]"
+                        className="w-full px-2.5 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100 focus:outline-none focus:border-studio-pri"
                       >
                         <option value="">-- Empty Layer --</option>
                         {inputs
@@ -1618,10 +1618,10 @@ export const StudioDock: React.FC<StudioDockProps> = ({
               </>
             ) : (
               <div className="p-5 bg-zinc-950/75 border border-white/[0.07] rounded-lg text-center space-y-2">
-                <Sliders className="w-5 h-5 text-[#8B5CF6] mx-auto" />
+                <Sliders className="w-5 h-5 text-studio-pri mx-auto" />
                 <p className="text-xs text-zinc-300 leading-relaxed">
                   Select a <span className="text-white">MultiView</span> input (such as{' '}
-                  <span className="text-[#A78BFA]">8. MVIEW · Split 2-Box</span>) to edit its composite layers, or add a new MultiView scene.
+                  <span className="text-studio-pri-hi">8. MVIEW · Split 2-Box</span>) to edit its composite layers, or add a new MultiView scene.
                 </p>
               </div>
             )}

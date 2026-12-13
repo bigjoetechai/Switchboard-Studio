@@ -23,6 +23,7 @@ import {
   SongItem,
   SongsDisplayState,
   SongsLayoutMode,
+  SongsLineMode,
 } from '../types/broadcast';
 import { breakSongSlides, slidesToRawLyrics, splitLyricsIntoSlides } from '../data/songsData';
 import { renderSongsOverlayToContext } from '../engine/videoCompositor';
@@ -241,7 +242,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
     [songs, selectedSongId]
   );
 
-  const maxLinesPerSlide: 2 | 3 | 4 = songsState.maxLinesPerSlide || 4;
+  const maxLinesPerSlide: SongsLineMode = songsState.maxLinesPerSlide || 'default';
 
   const displayedSlides = useMemo(() => {
     if (!selectedSong) return [];
@@ -309,7 +310,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
     song: SongItem,
     slideIdx: number,
     forceLive = false,
-    overrideMaxLines?: 2 | 3 | 4
+    overrideMaxLines?: SongsLineMode
   ) => {
     const lineLimit = overrideMaxLines ?? maxLinesPerSlide;
     const brokenSlides = breakSongSlides(song.slides, lineLimit);
@@ -331,7 +332,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
     }));
   };
 
-  const handleSetMaxLines = (nextLimit: 2 | 3 | 4) => {
+  const handleSetMaxLines = (nextLimit: SongsLineMode) => {
     if (!selectedSong) {
       onChangeSongsState((prev) => ({ ...prev, maxLinesPerSlide: nextLimit }));
       return;
@@ -486,12 +487,12 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
             disabled={importing}
             onClick={() => fileInputRef.current?.click()}
             title="Import Songs.db, SongWords.db, .docx, .doc, .txt, or .rtf lyric files"
-            className="px-2 py-1 text-[11px] font-medium rounded-md border bg-zinc-900/90 hover:bg-[#312E81]/80 text-zinc-200 hover:text-white border-white/15 hover:border-[#8B5CF6]/55 flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-50"
+            className="px-2 py-1 text-[11px] font-medium rounded-md border bg-zinc-900/90 hover:bg-studio-sec/80 text-zinc-200 hover:text-white border-white/15 hover:border-studio-pri/55 flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-50"
           >
             {importing ? (
-              <Loader2 className="w-3 h-3 animate-spin text-[#A78BFA]" />
+              <Loader2 className="w-3 h-3 animate-spin text-studio-pri-hi" />
             ) : (
-              <Upload className="w-3 h-3 text-[#A78BFA]" />
+              <Upload className="w-3 h-3 text-studio-pri-hi" />
             )}
             <span>Import</span>
           </button>
@@ -500,7 +501,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
             type="button"
             onClick={openCreateEditor}
             title="Add new song lyrics manually"
-            className="px-2 py-1 text-[11px] font-medium rounded-md border bg-[#312E81]/80 hover:bg-[#4C1D95]/90 text-white border-[#8B5CF6]/55 flex items-center gap-1 transition-colors whitespace-nowrap"
+            className="px-2 py-1 text-[11px] font-medium rounded-md border bg-studio-sec/80 hover:bg-studio-sec-hover/90 text-white border-studio-pri/55 flex items-center gap-1 transition-colors whitespace-nowrap"
           >
             <Plus className="w-3 h-3" />
             <span>New</span>
@@ -511,7 +512,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
       {editorMode !== 'closed' ? (
         <form
           onSubmit={handleSaveSongDraft}
-          className="flex-1 min-h-0 flex flex-col p-3.5 bg-[#0F172A] space-y-2.5 overflow-y-auto studio-scroll"
+          className="flex-1 min-h-0 flex flex-col p-3.5 bg-studio-bg space-y-2.5 overflow-y-auto studio-scroll"
         >
           <div className="flex items-center justify-between border-b border-white/[0.08] pb-2">
             <h3 className="text-xs font-semibold text-white">
@@ -535,7 +536,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                 value={draftTitle}
                 onChange={(e) => setDraftTitle(e.target.value)}
                 placeholder="e.g. Amazing Grace"
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/15 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/15 rounded-md text-white focus:outline-none focus:border-studio-pri"
               />
             </div>
             <div>
@@ -545,7 +546,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                 value={draftAuthor}
                 onChange={(e) => setDraftAuthor(e.target.value)}
                 placeholder="e.g. John Newton"
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-white/15 rounded-md text-white focus:outline-none focus:border-[#8B5CF6]"
+                className="w-full px-2.5 py-1.5 text-xs bg-studio-bg border border-white/15 rounded-md text-white focus:outline-none focus:border-studio-pri"
               />
             </div>
           </div>
@@ -558,7 +559,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
               value={draftLyrics}
               onChange={(e) => setDraftLyrics(e.target.value)}
               rows={10}
-              className="flex-1 w-full p-2.5 text-xs font-mono bg-[#0F172A] border border-white/15 rounded-md text-zinc-100 leading-relaxed focus:outline-none focus:border-[#8B5CF6] resize-none"
+              className="flex-1 w-full p-2.5 text-xs font-mono bg-studio-bg border border-white/15 rounded-md text-zinc-100 leading-relaxed focus:outline-none focus:border-studio-pri resize-none"
             />
           </div>
 
@@ -572,7 +573,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
             </button>
             <button
               type="submit"
-              className="px-3 py-1.5 text-xs font-semibold rounded-md bg-[#312E81] hover:bg-[#4C1D95] border border-[#8B5CF6]/60 text-white flex items-center gap-1.5"
+              className="px-3 py-1.5 text-xs font-semibold rounded-md bg-studio-sec hover:bg-studio-sec-hover border border-studio-pri/60 text-white flex items-center gap-1.5"
             >
               <Save className="w-3.5 h-3.5" />
               <span>Save Song</span>
@@ -582,15 +583,15 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
       ) : (
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[0.95fr_1.15fr] divide-y md:divide-y-0 md:divide-x divide-white/[0.08] overflow-hidden">
           {/* LEFT COLUMN: Song Library & Queue */}
-          <div className="flex flex-col min-h-0 overflow-hidden bg-[#0F172A]">
-            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#161B33] border-b border-white/[0.07]">
+          <div className="flex flex-col min-h-0 overflow-hidden bg-studio-bg">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-studio-card border-b border-white/[0.07]">
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => setLeftTab('library')}
                   className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-all whitespace-nowrap ${
                     leftTab === 'library'
-                      ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                      ? 'bg-studio-sec/80 text-white border-studio-pri/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
                       : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/[0.06]'
                   }`}
                 >
@@ -601,7 +602,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                   onClick={() => setLeftTab('queue')}
                   className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-all whitespace-nowrap ${
                     leftTab === 'queue'
-                      ? 'bg-[#312E81]/80 text-white border-[#8B5CF6]/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                      ? 'bg-studio-sec/80 text-white border-studio-pri/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
                       : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/[0.06]'
                   }`}
                 >
@@ -614,7 +615,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                   type="checkbox"
                   checked={instantLiveOnClick}
                   onChange={(e) => setInstantLiveOnClick(e.target.checked)}
-                  className="rounded border-white/20 bg-zinc-900 accent-[#8B5CF6]"
+                  className="rounded border-white/20 bg-zinc-900 accent-studio-pri"
                 />
                 <span>Live on click</span>
               </label>
@@ -631,7 +632,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                       : 'No songs match your search.'}
                   </p>
                   <p className="text-[11px] text-zinc-500">
-                    Click <span className="text-[#A78BFA]">Import</span> to load Songs.db,
+                    Click <span className="text-studio-pri-hi">Import</span> to load Songs.db,
                     SongWords.db, .docx, .doc, .txt, or .rtf lyric files.
                   </p>
                 </div>
@@ -645,15 +646,15 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                       onClick={() => stageSlide(song, 0)}
                       className={`group px-2.5 py-2 rounded-lg border cursor-pointer transition-all flex items-center justify-between gap-2 ${
                         isSelected
-                          ? 'bg-[#312E81]/60 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
-                          : 'bg-[#161B33]/80 text-zinc-200 border-white/[0.06] hover:bg-[#312E81]/30 hover:border-[#8B5CF6]/35'
+                          ? 'bg-studio-sec/60 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
+                          : 'bg-studio-card/80 text-zinc-200 border-white/[0.06] hover:bg-studio-sec/30 hover:border-studio-pri/35'
                       }`}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-medium truncate flex items-center gap-1.5">
                           <span className="truncate">{song.title}</span>
                           {isLiveSong && (
-                            <span className="text-[9.5px] font-semibold text-[#A78BFA] shrink-0">
+                            <span className="text-[9.5px] font-semibold text-studio-pri-hi shrink-0">
                               ON AIR
                             </span>
                           )}
@@ -718,19 +719,25 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     <span className="text-[10px] text-zinc-400 mr-0.5">Lines</span>
-                    {([2, 3, 4] as const).map((n) => (
+                    {(['default', 2, 3, 4] as const).map((opt) => (
                       <button
-                        key={n}
+                        key={String(opt)}
                         type="button"
-                        onClick={() => handleSetMaxLines(n)}
-                        title={`Auto-break lyrics into ${n} lines per slide`}
-                        className={`w-6 h-5 rounded border text-[10.5px] font-mono-tabular font-semibold transition-all ${
-                          maxLinesPerSlide === n
-                            ? 'bg-[#312E81]/90 text-white border-[#8B5CF6]/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
-                            : 'bg-[#161B33] text-zinc-400 border-white/10 hover:text-white hover:bg-[#312E81]/45'
+                        onClick={() => handleSetMaxLines(opt)}
+                        title={
+                          opt === 'default'
+                            ? 'Keep original lyrics stanza lines as written'
+                            : `Auto-break lyrics into ${opt} lines per slide`
+                        }
+                        className={`${
+                          opt === 'default' ? 'px-1.5' : 'w-6'
+                        } h-5 rounded border text-[10.5px] font-mono-tabular font-semibold transition-all ${
+                          maxLinesPerSlide === opt
+                            ? 'bg-studio-sec/90 text-white border-studio-pri/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                            : 'bg-studio-card text-zinc-400 border-white/10 hover:text-white hover:bg-studio-sec/45'
                         }`}
                       >
-                        {n}
+                        {opt === 'default' ? 'Default' : opt}
                       </button>
                     ))}
                   </div>
@@ -746,11 +753,11 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                         onDoubleClick={() => stageSlide(selectedSong, idx, true)}
                         className={`w-full text-left px-2.5 py-1.5 rounded-lg border transition-all ${
                           isCurrentSlide
-                            ? 'bg-[#312E81]/65 text-white border-[#8B5CF6]/65'
-                            : 'bg-[#161B33] text-zinc-200 border-white/[0.06] hover:bg-[#312E81]/30 hover:border-[#8B5CF6]/35'
+                            ? 'bg-studio-sec/65 text-white border-studio-pri/65'
+                            : 'bg-studio-card text-zinc-200 border-white/[0.06] hover:bg-studio-sec/30 hover:border-studio-pri/35'
                         }`}
                       >
-                        <div className="text-[10px] font-semibold text-[#A78BFA] mb-0.5">
+                        <div className="text-[10px] font-semibold text-studio-pri-hi mb-0.5">
                           {slide.label}
                         </div>
                         <div className="text-[11px] leading-snug space-y-0.5">
@@ -769,20 +776,20 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
           </div>
 
           {/* RIGHT COLUMN: Live Preview + Slide Transport + Styling + Song Search */}
-          <div className="flex flex-col min-h-0 overflow-y-auto studio-scroll p-3 space-y-2.5 bg-[#161B33]">
+          <div className="flex flex-col min-h-0 overflow-y-auto studio-scroll p-3 space-y-2.5 bg-studio-card">
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px] gap-2">
                 <span className="font-medium text-zinc-300 flex items-center gap-1.5 whitespace-nowrap">
-                  <Sparkles className="w-3.5 h-3.5 text-[#A78BFA]" />
+                  <Sparkles className="w-3.5 h-3.5 text-studio-pri-hi" />
                   <span>Lyrics Output Preview</span>
                 </span>
-                <span className="font-mono-tabular text-[#A78BFA] truncate">
+                <span className="font-mono-tabular text-studio-pri-hi truncate">
                   {songsState.songTitle
                     ? `${songsState.songTitle} · ${songsState.slideLabel}`
                     : 'No slide selected'}
                 </span>
               </div>
-              <div className="relative w-full max-w-[340px] mx-auto aspect-video rounded-lg overflow-hidden border border-white/15 bg-[#0F172A] shadow-inner">
+              <div className="relative w-full max-w-[340px] mx-auto aspect-video rounded-lg overflow-hidden border border-white/15 bg-studio-bg shadow-inner">
                 <canvas
                   ref={previewCanvasRef}
                   width={960}
@@ -798,7 +805,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                 type="button"
                 onClick={() => handleStepSlide(-1)}
                 title="Previous Slide"
-                className="px-2 py-1.5 rounded-md bg-zinc-900 hover:bg-[#312E81]/70 border border-white/10 hover:border-[#8B5CF6]/45 text-zinc-200 hover:text-white flex items-center gap-0.5 text-xs transition-colors"
+                className="px-2 py-1.5 rounded-md bg-zinc-900 hover:bg-studio-sec/70 border border-white/10 hover:border-studio-pri/45 text-zinc-200 hover:text-white flex items-center gap-0.5 text-xs transition-colors"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
                 <span>Prev</span>
@@ -816,7 +823,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                 className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-45 whitespace-nowrap ${
                   songsState.active
                     ? 'bg-rose-700/85 hover:bg-rose-600 text-white border-rose-400/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
-                    : 'bg-[#312E81]/90 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]'
+                    : 'bg-studio-sec/90 hover:bg-studio-sec-hover text-white border-studio-pri/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]'
                 }`}
               >
                 {songsState.active ? (
@@ -836,7 +843,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                 type="button"
                 onClick={() => handleStepSlide(1)}
                 title="Next Slide"
-                className="px-2 py-1.5 rounded-md bg-zinc-900 hover:bg-[#312E81]/70 border border-white/10 hover:border-[#8B5CF6]/45 text-zinc-200 hover:text-white flex items-center gap-0.5 text-xs transition-colors"
+                className="px-2 py-1.5 rounded-md bg-zinc-900 hover:bg-studio-sec/70 border border-white/10 hover:border-studio-pri/45 text-zinc-200 hover:text-white flex items-center gap-0.5 text-xs transition-colors"
               >
                 <span>Next</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -851,19 +858,19 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                   onShowToast?.(`Queued "${selectedSong.title}"`);
                 }}
                 title="Add current song to service queue"
-                className="px-2 py-1.5 rounded-md bg-zinc-900 hover:bg-[#312E81]/70 border border-white/10 hover:border-[#8B5CF6]/45 text-zinc-200 hover:text-white flex items-center gap-1 text-xs transition-colors disabled:opacity-45"
+                className="px-2 py-1.5 rounded-md bg-zinc-900 hover:bg-studio-sec/70 border border-white/10 hover:border-studio-pri/45 text-zinc-200 hover:text-white flex items-center gap-1 text-xs transition-colors disabled:opacity-45"
               >
                 {isSelectedQueued ? (
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
                 ) : (
-                  <BookmarkPlus className="w-3.5 h-3.5 text-[#A78BFA]" />
+                  <BookmarkPlus className="w-3.5 h-3.5 text-studio-pri-hi" />
                 )}
                 <span>Queue</span>
               </button>
             </div>
 
             {/* Broadcast Styling Controls + Song Search directly below Accent */}
-            <div className="p-2.5 rounded-lg bg-[#0F172A] border border-white/[0.08] space-y-2.5 text-xs">
+            <div className="p-2.5 rounded-lg bg-studio-bg border border-white/[0.08] space-y-2.5 text-xs">
               <div>
                 <label className="block text-[11px] text-zinc-400 mb-1">Display Layout</label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
@@ -876,8 +883,8 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                       }
                       className={`py-1 px-1.5 rounded-md border text-[10.5px] font-medium transition-all whitespace-nowrap ${
                         songsState.layout === opt.id
-                          ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
-                          : 'bg-[#0F172A] text-zinc-300 border-white/10 hover:bg-[#312E81]/45 hover:text-white'
+                          ? 'bg-studio-sec/85 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                          : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
                       }`}
                     >
                       {opt.label}
@@ -899,8 +906,8 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                         }
                         className={`py-1 rounded-md border text-[11px] font-semibold transition-all ${
                           songsState.fontScale === opt.id
-                            ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60'
-                            : 'bg-[#0F172A] text-zinc-300 border-white/10 hover:bg-[#312E81]/45 hover:text-white'
+                            ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                            : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
                         }`}
                       >
                         {opt.label}
@@ -927,7 +934,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                         bgOpacity: parseInt(e.target.value, 10) / 100,
                       }))
                     }
-                    className="w-full accent-[#8B5CF6] cursor-pointer"
+                    className="w-full accent-studio-pri cursor-pointer"
                   />
                 </div>
               </div>
@@ -948,8 +955,8 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                       }
                       className={`py-1 px-2 rounded-md border text-[11px] font-medium transition-all ${
                         songsState.textShadow ?? true
-                          ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
-                          : 'bg-[#0F172A] text-zinc-300 border-white/10 hover:bg-[#312E81]/45 hover:text-white'
+                          ? 'bg-studio-sec/85 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                          : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
                       }`}
                     >
                       Shadow
@@ -965,8 +972,8 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                       }
                       className={`py-1 px-2 rounded-md border text-[11px] font-medium transition-all ${
                         songsState.textStroke
-                          ? 'bg-[#312E81]/85 text-white border-[#8B5CF6]/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
-                          : 'bg-[#0F172A] text-zinc-300 border-white/10 hover:bg-[#312E81]/45 hover:text-white'
+                          ? 'bg-studio-sec/85 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                          : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
                       }`}
                     >
                       Stroke
@@ -992,7 +999,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                         textOpacity: parseInt(e.target.value, 10) / 100,
                       }))
                     }
-                    className="w-full accent-[#8B5CF6] cursor-pointer"
+                    className="w-full accent-studio-pri cursor-pointer"
                   />
                 </div>
               </div>
@@ -1011,7 +1018,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                       style={{ backgroundColor: sw.hex }}
                       className={`w-4 h-4 rounded-full border transition-transform ${
                         songsState.accentColor.toLowerCase() === sw.hex.toLowerCase()
-                          ? 'border-white scale-110 ring-2 ring-[#8B5CF6]/60'
+                          ? 'border-white scale-110 ring-2 ring-studio-pri/60'
                           : 'border-white/25 hover:scale-105'
                       }`}
                     />
@@ -1028,7 +1035,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                         showTitleHeader: e.target.checked,
                       }))
                     }
-                    className="rounded border-white/20 bg-zinc-900 accent-[#8B5CF6]"
+                    className="rounded border-white/20 bg-zinc-900 accent-studio-pri"
                   />
                   <span>Show Song Title</span>
                 </label>
@@ -1039,7 +1046,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="font-medium text-zinc-300">Song Search</span>
                   {query.trim() ? (
-                    <span className="font-mono-tabular text-[10.5px] text-[#A78BFA]">
+                    <span className="font-mono-tabular text-[10.5px] text-studio-pri-hi">
                       {filteredSongs.length} of {songs.length} matched
                     </span>
                   ) : (
@@ -1057,7 +1064,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                       value={query}
                       onChange={(e) => handleSearchChange(e.target.value)}
                       placeholder="Search title, lyrics, author:name, v2, chorus..."
-                      className="w-full pl-8 pr-7 py-1.5 text-xs bg-[#0F172A] border border-white/15 rounded-md text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8B5CF6]"
+                      className="w-full pl-8 pr-7 py-1.5 text-xs bg-studio-bg border border-white/15 rounded-md text-white placeholder:text-zinc-500 focus:outline-none focus:border-studio-pri"
                     />
                     {query && (
                       <button
@@ -1072,7 +1079,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="px-3 py-1.5 text-xs font-medium rounded-md border bg-[#312E81]/85 hover:bg-[#4C1D95] text-white border-[#8B5CF6]/60 transition-colors shrink-0"
+                    className="px-3 py-1.5 text-xs font-medium rounded-md border bg-studio-sec/85 hover:bg-studio-sec-hover text-white border-studio-pri/60 transition-colors shrink-0"
                   >
                     Go
                   </button>

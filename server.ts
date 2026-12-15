@@ -10,13 +10,34 @@ import { fileURLToPath } from 'url';
 import zlib from 'zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import { decryptAndParseBibleFile } from './server/bibleDecrypter';
+import {
+  getMediaBinaryStatus,
+  resolveFfmpegBinary,
+  resolveFfprobeBinary,
+} from './server/ffmpegPaths';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
-const MAX_ACTIVE_RELAYS = 3;
+const DEFAULT_PORT = 3000;
+const MAX_ACTIVE_RELAYS = 4;
 let activeRelays = 0;
+const MAX_ACTIVE_RECORDINGS = 2;
+let activeRecordings = 0;
+
+export interface StartServerOptions {
+  port?: number;
+  host?: string;
+  staticDir?: string;
+  desktop?: boolean;
+}
+
+export interface StartedStudioServer {
+  server: http.Server;
+  port: number;
+  host: string;
+  close: () => Promise<void>;
+}
 
 function sampleCpuTimes() {
   const cpus = os.cpus();
@@ -126,7 +147,23 @@ function buildValidatedRtmpTarget(rtmpUrl: unknown, streamKey: unknown): { targe
   return { target: `${base}/${trimmedKey}` };
 }
 
-async function startServer() {
+export async function startServer(
+  options: StartServerOptions = {}
+): Promise<StartedStudioServer> {
+  const FFMPEG_BIN = resolveFfmpegBinary();
+  const FFPROBE_BIN = resolveFfprobeBinary();
+  const mediaBinaries = getMediaBinaryStatus();
+  const isDesktopMode = Boolean(options.desktop || process.env.SWITCHBOARD_DESKTOP === '1');
+  const listenHost =
+    options.host ??
+    (isDesktopMode ? '127.0.0.1' : '0.0.0.0');
+  const listenPort =
+    typeof options.port === 'number'
+      ? options.port
+      : Number.isInteger(Number(process.env.PORT)) && process.env.PORT !== undefined && process.env.PORT !== ''
+      ? Number(process.env.PORT)
+      : DEFAULT_PORT;
+
   const app = express();
   const server = http.createServer(app);
 
@@ -136,10 +173,71 @@ async function startServer() {
     const perf = getSystemPerformance();
     res.json({
       ok: true,
+      desktop: isDesktopMode,
+      ffmpegBundled: mediaBinaries.ffmpegBundled,
+      ffprobeBundled: mediaBinaries.ffprobeBundled,
       activeRelays,
       maxRelays: MAX_ACTIVE_RELAYS,
+      activeRecordings,
       cpuPercent: perf.cpuPercent,
       memPercent: perf.memPercent,
+    });
+  });
+
+  const getDefaultRecordingDir = (): string => {
+    const homeVideos = path.join(os.homedir(), 'Videos', 'Switchboard');
+    try {
+      fs.mkdirSync(homeVideos, { recursive: true });
+      return homeVideos;
+    } catch {
+      const fallback = path.join(os.tmpdir(), 'switchboard-recordings');
+      fs.mkdirSync(fallback, { recursive: true });
+      return fallback;
+    }
+  };
+
+  const resolveValidatedRecordingDir = (requested?: unknown): { dir?: string; error?: string } => {
+    if (requested === undefined || requested === null || String(requested).trim() === '') {
+      return { dir: getDefaultRecordingDir() };
+    }
+    if (typeof requested !== 'string' || requested.includes('\0') || requested.length > 512) {
+      return { error: 'Invalid recording folder path.' };
+    }
+    const raw = requested.trim();
+    if (!path.isAbsolute(raw)) {
+      return { error: 'Recording folder must be an absolute local directory path.' };
+    }
+    const resolved = path.resolve(raw);
+    try {
+      const stat = fs.statSync(resolved);
+      if (!stat.isDirectory()) {
+        return { error: 'Selected recording path is not a directory.' };
+      }
+      fs.accessSync(resolved, fs.constants.W_OK);
+      return { dir: resolved };
+    } catch {
+      return { error: 'Selected recording folder does not exist or is not writable.' };
+    }
+  };
+
+  const getFreeDiskBytes = (targetDir: string): number | undefined => {
+    try {
+      const stats = fs.statfsSync(targetDir);
+      return Number(stats.bavail) * Number(stats.bsize);
+    } catch {
+      return undefined;
+    }
+  };
+
+  app.get('/api/desktop/disk-space', (req, res) => {
+    const { dir, error } = resolveValidatedRecordingDir(req.query.folder);
+    if (!dir) {
+      res.status(400).json({ error: error || 'Invalid folder.' });
+      return;
+    }
+    res.json({
+      folderPath: dir,
+      freeBytes: getFreeDiskBytes(dir) ?? null,
     });
   });
 
@@ -935,14 +1033,18 @@ async function startServer() {
     'pcm_s16le',
     'pcm_u8',
   ]);
+  const BROWSER_SMOOTH_VIDEO_CODECS = new Set(['h264', 'vp8']);
+  const BROWSER_SMOOTH_PIX_FMTS = new Set(['yuv420p', 'yuvj420p', 'nv12']);
 
   function runProcessCapture(
     bin: string,
     args: string[],
     timeoutMs: number
   ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    const resolvedBin =
+      bin === 'ffmpeg' ? FFMPEG_BIN : bin === 'ffprobe' ? FFPROBE_BIN : bin;
     return new Promise((resolve) => {
-      const child = spawn(bin, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(resolvedBin, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
       let settled = false;
@@ -1177,6 +1279,953 @@ async function startServer() {
 
     return { tmpDir, tmpFile, totalBytes, tooLarge };
   };
+
+  // ---- Reusable Chunked Video Media Sessions (Bypasses 32MB Proxy Body Limit) ----
+  interface VideoMediaSession {
+    id: string;
+    tmpDir: string;
+    tmpFile: string;
+    smoothFile?: string;
+    smoothPromise?: Promise<string | null>;
+    totalBytes: number;
+    lastAccessed: number;
+  }
+  const MAX_VIDEO_SESSIONS = 6;
+  const MAX_SESSION_TOTAL_BYTES = 1500 * 1024 * 1024; // 1.5 GB total session cap
+  const MAX_CHUNK_BYTES = 12 * 1024 * 1024; // 12 MB per chunk (well under 32 MB Cloud Run limit)
+  const VIDEO_SESSION_TTL_MS = 20 * 60 * 1000;
+  const videoSessions = new Map<string, VideoMediaSession>();
+
+  const destroyVideoSession = (sessionId: string) => {
+    const sess = videoSessions.get(sessionId);
+    if (!sess) return;
+    videoSessions.delete(sessionId);
+    try {
+      fs.rmSync(sess.tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+  };
+
+  const pruneVideoSessions = () => {
+    const now = Date.now();
+    for (const [id, sess] of videoSessions.entries()) {
+      if (now - sess.lastAccessed > VIDEO_SESSION_TTL_MS) {
+        destroyVideoSession(id);
+      }
+    }
+    while (videoSessions.size >= MAX_VIDEO_SESSIONS) {
+      let oldestId: string | null = null;
+      let oldestTs = Infinity;
+      for (const [id, sess] of videoSessions.entries()) {
+        if (sess.lastAccessed < oldestTs) {
+          oldestTs = sess.lastAccessed;
+          oldestId = id;
+        }
+      }
+      if (oldestId) destroyVideoSession(oldestId);
+      else break;
+    }
+  };
+
+  const sessionCleanupTimer = setInterval(pruneVideoSessions, 5 * 60 * 1000);
+  sessionCleanupTimer.unref?.();
+
+  const isValidSessionId = (id: string): boolean => /^[a-f0-9]{24,48}$/i.test(id);
+
+  const probeVideoFileOnDisk = async (filePath: string) => {
+    const probe = await runProcessCapture(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration,format_name:stream=index,codec_type,codec_name,pix_fmt,width,height,channels,closed_captions:stream_tags=language,title:stream_disposition=default',
+        '-of',
+        'json',
+        filePath,
+      ],
+      18000
+    );
+
+    if (probe.code !== 0 || !probe.stdout.trim()) {
+      return {
+        hasSubtitles: false,
+        hasEnglishSubtitles: false,
+        subtitles: [],
+        englishSubtitles: [],
+        audioTracks: [],
+      };
+    }
+
+    interface ProbeStream {
+      index?: number;
+      codec_type?: string;
+      codec_name?: string;
+      pix_fmt?: string;
+      width?: number;
+      height?: number;
+      channels?: number;
+      closed_captions?: number;
+      disposition?: { default?: number };
+      tags?: { language?: string; title?: string; LANGUAGE?: string; TITLE?: string };
+    }
+    const parsed = JSON.parse(probe.stdout) as {
+      streams?: ProbeStream[];
+      format?: { duration?: string; format_name?: string };
+    };
+    const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+    const rawDuration = Number(parsed.format?.duration);
+    const durationSec =
+      Number.isFinite(rawDuration) && rawDuration > 0 ? Math.min(rawDuration, 86400) : undefined;
+
+    const primaryVideo = streams.find((st) => st.codec_type === 'video');
+    const videoCodec =
+      typeof primaryVideo?.codec_name === 'string'
+        ? primaryVideo.codec_name.toLowerCase()
+        : undefined;
+    const videoPixFmt =
+      typeof primaryVideo?.pix_fmt === 'string'
+        ? primaryVideo.pix_fmt.toLowerCase()
+        : undefined;
+    const needsVideoTranscode = Boolean(
+      videoCodec &&
+        (!BROWSER_SMOOTH_VIDEO_CODECS.has(videoCodec) ||
+          (videoPixFmt && !BROWSER_SMOOTH_PIX_FMTS.has(videoPixFmt)))
+    );
+
+    const audioStreams = streams.filter(
+      (st) =>
+        st.codec_type === 'audio' &&
+        typeof st.index === 'number' &&
+        Number.isInteger(st.index) &&
+        st.index >= 0
+    );
+
+    const audioTracks = audioStreams.slice(0, 32).map((st, trackIndex) => {
+      const rawLang = (st.tags?.language || st.tags?.LANGUAGE || '').trim();
+      const rawTitle = (st.tags?.title || st.tags?.TITLE || '').trim();
+      const langLabel = formatMediaLangLabel(rawLang);
+      const chLabel = formatAudioChannelLayout(st.channels);
+      const codecName = typeof st.codec_name === 'string' ? st.codec_name.toLowerCase() : '';
+      const codecBadge = formatCodecBadge(codecName);
+      const browserSupported = codecName ? BROWSER_NATIVE_AUDIO_CODECS.has(codecName) : true;
+
+      const parts: string[] = [`Track ${trackIndex + 1}`];
+      if (rawTitle) {
+        parts.push(rawTitle.slice(0, 34));
+      } else if (langLabel) {
+        parts.push(langLabel);
+      } else {
+        parts.push('Default Audio');
+      }
+      if (codecBadge && !parts.join(' ').toLowerCase().includes(codecBadge.toLowerCase())) {
+        parts.push(codecBadge);
+      }
+      if (chLabel) parts.push(chLabel);
+
+      return {
+        id: `aud-${trackIndex}`,
+        trackIndex,
+        label: parts.join(' · '),
+        language: rawLang || undefined,
+        channels: typeof st.channels === 'number' ? st.channels : undefined,
+        codec: codecName || undefined,
+        isDefault: Boolean(st.disposition?.default === 1 || trackIndex === 0),
+        browserSupported,
+      };
+    });
+
+    const subtitleStreams = streams.filter(
+      (st) =>
+        st.codec_type === 'subtitle' &&
+        typeof st.index === 'number' &&
+        Number.isInteger(st.index) &&
+        st.index >= 0
+    );
+
+    const extractVttForStream = async (streamIndex: number): Promise<string | null> => {
+      const extracted = await runProcessCapture(
+        'ffmpeg',
+        ['-v', 'error', '-i', filePath, '-map', `0:${streamIndex}`, '-f', 'webvtt', 'pipe:1'],
+        20000
+      );
+      if (extracted.code === 0 && extracted.stdout.includes('-->')) {
+        return extracted.stdout;
+      }
+      return null;
+    };
+
+    const subtitles: Array<{
+      id: string;
+      label: string;
+      language?: string;
+      streamIndex: number;
+      kind: 'text' | 'bitmap' | 'cc';
+      codec?: string;
+      isDefault?: boolean;
+      needsExtract?: boolean;
+      vtt?: string;
+    }> = [];
+
+    let inlineExtractedCount = 0;
+    const MAX_INLINE_VTT = 10;
+
+    for (const st of subtitleStreams.slice(0, 24)) {
+      if (typeof st.index !== 'number') continue;
+      const codecName = (st.codec_name || '').trim().toLowerCase();
+      const isBitmap = BITMAP_SUBTITLE_CODECS.has(codecName);
+      const rawLang = (st.tags?.language || st.tags?.LANGUAGE || '').trim();
+      const rawTitle = (st.tags?.title || st.tags?.TITLE || '').trim();
+      const langLabel = formatMediaLangLabel(rawLang);
+      const codecBadge = formatCodecBadge(codecName);
+
+      const baseName =
+        rawTitle
+          ? rawTitle.slice(0, 36)
+          : langLabel
+          ? langLabel
+          : `Subtitle ${subtitles.length + 1}`;
+      const suffix = isBitmap && codecBadge ? ` (${codecBadge})` : '';
+      const candidateLabel = `${baseName}${suffix}`;
+      const uniqueLabel = subtitles.some((x) => x.label === candidateLabel)
+        ? `${candidateLabel} #${subtitles.length + 1}`
+        : candidateLabel;
+
+      if (isBitmap) {
+        subtitles.push({
+          id: `sub-${st.index}`,
+          label: uniqueLabel,
+          language: rawLang || undefined,
+          streamIndex: st.index,
+          kind: 'bitmap',
+          codec: codecName || undefined,
+          isDefault: Boolean(st.disposition?.default === 1),
+          needsExtract: true,
+        });
+        continue;
+      }
+
+      if (inlineExtractedCount < MAX_INLINE_VTT) {
+        const vtt = await extractVttForStream(st.index);
+        if (vtt) {
+          inlineExtractedCount++;
+          subtitles.push({
+            id: `sub-${st.index}`,
+            label: uniqueLabel,
+            language: rawLang || undefined,
+            streamIndex: st.index,
+            kind: 'text',
+            codec: codecName || undefined,
+            isDefault: Boolean(st.disposition?.default === 1),
+            vtt,
+          });
+        } else {
+          subtitles.push({
+            id: `sub-${st.index}`,
+            label: codecBadge ? `${baseName} (${codecBadge})` : uniqueLabel,
+            language: rawLang || undefined,
+            streamIndex: st.index,
+            kind: 'bitmap',
+            codec: codecName || undefined,
+            isDefault: Boolean(st.disposition?.default === 1),
+            needsExtract: true,
+          });
+        }
+      } else {
+        subtitles.push({
+          id: `sub-${st.index}`,
+          label: uniqueLabel,
+          language: rawLang || undefined,
+          streamIndex: st.index,
+          kind: 'text',
+          codec: codecName || undefined,
+          isDefault: Boolean(st.disposition?.default === 1),
+          needsExtract: true,
+        });
+      }
+    }
+
+    const hasEmbeddedCc = streams.some(
+      (st) => st.codec_type === 'video' && st.closed_captions === 1
+    );
+    if (hasEmbeddedCc) {
+      const safeFilterPath = filePath.replace(/\\/g, '/').replace(/([:'\\])/g, '\\$1');
+      const ccExtract = await runProcessCapture(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          `movie=${safeFilterPath}[out0+subcc]`,
+          '-map',
+          '0:s',
+          '-f',
+          'webvtt',
+          'pipe:1',
+        ],
+        20000
+      );
+      if (ccExtract.code === 0 && ccExtract.stdout.includes('-->')) {
+        subtitles.push({
+          id: 'sub-cc-0',
+          label: 'Closed Captions (CC)',
+          language: 'und',
+          streamIndex: -1,
+          kind: 'cc',
+          codec: 'eia_608',
+          isDefault: subtitles.length === 0,
+          vtt: ccExtract.stdout,
+        });
+      }
+    }
+
+    const primarySub = subtitles.find((s) => s.isDefault) || subtitles[0];
+    const primaryAud = audioTracks.find((a) => a.isDefault) || audioTracks[0];
+    const needsAudioTranscode = Boolean(
+      primaryAud &&
+        (!primaryAud.browserSupported ||
+          (typeof primaryAud.channels === 'number' && primaryAud.channels > 2) ||
+          primaryAud.codec === 'opus')
+    );
+    return {
+      hasSubtitles: subtitles.length > 0,
+      hasEnglishSubtitles: subtitles.length > 0,
+      trackLabel: primarySub?.label,
+      vtt: primarySub?.vtt,
+      subtitles,
+      englishSubtitles: subtitles,
+      audioTracks,
+      durationSec,
+      videoCodec,
+      videoPixFmt,
+      needsVideoTranscode,
+      needsAudioTranscode,
+    };
+  };
+
+  const renderAudioTrackFromDisk = async (
+    filePath: string,
+    workDir: string,
+    trackIdx: number,
+    res: express.Response
+  ) => {
+    const outAudioFile = path.join(workDir, `track-${trackIdx}-${Date.now()}.m4a`);
+    const outMp3File = path.join(workDir, `track-${trackIdx}-${Date.now()}.mp3`);
+    try {
+      const extracted = await runProcessCapture(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-y',
+          '-i',
+          filePath,
+          '-map',
+          `0:a:${trackIdx}`,
+          '-vn',
+          '-sn',
+          '-dn',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+          '-ac',
+          '2',
+          '-ar',
+          '48000',
+          '-movflags',
+          '+faststart',
+          outAudioFile,
+        ],
+        65000
+      );
+
+      if (extracted.code === 0 && fs.existsSync(outAudioFile)) {
+        const audioBuf = await fs.promises.readFile(outAudioFile);
+        res.setHeader('Content-Type', 'audio/mp4');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(audioBuf);
+        return;
+      }
+
+      const fallback = await runProcessCapture(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-y',
+          '-i',
+          filePath,
+          '-map',
+          `0:a:${trackIdx}`,
+          '-vn',
+          '-sn',
+          '-dn',
+          '-af',
+          'aformat=channel_layouts=stereo',
+          '-c:a',
+          'libmp3lame',
+          '-b:a',
+          '192k',
+          '-ar',
+          '48000',
+          outMp3File,
+        ],
+        65000
+      );
+
+      if (fallback.code !== 0 || !fs.existsSync(outMp3File)) {
+        res.status(422).json({ error: 'Unable to render selected audio track.' });
+        return;
+      }
+
+      const mp3Buf = await fs.promises.readFile(outMp3File);
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(mp3Buf);
+    } finally {
+      for (const f of [outAudioFile, outMp3File]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  const renderBitmapOverlayFromDisk = async (
+    filePath: string,
+    workDir: string,
+    streamIdx: number,
+    res: express.Response
+  ) => {
+    const outOverlayFile = path.join(workDir, `subovl-${streamIdx}-${Date.now()}.webm`);
+    try {
+      const probe = await runProcessCapture(
+        'ffprobe',
+        [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration:stream=codec_type,width,height',
+          '-of',
+          'json',
+          filePath,
+        ],
+        10000
+      );
+
+      let durSec = 600;
+      let outW = 1280;
+      let outH = 720;
+      if (probe.code === 0 && probe.stdout.trim()) {
+        try {
+          const parsed = JSON.parse(probe.stdout) as {
+            format?: { duration?: string };
+            streams?: Array<{ codec_type?: string; width?: number; height?: number }>;
+          };
+          const d = Number(parsed.format?.duration);
+          if (Number.isFinite(d) && d > 0) {
+            durSec = Math.max(1, Math.min(14400, Math.ceil(d)));
+          }
+          const vStream = parsed.streams?.find(
+            (s) => s.codec_type === 'video' && typeof s.width === 'number' && typeof s.height === 'number'
+          );
+          if (vStream?.width && vStream?.height && vStream.width > 0 && vStream.height > 0) {
+            const scale = Math.min(1, 1280 / vStream.width, 720 / vStream.height);
+            outW = Math.max(320, Math.round((vStream.width * scale) / 2) * 2);
+            outH = Math.max(180, Math.round((vStream.height * scale) / 2) * 2);
+          }
+        } catch {
+          // use defaults
+        }
+      }
+
+      const filterGraph = `color=c=black@0.0:s=${outW}x${outH}:r=4:d=${durSec},format=rgba[bg];[0:${streamIdx}]scale=${outW}:${outH}:force_original_aspect_ratio=decrease[sub];[bg][sub]overlay=(W-w)/2:(H-h)/2:eof_action=pass:shortest=1,format=yuva420p[v]`;
+
+      const rendered = await runProcessCapture(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-y',
+          '-i',
+          filePath,
+          '-filter_complex',
+          filterGraph,
+          '-map',
+          '[v]',
+          '-an',
+          '-c:v',
+          'libvpx',
+          '-auto-alt-ref',
+          '0',
+          '-pix_fmt',
+          'yuva420p',
+          '-b:v',
+          '350k',
+          '-deadline',
+          'realtime',
+          '-cpu-used',
+          '8',
+          outOverlayFile,
+        ],
+        85000
+      );
+
+      if (rendered.code !== 0 || !fs.existsSync(outOverlayFile)) {
+        res.status(422).json({ error: 'Unable to render bitmap subtitle overlay.' });
+        return;
+      }
+
+      const overlayBuf = await fs.promises.readFile(outOverlayFile);
+      res.setHeader('Content-Type', 'video/webm');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(overlayBuf);
+    } finally {
+      try {
+        if (fs.existsSync(outOverlayFile)) fs.unlinkSync(outOverlayFile);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  app.post('/api/video/session/init', (req, res) => {
+    try {
+      pruneVideoSessions();
+      const rawName = String(req.query.filename || 'video.mp4');
+      const rawExt = path.extname(rawName).toLowerCase();
+      const safeExt = ALLOWED_VIDEO_EXTS.has(rawExt) ? rawExt : '.mp4';
+      const sessionId = crypto.randomBytes(16).toString('hex');
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-sess-'));
+      const tmpFile = path.join(tmpDir, `media${safeExt}`);
+      fs.writeFileSync(tmpFile, Buffer.alloc(0));
+      videoSessions.set(sessionId, {
+        id: sessionId,
+        tmpDir,
+        tmpFile,
+        totalBytes: 0,
+        lastAccessed: Date.now(),
+      });
+      res.json({ sessionId });
+    } catch {
+      res.status(500).json({ error: 'Failed to initialize video media session.' });
+    }
+  });
+
+  app.post('/api/video/session/:sessionId/chunk', async (req, res) => {
+    const sessionId = String(req.params.sessionId || '');
+    if (!isValidSessionId(sessionId)) {
+      res.status(400).json({ error: 'Invalid session ID.' });
+      return;
+    }
+    const sess = videoSessions.get(sessionId);
+    if (!sess) {
+      res.status(404).json({ error: 'Media session expired.' });
+      return;
+    }
+    sess.lastAccessed = Date.now();
+
+    try {
+      const wsStream = fs.createWriteStream(sess.tmpFile, { flags: 'a' });
+      let chunkBytes = 0;
+      let tooLarge = false;
+
+      await new Promise<void>((resolve, reject) => {
+        req.on('data', (chunk: Buffer) => {
+          chunkBytes += chunk.length;
+          if (chunkBytes > MAX_CHUNK_BYTES || sess.totalBytes + chunkBytes > MAX_SESSION_TOTAL_BYTES) {
+            tooLarge = true;
+            wsStream.destroy();
+            req.resume();
+            return;
+          }
+          if (!wsStream.write(chunk)) {
+            req.pause();
+            wsStream.once('drain', () => req.resume());
+          }
+        });
+        req.on('end', () => {
+          if (tooLarge) {
+            resolve();
+            return;
+          }
+          wsStream.end(() => resolve());
+        });
+        req.on('error', (err) => {
+          wsStream.destroy();
+          reject(err);
+        });
+        wsStream.on('error', reject);
+      });
+
+      if (tooLarge) {
+        destroyVideoSession(sessionId);
+        res.status(413).json({ error: 'Chunk or total media size exceeds limit.' });
+        return;
+      }
+
+      sess.totalBytes += chunkBytes;
+      sess.lastAccessed = Date.now();
+      res.json({ ok: true, received: chunkBytes, totalBytes: sess.totalBytes });
+    } catch {
+      res.status(500).json({ error: 'Failed to append media chunk.' });
+    }
+  });
+
+  app.post('/api/video/session/:sessionId/probe', async (req, res) => {
+    const sessionId = String(req.params.sessionId || '');
+    if (!isValidSessionId(sessionId)) {
+      res.status(400).json({ error: 'Invalid session ID.' });
+      return;
+    }
+    const sess = videoSessions.get(sessionId);
+    if (!sess) {
+      res.status(404).json({ error: 'Media session expired.' });
+      return;
+    }
+    sess.lastAccessed = Date.now();
+    try {
+      const result = await probeVideoFileOnDisk(sess.tmpFile);
+      res.json(result);
+    } catch {
+      res.json({
+        hasSubtitles: false,
+        hasEnglishSubtitles: false,
+        subtitles: [],
+        englishSubtitles: [],
+        audioTracks: [],
+      });
+    }
+  });
+
+  app.post('/api/video/session/:sessionId/subtitle-track', async (req, res) => {
+    const sessionId = String(req.params.sessionId || '');
+    const rawStreamIdx = Number(req.query.streamIndex);
+    if (!isValidSessionId(sessionId) || !Number.isInteger(rawStreamIdx) || rawStreamIdx < 0 || rawStreamIdx > 63) {
+      res.status(400).json({ error: 'Invalid session or subtitle stream index.' });
+      return;
+    }
+    const sess = videoSessions.get(sessionId);
+    if (!sess) {
+      res.status(404).json({ error: 'Media session expired.' });
+      return;
+    }
+    sess.lastAccessed = Date.now();
+    try {
+      const extracted = await runProcessCapture(
+        'ffmpeg',
+        ['-v', 'error', '-i', sess.tmpFile, '-map', `0:${rawStreamIdx}`, '-f', 'webvtt', 'pipe:1'],
+        20000
+      );
+      if (extracted.code !== 0 || !extracted.stdout.includes('-->')) {
+        res.status(422).json({ error: 'Unable to extract selected text subtitle track.' });
+        return;
+      }
+      res.json({ vtt: extracted.stdout });
+    } catch {
+      res.status(500).json({ error: 'Subtitle track extraction failed.' });
+    }
+  });
+
+  app.post('/api/video/session/:sessionId/subtitle-overlay', async (req, res) => {
+    const sessionId = String(req.params.sessionId || '');
+    const rawStreamIdx = Number(req.query.streamIndex);
+    if (!isValidSessionId(sessionId) || !Number.isInteger(rawStreamIdx) || rawStreamIdx < 0 || rawStreamIdx > 63) {
+      res.status(400).json({ error: 'Invalid session or bitmap subtitle stream index.' });
+      return;
+    }
+    const sess = videoSessions.get(sessionId);
+    if (!sess) {
+      res.status(404).json({ error: 'Media session expired.' });
+      return;
+    }
+    sess.lastAccessed = Date.now();
+    try {
+      await renderBitmapOverlayFromDisk(sess.tmpFile, sess.tmpDir, rawStreamIdx, res);
+    } catch {
+      res.status(500).json({ error: 'Bitmap subtitle overlay rendering failed.' });
+    }
+  });
+
+  app.post('/api/video/session/:sessionId/audio-track', async (req, res) => {
+    const sessionId = String(req.params.sessionId || '');
+    const rawIdx = Number(req.query.trackIndex);
+    if (!isValidSessionId(sessionId) || !Number.isInteger(rawIdx) || rawIdx < 0 || rawIdx > 31) {
+      res.status(400).json({ error: 'Invalid session or audio track index.' });
+      return;
+    }
+    const sess = videoSessions.get(sessionId);
+    if (!sess) {
+      res.status(404).json({ error: 'Media session expired.' });
+      return;
+    }
+    sess.lastAccessed = Date.now();
+    try {
+      await renderAudioTrackFromDisk(sess.tmpFile, sess.tmpDir, rawIdx, res);
+    } catch {
+      res.status(500).json({ error: 'Audio track rendering failed.' });
+    }
+  });
+
+  const transcodeSmoothMp4OnDisk = async (
+    sourceFile: string,
+    workDir: string
+  ): Promise<string | null> => {
+    const outFile = path.join(workDir, 'smooth-playback.mp4');
+    if (fs.existsSync(outFile)) {
+      const st = fs.statSync(outFile);
+      if (st.size > 0) return outFile;
+    }
+
+    // Probe video/audio codecs to decide fast passthrough vs H.264/AAC transcode
+    const probe = await runProcessCapture(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'stream=codec_type,codec_name,pix_fmt,width,height,channels',
+        '-of',
+        'json',
+        sourceFile,
+      ],
+      15000
+    );
+    let canCopyVideo = false;
+    let hasAudio = false;
+    let srcWidth = 0;
+    try {
+      const parsed = JSON.parse(probe.stdout || '{}') as {
+        streams?: Array<{
+          codec_type?: string;
+          codec_name?: string;
+          pix_fmt?: string;
+          width?: number;
+          height?: number;
+        }>;
+      };
+      const vStream = parsed.streams?.find((s) => s.codec_type === 'video');
+      const aStream = parsed.streams?.find((s) => s.codec_type === 'audio');
+      hasAudio = Boolean(aStream);
+      const vc = (vStream?.codec_name || '').toLowerCase();
+      const pf = (vStream?.pix_fmt || '').toLowerCase();
+      srcWidth = Number(vStream?.width) || 0;
+      if (vc === 'h264' && (!pf || BROWSER_SMOOTH_PIX_FMTS.has(pf)) && srcWidth <= 1920) {
+        canCopyVideo = true;
+      }
+    } catch {
+      canCopyVideo = false;
+    }
+
+    const args: string[] = [
+      '-v',
+      'error',
+      '-y',
+      '-fflags',
+      '+genpts+discardcorrupt',
+      '-i',
+      sourceFile,
+      '-map',
+      '0:v:0',
+    ];
+    if (hasAudio) {
+      args.push('-map', '0:a:0?');
+    }
+    args.push('-sn', '-dn');
+
+    if (canCopyVideo) {
+      args.push('-c:v', 'copy');
+    } else {
+      args.push(
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-tune',
+        'fastdecode',
+        '-crf',
+        '21',
+        '-profile:v',
+        'high',
+        '-level',
+        '4.1',
+        '-pix_fmt',
+        'yuv420p',
+        '-g',
+        '48'
+      );
+      if (srcWidth > 1920) {
+        args.push('-vf', 'scale=1920:-2:flags=fast_bilinear');
+      }
+    }
+
+    if (hasAudio) {
+      args.push(
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-ac',
+        '2',
+        '-ar',
+        '48000',
+        '-af',
+        'aresample=async=1:first_pts=0'
+      );
+    } else {
+      args.push('-an');
+    }
+
+    args.push('-movflags', '+faststart', '-f', 'mp4', outFile);
+
+    const res = await runProcessCapture('ffmpeg', args, 240000);
+    if (res.code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0) {
+      return outFile;
+    }
+
+    // Fallback: re-encode video cleanly even if copy failed on malformed timestamps
+    if (canCopyVideo) {
+      const retryArgs: string[] = [
+        '-v',
+        'error',
+        '-y',
+        '-fflags',
+        '+genpts+discardcorrupt',
+        '-i',
+        sourceFile,
+        '-map',
+        '0:v:0',
+        ...(hasAudio ? ['-map', '0:a:0?'] : []),
+        '-sn',
+        '-dn',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-tune',
+        'fastdecode',
+        '-crf',
+        '22',
+        '-pix_fmt',
+        'yuv420p',
+        ...(hasAudio ? ['-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000'] : ['-an']),
+        '-movflags',
+        '+faststart',
+        '-f',
+        'mp4',
+        outFile,
+      ];
+      const retry = await runProcessCapture('ffmpeg', retryArgs, 240000);
+      if (retry.code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0) {
+        return outFile;
+      }
+    }
+    return null;
+  };
+
+  app.post('/api/video/session/:sessionId/transcode-smooth', async (req, res) => {
+    const sessionId = String(req.params.sessionId || '');
+    if (!isValidSessionId(sessionId)) {
+      res.status(400).json({ error: 'Invalid session ID.' });
+      return;
+    }
+    const sess = videoSessions.get(sessionId);
+    if (!sess) {
+      res.status(404).json({ error: 'Media session expired.' });
+      return;
+    }
+    sess.lastAccessed = Date.now();
+    try {
+      if (!sess.smoothPromise) {
+        sess.smoothPromise = transcodeSmoothMp4OnDisk(sess.tmpFile, sess.tmpDir);
+      }
+      const outPath = await sess.smoothPromise;
+      if (!outPath) {
+        sess.smoothPromise = undefined;
+        res.status(422).json({ error: 'Unable to optimize video codecs for playback.' });
+        return;
+      }
+      sess.smoothFile = outPath;
+      sess.lastAccessed = Date.now();
+      res.json({
+        ok: true,
+        streamUrl: `/api/video/session/${encodeURIComponent(sessionId)}/stream`,
+      });
+    } catch {
+      sess.smoothPromise = undefined;
+      res.status(500).json({ error: 'Video codec optimization failed.' });
+    }
+  });
+
+  app.get('/api/video/session/:sessionId/stream', (req, res) => {
+    const sessionId = String(req.params.sessionId || '');
+    if (!isValidSessionId(sessionId)) {
+      res.status(400).end();
+      return;
+    }
+    const sess = videoSessions.get(sessionId);
+    if (!sess || !sess.smoothFile) {
+      res.status(404).end();
+      return;
+    }
+    const resolvedBase = path.resolve(sess.tmpDir);
+    const resolvedFile = path.resolve(sess.smoothFile);
+    if (!resolvedFile.startsWith(resolvedBase + path.sep) || !fs.existsSync(resolvedFile)) {
+      res.status(404).end();
+      return;
+    }
+    sess.lastAccessed = Date.now();
+    const stat = fs.statSync(resolvedFile);
+    const total = stat.size;
+    const range = req.headers.range;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+    if (range) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+      if (!m || (!m[1] && !m[2])) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      let start: number;
+      let end: number;
+      if (!m[1] && m[2]) {
+        const suffixLen = parseInt(m[2], 10);
+        start = Math.max(0, total - suffixLen);
+        end = total - 1;
+      } else {
+        start = parseInt(m[1], 10);
+        end = m[2]
+          ? Math.min(parseInt(m[2], 10), total - 1)
+          : Math.min(start + 4 * 1024 * 1024 - 1, total - 1);
+      }
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      fs.createReadStream(resolvedFile, { start, end }).pipe(res);
+    } else {
+      res.setHeader('Content-Length', String(total));
+      fs.createReadStream(resolvedFile).pipe(res);
+    }
+  });
+
+  app.delete('/api/video/session/:sessionId', (req, res) => {
+    const sessionId = String(req.params.sessionId || '');
+    if (isValidSessionId(sessionId)) {
+      destroyVideoSession(sessionId);
+    }
+    res.json({ ok: true });
+  });
 
   app.post('/api/video/subtitles', async (req, res) => {
     let tmpDir = '';
@@ -1777,6 +2826,8 @@ async function startServer() {
   const remoteWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const ndiWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   const srtWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+  const telestratorWss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+  const prompterWss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
 
   const ndiPublishers = new Set<WebSocket>();
   const ndiReceivers = new Map<WebSocket, 'output1' | 'output2'>();
@@ -2047,7 +3098,7 @@ async function startServer() {
               targetUrl,
             ];
 
-            srtProc = spawn('ffmpeg', args, {
+            srtProc = spawn(FFMPEG_BIN, args, {
               shell: false,
               stdio: ['pipe', 'ignore', 'pipe'],
             });
@@ -2383,12 +3434,638 @@ async function startServer() {
     });
   });
 
+  const recordWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+
+  const RECORD_FORMAT_SPECS: Record<
+    string,
+    { ext: string; vCodec: string; extraArgs: string[]; aCodec: string; formatFlag: string }
+  > = {
+    'mp4-h264': {
+      ext: 'mp4',
+      vCodec: 'libx264',
+      extraArgs: ['-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'],
+      aCodec: 'aac',
+      formatFlag: 'mp4',
+    },
+    mkv: {
+      ext: 'mkv',
+      vCodec: 'libx264',
+      extraArgs: ['-preset', 'veryfast', '-pix_fmt', 'yuv420p'],
+      aCodec: 'aac',
+      formatFlag: 'matroska',
+    },
+    mov: {
+      ext: 'mov',
+      vCodec: 'libx264',
+      extraArgs: ['-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'],
+      aCodec: 'aac',
+      formatFlag: 'mov',
+    },
+    avi: {
+      ext: 'avi',
+      vCodec: 'libx264',
+      extraArgs: ['-preset', 'veryfast', '-pix_fmt', 'yuv420p'],
+      aCodec: 'aac',
+      formatFlag: 'avi',
+    },
+    flv: {
+      ext: 'flv',
+      vCodec: 'libx264',
+      extraArgs: ['-preset', 'veryfast', '-pix_fmt', 'yuv420p'],
+      aCodec: 'aac',
+      formatFlag: 'flv',
+    },
+    mpg: {
+      ext: 'mpg',
+      vCodec: 'mpeg2video',
+      extraArgs: ['-qscale:v', '3'],
+      aCodec: 'mp2',
+      formatFlag: 'mpeg',
+    },
+    'webm-vp9': {
+      ext: 'webm',
+      vCodec: 'libvpx-vp9',
+      extraArgs: ['-deadline', 'realtime', '-cpu-used', '6'],
+      aCodec: 'libopus',
+      formatFlag: 'webm',
+    },
+    'webm-vp8': {
+      ext: 'webm',
+      vCodec: 'libvpx',
+      extraArgs: ['-deadline', 'realtime', '-cpu-used', '6'],
+      aCodec: 'libopus',
+      formatFlag: 'webm',
+    },
+    'webm-h264': {
+      ext: 'mp4',
+      vCodec: 'libx264',
+      extraArgs: ['-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'],
+      aCodec: 'aac',
+      formatFlag: 'mp4',
+    },
+  };
+
+  recordWss.on('connection', (ws: WebSocket) => {
+    let ffmpegProc: ChildProcess | null = null;
+    let counted = false;
+    let outputFile = '';
+    let outputDir = '';
+    let bytesWritten = 0;
+    let lastProgressSent = 0;
+    let finishing = false;
+
+    const releaseCounter = () => {
+      if (counted) {
+        counted = false;
+        activeRecordings = Math.max(0, activeRecordings - 1);
+      }
+    };
+
+    const killHard = () => {
+      if (ffmpegProc) {
+        try {
+          ffmpegProc.stdin?.end();
+          ffmpegProc.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+        ffmpegProc = null;
+      }
+      releaseCounter();
+    };
+
+    const sendMsg = (payload: Record<string, unknown>) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+      }
+    };
+
+    ws.on('message', (data, isBinary) => {
+      if (!isBinary) {
+        try {
+          const msg = JSON.parse(data.toString()) as {
+            type?: string;
+            format?: unknown;
+            filenamePrefix?: unknown;
+            folderPath?: unknown;
+            bitrateKbps?: unknown;
+            bitrateMbps?: unknown;
+            fps?: unknown;
+          };
+
+          if (msg.type === 'stop') {
+            finishing = true;
+            if (ffmpegProc && ffmpegProc.stdin && !ffmpegProc.stdin.destroyed) {
+              try {
+                ffmpegProc.stdin.end();
+              } catch {
+                killHard();
+              }
+            } else {
+              sendMsg({
+                type: 'stopped',
+                outputPath: outputFile,
+                filePath: outputFile,
+                fileName: outputFile ? path.basename(outputFile) : '',
+                bytesWritten,
+                message: 'Recording saved.',
+              });
+              releaseCounter();
+            }
+            return;
+          }
+
+          if (msg.type === 'start') {
+            if (ffmpegProc) {
+              killHard();
+            }
+            if (activeRecordings >= MAX_ACTIVE_RECORDINGS) {
+              sendMsg({ type: 'error', message: 'Maximum concurrent disk recordings reached.' });
+              ws.close(1008, 'Max recordings');
+              return;
+            }
+
+            const formatKey = typeof msg.format === 'string' ? msg.format.trim().toLowerCase() : 'mp4-h264';
+            const spec = RECORD_FORMAT_SPECS[formatKey];
+            if (!spec) {
+              sendMsg({ type: 'error', message: 'Unsupported recording format.' });
+              ws.close(1008, 'Invalid format');
+              return;
+            }
+
+            const dirResult = resolveValidatedRecordingDir(msg.folderPath);
+            if (!dirResult.dir) {
+              sendMsg({ type: 'error', message: dirResult.error || 'Invalid recording folder.' });
+              ws.close(1008, 'Invalid folder');
+              return;
+            }
+            outputDir = dirResult.dir;
+
+            const rawPrefix = typeof msg.filenamePrefix === 'string' ? msg.filenamePrefix : 'Switchboard_Live';
+            const safePrefix = rawPrefix.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'Switchboard_Live';
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            const filename = `${safePrefix}_${stamp}.${spec.ext}`;
+            const candidatePath = path.resolve(outputDir, filename);
+            if (!candidatePath.startsWith(outputDir + path.sep) && candidatePath !== path.join(outputDir, filename)) {
+              sendMsg({ type: 'error', message: 'Recording filename failed path validation.' });
+              ws.close(1008, 'Invalid filename');
+              return;
+            }
+            outputFile = candidatePath;
+
+            const rawKbps = Number(msg.bitrateKbps);
+            const rawMbps = Number(msg.bitrateMbps);
+            const bitrateKbps = Number.isFinite(rawKbps) && rawKbps > 0
+              ? Math.max(1000, Math.min(35000, Math.round(rawKbps)))
+              : Number.isFinite(rawMbps) && rawMbps > 0
+              ? Math.max(1000, Math.min(35000, Math.round(rawMbps * 1000)))
+              : 8000;
+            const rawFps = Number(msg.fps);
+            const fps = Number.isFinite(rawFps) ? Math.max(24, Math.min(60, Math.round(rawFps))) : 30;
+
+            activeRecordings++;
+            counted = true;
+            finishing = false;
+            bytesWritten = 0;
+
+            const args = [
+              '-y',
+              '-loglevel',
+              'error',
+              '-fflags',
+              '+genpts',
+              '-i',
+              'pipe:0',
+              '-r',
+              String(fps),
+              '-c:v',
+              spec.vCodec,
+              ...spec.extraArgs,
+              '-b:v',
+              `${bitrateKbps}k`,
+              '-c:a',
+              spec.aCodec,
+              '-b:a',
+              '160k',
+              '-ar',
+              '48000',
+              '-f',
+              spec.formatFlag,
+              outputFile,
+            ];
+
+            ffmpegProc = spawn(FFMPEG_BIN, args, {
+              shell: false,
+              stdio: ['pipe', 'ignore', 'pipe'],
+            });
+
+            ffmpegProc.stdin?.on('error', () => {
+              // ignore EPIPE when FFmpeg exits
+            });
+
+            let stderrTail = '';
+            ffmpegProc.stderr?.on('data', (chunk: Buffer) => {
+              stderrTail = (stderrTail + chunk.toString()).slice(-500);
+            });
+
+            ffmpegProc.on('spawn', () => {
+              sendMsg({
+                type: 'ready',
+                outputPath: outputFile,
+                filePath: outputFile,
+                fileName: path.basename(outputFile),
+                freeBytes: getFreeDiskBytes(outputDir),
+                message: `Recording to ${path.basename(outputFile)}`,
+              });
+            });
+
+            ffmpegProc.on('error', () => {
+              sendMsg({ type: 'error', message: 'Failed to launch bundled FFmpeg recorder.' });
+              killHard();
+              if (ws.readyState === WebSocket.OPEN) ws.close();
+            });
+
+            ffmpegProc.on('close', (code) => {
+              let finalSize = bytesWritten;
+              try {
+                if (outputFile && fs.existsSync(outputFile)) {
+                  finalSize = fs.statSync(outputFile).size;
+                }
+              } catch {
+                // ignore
+              }
+              ffmpegProc = null;
+              releaseCounter();
+
+              if (code === 0 || finishing) {
+                sendMsg({
+                  type: 'stopped',
+                  outputPath: outputFile,
+                  filePath: outputFile,
+                  fileName: path.basename(outputFile),
+                  bytesWritten: finalSize,
+                  freeBytes: outputDir ? getFreeDiskBytes(outputDir) : undefined,
+                  message: `Saved ${path.basename(outputFile)}`,
+                });
+              } else {
+                const detail = stderrTail.trim().split('\n').pop() || `FFmpeg exited (${code})`;
+                sendMsg({ type: 'error', message: `Disk recording error: ${detail.slice(0, 120)}` });
+              }
+              if (ws.readyState === WebSocket.OPEN) ws.close();
+            });
+          }
+        } catch {
+          sendMsg({ type: 'error', message: 'Malformed recording command.' });
+        }
+        return;
+      }
+
+      if (ffmpegProc && ffmpegProc.stdin && ffmpegProc.stdin.writable) {
+        try {
+          const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+          bytesWritten += buf.length;
+          ffmpegProc.stdin.write(buf);
+          const now = Date.now();
+          if (now - lastProgressSent >= 1000) {
+            lastProgressSent = now;
+            let diskSize = bytesWritten;
+            try {
+              if (outputFile && fs.existsSync(outputFile)) {
+                diskSize = fs.statSync(outputFile).size;
+              }
+            } catch {
+              // ignore
+            }
+            sendMsg({
+              type: 'progress',
+              outputPath: outputFile,
+              filePath: outputFile,
+              fileName: path.basename(outputFile),
+              bytesWritten: diskSize,
+              freeBytes: outputDir ? getFreeDiskBytes(outputDir) : undefined,
+            });
+          }
+        } catch {
+          // ignore write after close
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      if (ffmpegProc && !finishing) {
+        finishing = true;
+        try {
+          ffmpegProc.stdin?.end();
+        } catch {
+          killHard();
+        }
+      }
+    });
+    ws.on('error', killHard);
+  });
+
+  // ---- Real-Time Telestrator Collaborative Hub (/ws/telestrator) ----
+  interface ServerTelestratorStroke {
+    id: string;
+    color: string;
+    width: number;
+    tool:
+      | 'pen'
+      | 'highlighter'
+      | 'line'
+      | 'arrow'
+      | 'double_arrow'
+      | 'rect'
+      | 'circle'
+      | 'spotlight'
+      | 'text'
+      | 'laser';
+    points: Array<{ x: number; y: number }>;
+    text?: string;
+    glow?: boolean;
+    createdAt?: number;
+    fadeAfterMs?: number;
+    author?: string;
+  }
+  const ALLOWED_TELESTRATOR_TOOLS = new Set([
+    'pen',
+    'highlighter',
+    'line',
+    'arrow',
+    'double_arrow',
+    'rect',
+    'circle',
+    'spotlight',
+    'text',
+    'laser',
+  ]);
+  const telestratorStudioSockets = new Set<WebSocket>();
+  const telestratorClientSockets = new Map<WebSocket, { name: string }>();
+  let telestratorStrokesState: ServerTelestratorStroke[] = [];
+  let telestratorRedoStack: ServerTelestratorStroke[] = [];
+  let telestratorLatestFrame: string | null = null;
+  let telestratorMeta: { inputExists: boolean; overlayActive: boolean; previewName: string } = {
+    inputExists: false,
+    overlayActive: false,
+    previewName: 'Preview',
+  };
+
+  const sanitizeTelestratorStroke = (raw: unknown): ServerTelestratorStroke | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 80) : '';
+    if (!id) return null;
+    const rawTool = typeof obj.tool === 'string' ? obj.tool : 'pen';
+    const tool = ALLOWED_TELESTRATOR_TOOLS.has(rawTool)
+      ? (rawTool as ServerTelestratorStroke['tool'])
+      : 'pen';
+    const rawColor = typeof obj.color === 'string' ? obj.color.trim() : '#FACC15';
+    const color = /^#[0-9A-Fa-f]{6}$/.test(rawColor) ? rawColor : '#FACC15';
+    const rawWidth = Number(obj.width);
+    const width = Number.isFinite(rawWidth) ? Math.max(1, Math.min(28, rawWidth)) : 5;
+    if (!Array.isArray(obj.points) || obj.points.length === 0) return null;
+    const points: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < Math.min(obj.points.length, 2500); i++) {
+      const pt = obj.points[i] as { x?: unknown; y?: unknown } | null;
+      const x = Number(pt?.x);
+      const y = Number(pt?.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        points.push({
+          x: Math.max(0, Math.min(1, x)),
+          y: Math.max(0, Math.min(1, y)),
+        });
+      }
+    }
+    if (points.length === 0) return null;
+    const text =
+      typeof obj.text === 'string' && obj.text.trim()
+        ? obj.text.trim().slice(0, 120)
+        : undefined;
+    const glow = Boolean(obj.glow);
+    const createdAt =
+      typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt)
+        ? obj.createdAt
+        : Date.now();
+    const rawFade = Number(obj.fadeAfterMs);
+    const fadeAfterMs =
+      Number.isFinite(rawFade) && rawFade > 0 ? Math.min(60000, Math.max(1000, rawFade)) : undefined;
+    const author =
+      typeof obj.author === 'string' && obj.author.trim()
+        ? obj.author.trim().slice(0, 32)
+        : undefined;
+    return { id, color, width, tool, points, text, glow, createdAt, fadeAfterMs, author };
+  };
+
+  const broadcastTelestratorState = (exclude?: WebSocket) => {
+    const payload = JSON.stringify({
+      type: 'state',
+      strokes: telestratorStrokesState,
+      canRedo: telestratorRedoStack.length > 0,
+      clientCount: telestratorClientSockets.size,
+      meta: telestratorMeta,
+    });
+    for (const s of telestratorStudioSockets) {
+      if (s !== exclude && s.readyState === WebSocket.OPEN) s.send(payload);
+    }
+    for (const s of telestratorClientSockets.keys()) {
+      if (s !== exclude && s.readyState === WebSocket.OPEN) s.send(payload);
+    }
+  };
+
+  telestratorWss.on('connection', (ws: WebSocket, request: http.IncomingMessage) => {
+    let role = 'client';
+    let userName = 'Operator';
+    try {
+      const parsed = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+      role = parsed.searchParams.get('role') === 'studio' ? 'studio' : 'client';
+      const rawName = (parsed.searchParams.get('name') || '').trim();
+      if (rawName) userName = rawName.slice(0, 28);
+    } catch {
+      role = 'client';
+    }
+
+    if (role === 'studio') {
+      telestratorStudioSockets.add(ws);
+    } else {
+      telestratorClientSockets.set(ws, { name: userName });
+    }
+
+    ws.send(
+      JSON.stringify({
+        type: 'init',
+        strokes: telestratorStrokesState,
+        canRedo: telestratorRedoStack.length > 0,
+        clientCount: telestratorClientSockets.size,
+        meta: telestratorMeta,
+        frame: telestratorLatestFrame,
+      })
+    );
+    broadcastTelestratorState(ws);
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      try {
+        const msg = JSON.parse(data.toString()) as Record<string, unknown>;
+        if (msg.type === 'frame' && role === 'studio') {
+          if (msg.meta && typeof msg.meta === 'object') {
+            const m = msg.meta as Record<string, unknown>;
+            telestratorMeta = {
+              inputExists: Boolean(m.inputExists),
+              overlayActive: Boolean(m.overlayActive),
+              previewName:
+                typeof m.previewName === 'string' ? m.previewName.slice(0, 48) : 'Preview',
+            };
+          }
+          if (
+            typeof msg.frame === 'string' &&
+            msg.frame.startsWith('data:image/jpeg;base64,') &&
+            msg.frame.length < 450 * 1024
+          ) {
+            telestratorLatestFrame = msg.frame;
+            const framePayload = JSON.stringify({
+              type: 'frame',
+              frame: telestratorLatestFrame,
+              meta: telestratorMeta,
+            });
+            for (const c of telestratorClientSockets.keys()) {
+              if (c.readyState === WebSocket.OPEN) c.send(framePayload);
+            }
+          }
+          return;
+        }
+
+        if (msg.type === 'stroke:upsert') {
+          const clean = sanitizeTelestratorStroke(msg.stroke);
+          if (!clean) return;
+          const idx = telestratorStrokesState.findIndex((s) => s.id === clean.id);
+          if (idx >= 0) {
+            telestratorStrokesState[idx] = clean;
+          } else {
+            telestratorStrokesState = [...telestratorStrokesState.slice(-199), clean];
+            telestratorRedoStack = [];
+          }
+          broadcastTelestratorState();
+          return;
+        }
+
+        if (msg.type === 'stroke:delete') {
+          const targetId = typeof msg.id === 'string' ? msg.id : '';
+          if (!targetId) return;
+          const next = telestratorStrokesState.filter((s) => s.id !== targetId);
+          if (next.length !== telestratorStrokesState.length) {
+            telestratorStrokesState = next;
+            broadcastTelestratorState();
+          }
+          return;
+        }
+
+        if (msg.type === 'replace') {
+          const incoming = Array.isArray(msg.strokes)
+            ? msg.strokes
+                .map(sanitizeTelestratorStroke)
+                .filter((s): s is ServerTelestratorStroke => s !== null)
+                .slice(-200)
+            : [];
+          telestratorStrokesState = incoming;
+          broadcastTelestratorState();
+          return;
+        }
+
+        if (msg.type === 'undo') {
+          if (telestratorStrokesState.length > 0) {
+            const removed = telestratorStrokesState[telestratorStrokesState.length - 1];
+            telestratorStrokesState = telestratorStrokesState.slice(0, -1);
+            telestratorRedoStack = [...telestratorRedoStack.slice(-49), removed];
+            broadcastTelestratorState();
+          }
+          return;
+        }
+
+        if (msg.type === 'redo') {
+          if (telestratorRedoStack.length > 0) {
+            const restored = telestratorRedoStack[telestratorRedoStack.length - 1];
+            telestratorRedoStack = telestratorRedoStack.slice(0, -1);
+            if (!telestratorStrokesState.some((s) => s.id === restored.id)) {
+              telestratorStrokesState = [...telestratorStrokesState, restored];
+            }
+            broadcastTelestratorState();
+          }
+          return;
+        }
+
+        if (msg.type === 'clear') {
+          telestratorStrokesState = [];
+          telestratorRedoStack = [];
+          broadcastTelestratorState();
+          return;
+        }
+
+        if (msg.type === 'studio:action') {
+          const action = typeof msg.action === 'string' ? msg.action : '';
+          if (action === 'add-as-input' || action === 'toggle-overlay') {
+            const cmdPayload = JSON.stringify({ type: 'studio:action', action });
+            for (const s of telestratorStudioSockets) {
+              if (s.readyState === WebSocket.OPEN) s.send(cmdPayload);
+            }
+          }
+        }
+      } catch {
+        // ignore malformed message
+      }
+    });
+
+    ws.on('close', () => {
+      telestratorStudioSockets.delete(ws);
+      telestratorClientSockets.delete(ws);
+      broadcastTelestratorState();
+    });
+  });
+
+  // ---- Real-Time Teleprompter Sync Hub (/ws/prompter) ----
+  const prompterSockets = new Set<WebSocket>();
+  let latestPrompterState: Record<string, unknown> | null = null;
+
+  prompterWss.on('connection', (ws: WebSocket) => {
+    prompterSockets.add(ws);
+    if (latestPrompterState) {
+      ws.send(JSON.stringify({ type: 'state', state: latestPrompterState }));
+    }
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      try {
+        const rawText = data.toString();
+        if (rawText.length > 250 * 1024) return;
+        const msg = JSON.parse(rawText) as { type?: string; state?: Record<string, unknown> };
+        if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
+          latestPrompterState = msg.state;
+          const payload = JSON.stringify({ type: 'state', state: latestPrompterState });
+          for (const sock of prompterSockets) {
+            if (sock !== ws && sock.readyState === WebSocket.OPEN) {
+              sock.send(payload);
+            }
+          }
+        }
+      } catch {
+        // ignore malformed payload
+      }
+    });
+    ws.on('close', () => {
+      prompterSockets.delete(ws);
+    });
+  });
+
   server.on('upgrade', (request, socket, head) => {
     try {
       const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
       if (reqUrl.pathname === '/ws/rtmp') {
         wss.handleUpgrade(request, socket, head, (ws) => {
           wss.emit('connection', ws, request);
+        });
+        return;
+      }
+      if (reqUrl.pathname === '/ws/record') {
+        recordWss.handleUpgrade(request, socket, head, (ws) => {
+          recordWss.emit('connection', ws, request);
         });
         return;
       }
@@ -2407,6 +4084,18 @@ async function startServer() {
       if (reqUrl.pathname === '/ws/srt') {
         srtWss.handleUpgrade(request, socket, head, (ws) => {
           srtWss.emit('connection', ws, request);
+        });
+        return;
+      }
+      if (reqUrl.pathname === '/ws/telestrator') {
+        telestratorWss.handleUpgrade(request, socket, head, (ws) => {
+          telestratorWss.emit('connection', ws, request);
+        });
+        return;
+      }
+      if (reqUrl.pathname === '/ws/prompter') {
+        prompterWss.handleUpgrade(request, socket, head, (ws) => {
+          prompterWss.emit('connection', ws, request);
         });
         return;
       }
@@ -2523,7 +4212,7 @@ async function startServer() {
               target,
             ];
 
-            ffmpegProc = spawn('ffmpeg', args, {
+            ffmpegProc = spawn(FFMPEG_BIN, args, {
               shell: false,
               stdio: ['pipe', 'ignore', 'pipe'],
             });
@@ -2584,7 +4273,7 @@ async function startServer() {
     ws.on('error', cleanup);
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV !== 'production' && !isDesktopMode) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2592,19 +4281,82 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = options.staticDir
+      ? path.resolve(options.staticDir)
+      : path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Switchboard studio server running on http://0.0.0.0:${PORT}`);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(listenPort, listenHost, () => {
+      server.off('error', reject);
+      resolve();
+    });
   });
+
+  const addr = server.address();
+  const actualPort = typeof addr === 'object' && addr ? addr.port : listenPort;
+  console.log(
+    `Switchboard studio server running on http://${listenHost}:${actualPort} (FFmpeg: ${
+      mediaBinaries.ffmpegBundled ? 'bundled' : 'system'
+    })`
+  );
+
+  const close = async () => {
+    clearInterval(sessionCleanupTimer);
+    for (const id of Array.from(videoSessions.keys())) {
+      destroyVideoSession(id);
+    }
+    for (const client of wss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    for (const client of ndiWss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    for (const client of srtWss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    for (const client of remoteWss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    for (const client of recordWss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  };
+
+  return { server, port: actualPort, host: listenHost, close };
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (process.env.SWITCHBOARD_DISABLE_AUTOSTART !== '1') {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, ListOrdered, Music, Settings, X } from 'lucide-react';
+import { BookOpen, ListOrdered, Music, ScrollText, Settings, X } from 'lucide-react';
 import {
   INITIAL_INPUTS,
+  INITIAL_INPUT_COLOR_GROUPS,
   INITIAL_OVERLAYS,
   INITIAL_SHORTCUTS,
   INITIAL_STREAM_SLOTS,
@@ -24,7 +25,10 @@ import {
   BibleDisplayState,
   BibleScriptureItem,
   BroadcastInput,
+  DesktopCaptureSource,
+  DesktopDisplayInfo,
   ImportedBibleVersion,
+  InputColorGroup,
   InputType,
   OverlayChannelNumber,
   OverlayChannelState,
@@ -43,6 +47,8 @@ import {
   StreamSlotConfig,
   StudioPreferences,
   StudioPreset,
+  TeleprompterDisplayState,
+  TelestratorStroke,
   TitleConfig,
   TitleTemplate,
   TransitionType,
@@ -52,6 +58,9 @@ import {
 import { INITIAL_BIBLE_DISPLAY_STATE } from './data/bibleData';
 import { INITIAL_SONGS, INITIAL_SONGS_DISPLAY_STATE } from './data/songsData';
 import { audioEngine } from './engine/audioEngine';
+import { directDiskRecorder } from './engine/desktopRecorderEngine';
+import { studioMidiEngine } from './engine/midiEngine';
+import { ndiInputReceiver } from './engine/ndiInputReceiver';
 import {
   drawBroadcastGuides,
   drawVerticalSafeGuides,
@@ -84,20 +93,24 @@ import {
   extractVideoBitmapSubtitleOverlayUrl,
   extractVideoSubtitleTrackCues,
   extractVideoTracksAndSubtitles,
+  parseExternalSubtitleFile,
+  releaseVideoServerSession,
   setActiveNativeSubtitleTrack,
   SubtitleCue,
+  transcodeVideoForSmoothPlayback,
 } from './engine/videoSubtitleExtractor';
 import { MediaTimeInfo, MonitorDeck } from './components/MonitorDeck';
 import { InputRack } from './components/InputRack';
 import { AddInputModal, CameraAddOptions } from './components/AddInputModal';
 import { DockTab, StudioDock } from './components/StudioDock';
-import { MultiViewerView } from './components/MultiViewerView';
+import { TeleprompterModal } from './components/TeleprompterModal';
 import { BibleStudioModal } from './components/BibleStudioModal';
 import { SongsStudioWindow } from './components/SongsStudioWindow';
 import { ServiceRunSheetWindow } from './components/ServiceRunSheetWindow';
 import { StageMonitorModal } from './components/StageMonitorModal';
 import { IntroSplash } from './components/IntroSplash';
 import {
+  DesktopCapturePickerModal,
   ExternalOutputModal,
   RecordingSettingsModal,
   ReplayModal,
@@ -121,22 +134,60 @@ const SONGS_LIBRARY_STORAGE_KEY = 'switchboard_songs_library_v1';
 const SONGS_STATE_STORAGE_KEY = 'switchboard_songs_state_v1';
 const SONGS_QUEUE_STORAGE_KEY = 'switchboard_songs_queue_v1';
 const SONGS_INPUT_ID = 'inp-songs-live';
-const INPUTS_AUTOSAVE_STORAGE_KEY = 'switchboard_inputs_autosave_v1';
+const INPUTS_AUTOSAVE_STORAGE_KEY = 'switchboard_inputs_autosave_v2';
+const LEGACY_INPUTS_AUTOSAVE_STORAGE_KEY = 'switchboard_inputs_autosave_v1';
 const SERVICE_CUES_STORAGE_KEY = 'switchboard_service_cues_v1';
 const GRAPHIC_PRESETS_STORAGE_KEY = 'switchboard_graphic_presets_v1';
+const COLOR_GROUPS_STORAGE_KEY = 'switchboard_color_groups_v1';
 const QUICK_GFX_INPUT_ID = 'inp-quick-gfx';
+
+const isValidHexColor = (value: unknown): value is string =>
+  typeof value === 'string' && /^#[0-9A-Fa-f]{6}$/.test(value.trim());
 
 export default function App() {
   const [inputs, setInputs] = useState<BroadcastInput[]>(INITIAL_INPUTS);
-  const [previewId, setPreviewId] = useState<string>('inp-cam2');
-  const [programId, setProgramId] = useState<string>('inp-cam1');
-  const [selectedInputId, setSelectedInputId] = useState<string>('inp-cam3');
+  const [inputColorGroups, setInputColorGroups] = useState<InputColorGroup[]>(() => {
+    try {
+      const raw = localStorage.getItem(COLOR_GROUPS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const valid = parsed
+            .filter(
+              (g): g is InputColorGroup =>
+                Boolean(g) &&
+                typeof g === 'object' &&
+                typeof (g as InputColorGroup).id === 'string' &&
+                (g as InputColorGroup).id.trim().length > 0 &&
+                typeof (g as InputColorGroup).caption === 'string' &&
+                isValidHexColor((g as InputColorGroup).color)
+            )
+            .map((g) => ({
+              id: g.id,
+              caption: g.caption.trim().slice(0, 20) || 'Group',
+              color: g.color.trim(),
+            }));
+          if (valid.length > 0) return valid;
+        }
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+    return INITIAL_INPUT_COLOR_GROUPS;
+  });
+  const [previewId, setPreviewId] = useState<string>('inp-blank-1');
+  const [programId, setProgramId] = useState<string>('inp-blank-2');
+  const [selectedInputId, setSelectedInputId] = useState<string>('inp-blank-1');
   const [overlays, setOverlays] = useState<OverlayChannelState[]>(INITIAL_OVERLAYS);
 
   const [transitionType, setTransitionType] = useState<TransitionType>('fade');
   const [activeTransition, setActiveTransition] = useState<TransitionType | 'auto' | null>(null);
   const [transitionDuration, setTransitionDuration] = useState<number>(500);
   const [tBarValue, setTBarValue] = useState<number>(0);
+  const [tBarProgress, setTBarProgress] = useState<number>(0);
+  const tBarOriginRef = useRef<'top' | 'bottom'>('top');
+  const [autoTransitionProgress, setAutoTransitionProgress] = useState<number>(0);
+  const [transitionDriver, setTransitionDriver] = useState<'auto' | 'tbar' | null>(null);
   const [transitionFromId, setTransitionFromId] = useState<string | null>(null);
   const [transitionToId, setTransitionToId] = useState<string | null>(null);
 
@@ -173,13 +224,30 @@ export default function App() {
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [mainStreamState, setMainStreamState] = useState<StreamConnectionState>('idle');
   const [mainStreamMessage, setMainStreamMessage] = useState<string>('');
+  const [slotStreamStates, setSlotStreamStates] = useState<Record<string, StreamConnectionState>>({});
   const [streamSeconds, setStreamSeconds] = useState<number>(0);
   const [isExternalOpen, setIsExternalOpen] = useState<boolean>(false);
   const [isExternalFullscreen, setIsExternalFullscreen] = useState<boolean>(false);
 
+  // Desktop / Hardware Device State
+  const [desktopDisplays, setDesktopDisplays] = useState<DesktopDisplayInfo[]>([]);
+  const [audioOutputDevices, setAudioOutputDevices] = useState<
+    Array<{ deviceId: string; label: string }>
+  >([]);
+  const [freeDiskBytes, setFreeDiskBytes] = useState<number | null>(null);
+  const [desktopCapturePicker, setDesktopCapturePicker] = useState<{
+    open: boolean;
+    sources: DesktopCaptureSource[];
+    inputNumber?: number;
+  }>({ open: false, sources: [] });
+
+  const activeStreamCount = useMemo(
+    () => Object.values(slotStreamStates).filter((s) => s === 'live').length,
+    [slotStreamStates]
+  );
+
   // Modals & Views
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
-  const [multiViewOpen, setMultiViewOpen] = useState<boolean>(false);
   const [replayModalOpen, setReplayModalOpen] = useState<boolean>(false);
   const [titleDesignerOpen, setTitleDesignerOpen] = useState<boolean>(false);
   const [verticalSettingsOpen, setVerticalSettingsOpen] = useState<boolean>(false);
@@ -197,14 +265,31 @@ export default function App() {
     open: false,
     minimized: false,
   });
+  const [teleprompterWindow, setTeleprompterWindow] = useState<{ open: boolean; minimized: boolean }>({
+    open: false,
+    minimized: false,
+  });
   const [stageMonitorOpen, setStageMonitorOpen] = useState<boolean>(false);
   const [showIntro, setShowIntro] = useState<boolean>(true);
-  const [focusedFloatingWindow, setFocusedFloatingWindow] = useState<'bible' | 'songs' | 'runsheet'>('bible');
+  const [focusedFloatingWindow, setFocusedFloatingWindow] = useState<
+    'bible' | 'songs' | 'runsheet' | 'teleprompter'
+  >('bible');
   const [settingsModal, setSettingsModal] = useState<{
     open: boolean;
     tab: StudioSettingsTab;
   }>({ open: false, tab: 'display' });
   const [remoteClientsCount, setRemoteClientsCount] = useState<number>(0);
+
+  // Collaborative Broadcast Telestrator State (Draw-on-Preview + /telestrator Browser Control)
+  const [telestratorStrokes, setTelestratorStrokes] = useState<TelestratorStroke[]>([]);
+  const [telestratorCanRedo, setTelestratorCanRedo] = useState<boolean>(false);
+  const [telestratorClientCount, setTelestratorClientCount] = useState<number>(0);
+  const [telestratorDrawMode, setTelestratorDrawMode] = useState<boolean>(false);
+  const telestratorWsRef = useRef<WebSocket | null>(null);
+  const telestratorFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const telestratorLocalRedoRef = useRef<TelestratorStroke[]>([]);
+  const telestratorStrokesRef = useRef<TelestratorStroke[]>(telestratorStrokes);
+  telestratorStrokesRef.current = telestratorStrokes;
 
   const [serviceCues, setServiceCues] = useState<ServiceCueItem[]>(() => {
     try {
@@ -573,11 +658,16 @@ export default function App() {
   const verticalChunksRef = useRef<Blob[]>([]);
   const autoAnimRef = useRef<number | null>(null);
   const mainStreamCtrlRef = useRef<BroadcastStreamController | null>(null);
+  const mainStreamCtrlsRef = useRef<Map<string, BroadcastStreamController>>(new Map());
+  const directRecordingActiveRef = useRef<boolean>(false);
+  const directRecordStreamRef = useRef<MediaStream | null>(null);
+  const alertCooldownRef = useRef<Record<string, number>>({});
+  const silenceStartRef = useRef<number | null>(null);
+  const lastPreviewRenderRef = useRef<number>(0);
   const verticalStreamCtrlRef = useRef<BroadcastStreamController | null>(null);
   const ftbOpacityRef = useRef<number>(0);
   const bibleOpacityRef = useRef<number>(0);
   const songsOpacityRef = useRef<number>(0);
-  const inputsHydratedRef = useRef<boolean>(false);
   const bibleChapterCacheRef = useRef<Map<string, { verse: number; text: string }[]>>(new Map());
   const remoteWsRef = useRef<WebSocket | null>(null);
 
@@ -745,7 +835,7 @@ export default function App() {
       };
       const onTimeUpdate = () => {
         if (!vid.paused && altAudio.readyState >= 2) {
-          if (Math.abs(altAudio.currentTime - vid.currentTime) > 0.22) {
+          if (Math.abs(altAudio.currentTime - vid.currentTime) > 0.15) {
             syncTime();
           }
           if (altAudio.paused) {
@@ -946,6 +1036,7 @@ export default function App() {
       silent = false
     ) => {
       nativeSubCleanupRef.current.get(inputId)?.();
+      vid.disableRemotePlayback = true;
       const cleanupNative = attachNativeSubtitleTracks(vid, (nativeTracks) => {
         setInputs((prev) =>
           prev.map((c) => {
@@ -969,7 +1060,143 @@ export default function App() {
           })
         );
       });
-      nativeSubCleanupRef.current.set(inputId, cleanupNative);
+
+      const triggerSmoothTranscode = (reason: string) => {
+        if (
+          !mediaBlob ||
+          vid.dataset.smoothOptimized === 'pending' ||
+          vid.dataset.smoothOptimized === 'done' ||
+          vid.dataset.smoothOptimized === 'failed'
+        ) {
+          return;
+        }
+        vid.dataset.smoothOptimized = 'pending';
+        if (!silent) {
+          showToast(`Optimizing ${reason} for smooth playback…`);
+        }
+        void transcodeVideoForSmoothPlayback(mediaBlob, filename, (pct) => {
+          setInputs((prev) =>
+            prev.map((c) =>
+              c.id === inputId ? { ...c, subtitleTrackLoading: true, subtitleScanProgress: pct } : c
+            )
+          );
+        })
+          .then((streamUrl) => {
+            if (!streamUrl || registryRef.current.videos.get(inputId) !== vid) {
+              vid.dataset.smoothOptimized = 'failed';
+              return;
+            }
+            vid.dataset.smoothOptimized = 'done';
+            const resumeTime = Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+            const shouldPlay = !vid.paused;
+            detachVideoAltAudio(inputId);
+            vid.muted = false;
+            vid.src = streamUrl;
+            vid.load();
+            const onReady = () => {
+              if (resumeTime > 0.25 && Number.isFinite(vid.duration) && resumeTime < vid.duration) {
+                try {
+                  vid.currentTime = resumeTime;
+                } catch {
+                  // ignore seek before ready
+                }
+              }
+              if (shouldPlay) {
+                vid.play().catch(() => {});
+              }
+            };
+            vid.addEventListener('loadedmetadata', onReady, { once: true });
+            audioEngine.attachMediaElement(inputId, vid);
+            showToast('Smooth H.264 / AAC playback ready');
+          })
+          .catch(() => {
+            vid.dataset.smoothOptimized = 'failed';
+          })
+          .finally(() => {
+            setInputs((prev) =>
+              prev.map((c) =>
+                c.id === inputId
+                  ? { ...c, subtitleTrackLoading: false, subtitleScanProgress: undefined }
+                  : c
+              )
+            );
+          });
+      };
+
+      const onVideoError = () => {
+        if (mediaBlob) {
+          triggerSmoothTranscode('incompatible codec');
+        }
+      };
+
+      let stallTimer: number | null = null;
+      const clearStallTimer = () => {
+        if (stallTimer !== null) {
+          window.clearTimeout(stallTimer);
+          stallTimer = null;
+        }
+      };
+      const onVideoWaiting = () => {
+        clearStallTimer();
+        if (vid.paused || vid.ended) return;
+        stallTimer = window.setTimeout(() => {
+          if (registryRef.current.videos.get(inputId) !== vid || vid.paused || vid.ended) return;
+          if (vid.readyState < 3 && Number.isFinite(vid.currentTime)) {
+            try {
+              vid.currentTime = vid.currentTime + 0.04;
+            } catch {
+              // ignore
+            }
+          }
+        }, 1600);
+      };
+
+      let dropWatchTimer: number | null = null;
+      const startPlaybackQualityWatch = () => {
+        if (dropWatchTimer !== null || !mediaBlob || vid.dataset.smoothOptimized) return;
+        dropWatchTimer = window.setTimeout(() => {
+          dropWatchTimer = null;
+          if (
+            registryRef.current.videos.get(inputId) !== vid ||
+            vid.paused ||
+            vid.dataset.smoothOptimized
+          ) {
+            return;
+          }
+          if (vid.videoWidth === 0 && vid.currentTime > 0.4) {
+            triggerSmoothTranscode('video codec');
+            return;
+          }
+          if (typeof vid.getVideoPlaybackQuality === 'function') {
+            const q = vid.getVideoPlaybackQuality();
+            if (q.totalVideoFrames >= 45 && q.droppedVideoFrames >= 20) {
+              const dropRatio = q.droppedVideoFrames / Math.max(1, q.totalVideoFrames);
+              if (dropRatio >= 0.35) {
+                triggerSmoothTranscode('heavy video codec');
+              }
+            }
+          }
+        }, 3500);
+      };
+
+      vid.addEventListener('error', onVideoError);
+      vid.addEventListener('waiting', onVideoWaiting);
+      vid.addEventListener('stalled', onVideoWaiting);
+      vid.addEventListener('playing', clearStallTimer);
+      vid.addEventListener('playing', startPlaybackQualityWatch);
+      vid.addEventListener('pause', clearStallTimer);
+
+      nativeSubCleanupRef.current.set(inputId, () => {
+        cleanupNative();
+        clearStallTimer();
+        if (dropWatchTimer !== null) window.clearTimeout(dropWatchTimer);
+        vid.removeEventListener('error', onVideoError);
+        vid.removeEventListener('waiting', onVideoWaiting);
+        vid.removeEventListener('stalled', onVideoWaiting);
+        vid.removeEventListener('playing', clearStallTimer);
+        vid.removeEventListener('playing', startPlaybackQualityWatch);
+        vid.removeEventListener('pause', clearStallTimer);
+      });
 
       const inspectNativeAudio = () => {
         const nativeAudio = detectNativeVideoAudioTracks(vid);
@@ -993,90 +1220,106 @@ export default function App() {
 
       if (!mediaBlob) return;
       videoFilesRef.current.set(inputId, { blob: mediaBlob, filename });
+      setInputs((prev) =>
+        prev.map((c) =>
+          c.id === inputId ? { ...c, subtitleTrackLoading: true, subtitleScanProgress: 1 } : c
+        )
+      );
 
-      void extractVideoTracksAndSubtitles(mediaBlob, filename).then((result) => {
-        if (!result || registryRef.current.videos.get(inputId) !== vid) return;
-        const { subtitles, audioTracks } = result;
-
-        // Store all inline-extracted text/CC cues
-        const perInputMap = new Map<string, SubtitleCue[]>();
-        subtitles.forEach((tr) => {
-          if (tr.cues.length > 0) {
-            perInputMap.set(tr.id, tr.cues);
-          }
-        });
-        if (perInputMap.size > 0) {
-          subtitleTracksMapRef.current.set(inputId, perInputMap);
-        }
-
-        // Choose default subtitle track (prefer default text/CC track, then any text/CC track, then bitmap)
-        const primarySub =
-          subtitles.find((s) => s.isDefault && s.cues.length > 0) ||
-          subtitles.find((s) => s.cues.length > 0) ||
-          subtitles.find((s) => s.isDefault) ||
-          subtitles[0];
-
-        if (primarySub && primarySub.cues.length > 0) {
-          registryRef.current.subtitles?.set(inputId, primarySub.cues);
-          setActiveNativeSubtitleTrack(vid, null);
-        }
-
-        const defaultAud =
-          audioTracks.length > 0
-            ? audioTracks.find((t) => t.isDefault) ?? audioTracks[0]
-            : null;
-        const defaultAudIdx = defaultAud ? defaultAud.trackIndex : null;
-
+      void extractVideoTracksAndSubtitles(mediaBlob, filename, (pct) => {
         setInputs((prev) =>
-          prev.map((c) => {
-            if (c.id !== inputId) return c;
-            const nextSubTracks = subtitles.map(
-              ({ id, label, language, streamIndex, kind, codec, isDefault, needsExtract }) => ({
-                id,
-                label,
-                language,
-                streamIndex,
-                kind,
-                codec,
-                isDefault,
-                needsExtract,
-              })
-            );
-            return {
-              ...c,
-              ...(primarySub
-                ? {
-                    englishSubtitleTrack: primarySub.label,
-                    subtitleTracks: nextSubTracks,
-                    englishSubtitleTracks: nextSubTracks,
-                    activeSubtitleTrackId:
-                      c.activeSubtitleTrackId !== undefined
-                        ? c.activeSubtitleTrackId
-                        : primarySub.id,
-                    subtitlesEnabled: c.subtitlesEnabled ?? true,
-                  }
-                : {
-                    subtitleTracks: c.subtitleTracks ?? c.englishSubtitleTracks ?? [],
-                    englishSubtitleTracks: c.englishSubtitleTracks ?? [],
-                  }),
-              ...(audioTracks.length > 0
-                ? {
-                    audioTracks,
-                    hasAudio: true,
-                    activeAudioTrackIndex:
-                      c.activeAudioTrackIndex !== undefined
-                        ? c.activeAudioTrackIndex
-                        : defaultAudIdx,
-                  }
-                : {
-                    audioTracks: [],
-                    hasAudio: false,
-                    activeAudioTrackIndex: null,
-                    audio: { ...c.audio, muted: true },
-                  }),
-            };
-          })
+          prev.map((c) => (c.id === inputId ? { ...c, subtitleScanProgress: pct } : c))
         );
+      })
+        .then((result) => {
+          if (!result || registryRef.current.videos.get(inputId) !== vid) return;
+          const { subtitles, audioTracks } = result;
+
+          // Store all inline-extracted text/CC cues
+          const perInputMap = new Map<string, SubtitleCue[]>();
+          subtitles.forEach((tr) => {
+            if (tr.cues.length > 0) {
+              perInputMap.set(tr.id, tr.cues);
+            }
+          });
+          if (perInputMap.size > 0) {
+            subtitleTracksMapRef.current.set(inputId, perInputMap);
+          }
+
+          // Choose default subtitle track (prefer default text/CC track, then any text/CC track, then bitmap)
+          const primarySub =
+            subtitles.find((s) => s.isDefault && s.cues.length > 0) ||
+            subtitles.find((s) => s.cues.length > 0) ||
+            subtitles.find((s) => s.isDefault) ||
+            subtitles[0];
+
+          if (primarySub && primarySub.cues.length > 0) {
+            registryRef.current.subtitles?.set(inputId, primarySub.cues);
+            setActiveNativeSubtitleTrack(vid, null);
+          }
+
+          const defaultAud =
+            audioTracks.length > 0
+              ? audioTracks.find((t) => t.isDefault) ?? audioTracks[0]
+              : null;
+          const defaultAudIdx = defaultAud ? defaultAud.trackIndex : null;
+
+          setInputs((prev) =>
+            prev.map((c) => {
+              if (c.id !== inputId) return c;
+              const nextSubTracks = subtitles.map(
+                ({ id, label, language, streamIndex, kind, codec, isDefault, needsExtract }) => ({
+                  id,
+                  label,
+                  language,
+                  streamIndex,
+                  kind,
+                  codec,
+                  isDefault,
+                  needsExtract,
+                })
+              );
+              const keepExistingActive =
+                c.activeSubtitleTrackId &&
+                nextSubTracks.some((t) => t.id === c.activeSubtitleTrackId)
+                  ? c.activeSubtitleTrackId
+                  : null;
+              return {
+                ...c,
+                subtitleTrackLoading: false,
+                ...(primarySub
+                  ? {
+                      englishSubtitleTrack: primarySub.label,
+                      subtitleTracks: nextSubTracks,
+                      englishSubtitleTracks: nextSubTracks,
+                      activeSubtitleTrackId:
+                        c.subtitlesEnabled === false
+                          ? null
+                          : keepExistingActive || primarySub.id,
+                      subtitlesEnabled: c.subtitlesEnabled ?? true,
+                    }
+                  : {
+                      subtitleTracks: c.subtitleTracks ?? c.englishSubtitleTracks ?? [],
+                      englishSubtitleTracks: c.englishSubtitleTracks ?? [],
+                    }),
+                ...(audioTracks.length > 0
+                  ? {
+                      audioTracks,
+                      hasAudio: true,
+                      activeAudioTrackIndex:
+                        c.activeAudioTrackIndex !== undefined
+                          ? c.activeAudioTrackIndex
+                          : defaultAudIdx,
+                    }
+                  : {
+                      audioTracks: [],
+                      hasAudio: false,
+                      activeAudioTrackIndex: null,
+                      audio: { ...c.audio, muted: true },
+                    }),
+              };
+            })
+          );
 
         // If the primary subtitle track is bitmap (PGS / DVD VobSub / DVB), automatically render its transparent overlay
         if (
@@ -1096,10 +1339,11 @@ export default function App() {
           );
         }
 
-        // Automatically render embedded audio via FFmpeg whenever the default audio codec
-        // is not natively playable by browsers (e.g. AC3, E-AC3, DTS, TrueHD, WMA, MP2, LPCM)
-        // or when the default-flagged audio stream is not stream 0.
-        if (defaultAud && (defaultAud.browserSupported === false || defaultAud.trackIndex > 0)) {
+        // Automatically optimize heavy/incompatible video codecs (AV1, HEVC/H.265, 10-bit, ProRes,
+        // WMV, MPEG-2, etc.) or Opus-in-MP4 / surround audio into smooth H.264 + Stereo 48kHz AAC
+        if (result.needsVideoTranscode) {
+          triggerSmoothTranscode(result.videoCodec ? `${result.videoCodec.toUpperCase()} video` : 'video codec');
+        } else if (defaultAud && (defaultAud.browserSupported === false || defaultAud.trackIndex > 0 || result.needsAudioTranscode)) {
           void renderAndAttachVideoAudioTrack(
             inputId,
             vid,
@@ -1148,9 +1392,62 @@ export default function App() {
               : `Subtitles detected: ${subtitles[0].label}`
           );
         }
+      })
+      .finally(() => {
+        setInputs((prev) =>
+          prev.map((c) =>
+            c.id === inputId
+              ? { ...c, subtitleTrackLoading: false, subtitleScanProgress: undefined }
+              : c
+          )
+        );
       });
     },
     [renderAndAttachBitmapSubtitle, renderAndAttachVideoAudioTrack, showToast]
+  );
+
+  const handleLoadExternalSubtitleFile = useCallback(
+    async (inputId: string, file: File) => {
+      const parsed = await parseExternalSubtitleFile(file);
+      if (!parsed || parsed.cues.length === 0) {
+        showToast('Could not parse subtitle file (.srt, .vtt, .ass, .ssa)');
+        return;
+      }
+      const trackId = `ext-${Date.now()}`;
+      let perInputMap = subtitleTracksMapRef.current.get(inputId);
+      if (!perInputMap) {
+        perInputMap = new Map<string, SubtitleCue[]>();
+        subtitleTracksMapRef.current.set(inputId, perInputMap);
+      }
+      perInputMap.set(trackId, parsed.cues);
+      detachVideoSubOverlay(inputId);
+      const vid = registryRef.current.videos.get(inputId);
+      if (vid) setActiveNativeSubtitleTrack(vid, null);
+      registryRef.current.subtitles?.set(inputId, parsed.cues);
+
+      const newTrack = {
+        id: trackId,
+        label: `${parsed.label} (File)`,
+        kind: 'text' as const,
+      };
+      setInputs((prev) =>
+        prev.map((inp) => {
+          if (inp.id !== inputId) return inp;
+          const existing = inp.subtitleTracks ?? inp.englishSubtitleTracks ?? [];
+          const nextTracks = [...existing, newTrack];
+          return {
+            ...inp,
+            subtitleTracks: nextTracks,
+            englishSubtitleTracks: nextTracks,
+            englishSubtitleTrack: newTrack.label,
+            activeSubtitleTrackId: trackId,
+            subtitlesEnabled: true,
+          };
+        })
+      );
+      showToast(`Subtitles loaded: ${parsed.label} (${parsed.cues.length} cues)`);
+    },
+    [detachVideoSubOverlay, showToast]
   );
 
   const handleSelectVideoSubtitleTrack = useCallback(
@@ -1483,6 +1780,9 @@ export default function App() {
     overlays,
     transitionType,
     tBarValue,
+    tBarProgress,
+    autoTransitionProgress,
+    transitionDriver,
     transitionFromId,
     transitionToId,
     ftbActive,
@@ -1493,6 +1793,7 @@ export default function App() {
     bibleState,
     songsState,
     targetFps,
+    previewFpsCap: studioPreferences.previewFpsCap,
   });
 
   stateRef.current = {
@@ -1502,6 +1803,9 @@ export default function App() {
     overlays,
     transitionType,
     tBarValue,
+    tBarProgress,
+    autoTransitionProgress,
+    transitionDriver,
     transitionFromId,
     transitionToId,
     ftbActive,
@@ -1512,9 +1816,40 @@ export default function App() {
     bibleState,
     songsState,
     targetFps,
+    previewFpsCap: studioPreferences.previewFpsCap,
   };
 
-  // Live Settings -> Display Wiring (Theme, Preview/Output Tally Colors, Canvas Resolution, Auto-persist prefs)
+  const triggerAlertToast = useCallback(
+    (alertKey: string, message: string) => {
+      const now = Date.now();
+      const last = alertCooldownRef.current[alertKey] || 0;
+      if (now - last < 15000) return;
+      alertCooldownRef.current[alertKey] = now;
+      showToast(message);
+    },
+    [showToast]
+  );
+
+  const refreshAudioOutputDevices = useCallback(async () => {
+    const list = await audioEngine.enumerateAudioOutputDevices();
+    setAudioOutputDevices(list);
+  }, []);
+
+  const refreshFreeDiskSpace = useCallback(async (folderPath?: string) => {
+    try {
+      const query = folderPath ? `?folder=${encodeURIComponent(folderPath)}` : '';
+      const resp = await fetch(`/api/desktop/disk-space${query}`);
+      if (!resp.ok) return;
+      const data = (await resp.json()) as { freeBytes?: number | null };
+      if (typeof data.freeBytes === 'number' && Number.isFinite(data.freeBytes)) {
+        setFreeDiskBytes(data.freeBytes);
+      }
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
+  // Live Settings -> Display, Subtitle Style, GPU Chroma Key & Audio Routing Wiring
   useEffect(() => {
     document.documentElement.setAttribute('data-studio-theme', studioPreferences.theme || 'twitter-dark');
     document.documentElement.style.setProperty(
@@ -1525,12 +1860,99 @@ export default function App() {
       '--studio-output-color',
       studioPreferences.outputColor || '#EF4444'
     );
+    registryRef.current.globalSubtitleStyle = {
+      sizeScale: studioPreferences.subtitleSizeScale ?? 1,
+      bottomOffsetPct: studioPreferences.subtitleBottomOffset ?? 8,
+      shadowStrength: studioPreferences.subtitleShadowStrength ?? 1.2,
+      textColor: studioPreferences.subtitleColor || '#FFFFFF',
+    };
+    registryRef.current.useGpuChromaKey = studioPreferences.hardwareAcceleration !== false;
+    audioEngine.configureLatency(studioPreferences.audioBufferSize || 256);
+    void audioEngine.setOutputDevices(
+      studioPreferences.audioOutputDevice,
+      studioPreferences.headphoneDevice
+    );
     try {
       localStorage.setItem(STUDIO_PREFS_STORAGE_KEY, JSON.stringify(studioPreferences));
     } catch {
       // ignore quota
     }
   }, [studioPreferences]);
+
+  // Enumerate Audio Output Devices & Physical Desktop Displays
+  useEffect(() => {
+    void refreshAudioOutputDevices();
+    const onDeviceChange = () => void refreshAudioOutputDevices();
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
+    if (window.switchboardDesktop?.getDisplays) {
+      void window.switchboardDesktop
+        .getDisplays()
+        .then((list) => {
+          if (Array.isArray(list)) setDesktopDisplays(list);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
+    };
+  }, [refreshAudioOutputDevices]);
+
+  // Refresh physical displays when Settings opens, and free disk space when Record Settings opens
+  useEffect(() => {
+    if (settingsModal.open && window.switchboardDesktop?.getDisplays) {
+      void window.switchboardDesktop
+        .getDisplays()
+        .then((list) => {
+          if (Array.isArray(list)) setDesktopDisplays(list);
+        })
+        .catch(() => {});
+    }
+  }, [settingsModal.open]);
+
+  useEffect(() => {
+    if (recordSettingsOpen) {
+      void refreshFreeDiskSpace(recordConfig.folderPath);
+    }
+  }, [recordSettingsOpen, recordConfig.folderPath, refreshFreeDiskSpace]);
+
+  // Subscribe to real /ws/ndi input streams whenever an NDI input exists
+  const hasNdiInput = useMemo(() => inputs.some((i) => i.type === 'ndi_sim'), [inputs]);
+  useEffect(() => {
+    if (!hasNdiInput) return;
+    return ndiInputReceiver.subscribe();
+  }, [hasNdiInput]);
+
+  // Wire Options: Confirm on Close, Always On Top, Minimise, Auto-Save Preset on Exit
+  useEffect(() => {
+    void window.switchboardDesktop?.setAlwaysOnTop?.(Boolean(studioPreferences.onTop));
+  }, [studioPreferences.onTop]);
+
+  useEffect(() => {
+    if (studioPreferences.minimise) {
+      void window.switchboardDesktop?.minimizeWindow?.();
+    }
+  }, [studioPreferences.minimise]);
+
+  useEffect(() => {
+    void window.switchboardDesktop?.setConfirmOnClose?.(Boolean(studioPreferences.confirmOnClose));
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (studioPreferences.autoSavePresetOnExit) {
+        try {
+          localStorage.setItem(STUDIO_PREFS_STORAGE_KEY, JSON.stringify(studioPreferences));
+          localStorage.setItem(STREAM_SLOTS_STORAGE_KEY, JSON.stringify(streamSlots));
+          localStorage.setItem(RECORD_CONFIG_STORAGE_KEY, JSON.stringify(recordConfig));
+        } catch {
+          // ignore
+        }
+      }
+      if (studioPreferences.confirmOnClose) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [studioPreferences, streamSlots, recordConfig]);
 
   useEffect(() => {
     const [rawW, rawH] = studioPreferences.outputSize.split('x').map((n) => parseInt(n, 10));
@@ -1664,98 +2086,15 @@ export default function App() {
     studioPreferences.masterFrameRate,
   ]);
 
-  // Auto-rehydrate saved Input Rack state on startup (including IndexedDB media blobs)
+  // Always start clean with the 2 default blank input cards on every app refresh
   useEffect(() => {
-    let cancelled = false;
-    const restoreInputs = async () => {
-      try {
-        const raw = localStorage.getItem(INPUTS_AUTOSAVE_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as {
-            inputs?: BroadcastInput[];
-            previewId?: string;
-            programId?: string;
-            selectedInputId?: string;
-            overlays?: OverlayChannelState[];
-          };
-          if (Array.isArray(parsed.inputs) && parsed.inputs.length >= 2) {
-            const rehydratedResults = await Promise.all(
-              parsed.inputs.map((inp) => rehydrateInputMedia(inp))
-            );
-            if (cancelled) return;
-            const restoredInputs = rehydratedResults.map((r) => r.input);
-            setInputs(restoredInputs);
-            const fallbackId = restoredInputs[0]?.id || 'inp-cam1';
-            if (parsed.previewId && restoredInputs.some((i) => i.id === parsed.previewId)) {
-              setPreviewId(parsed.previewId);
-            } else {
-              setPreviewId(restoredInputs[1]?.id || fallbackId);
-            }
-            if (parsed.programId && restoredInputs.some((i) => i.id === parsed.programId)) {
-              setProgramId(parsed.programId);
-            } else {
-              setProgramId(fallbackId);
-            }
-            if (
-              parsed.selectedInputId &&
-              restoredInputs.some((i) => i.id === parsed.selectedInputId)
-            ) {
-              setSelectedInputId(parsed.selectedInputId);
-            }
-            if (Array.isArray(parsed.overlays) && parsed.overlays.length > 0) {
-              setOverlays(parsed.overlays.map((o) => ({ ...o, active: false, progress: 0 })));
-            }
-          }
-        }
-      } catch {
-        // ignore corrupted autosave
-      } finally {
-        if (!cancelled) {
-          inputsHydratedRef.current = true;
-        }
-      }
-    };
-    void restoreInputs();
-    return () => {
-      cancelled = true;
-    };
+    try {
+      localStorage.removeItem(INPUTS_AUTOSAVE_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_INPUTS_AUTOSAVE_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
   }, []);
-
-  // Auto-save Input Rack whenever inputs, routing, or overlays change
-  useEffect(() => {
-    if (!inputsHydratedRef.current) return;
-    const timer = window.setTimeout(() => {
-      try {
-        const liveTypes = new Set<InputType>(['webcam', 'screen', 'audio_input']);
-        const serializableInputs = inputs
-          .filter((i) => !liveTypes.has(i.type))
-          .map((inp) => ({
-            ...inp,
-            isPlaying: false,
-            testToneEnabled: false,
-            src: inp.src?.startsWith('blob:') ? undefined : inp.src,
-            slides: inp.slides?.map((s) => (s.startsWith('blob:') ? '' : s)),
-            playlistItems: inp.playlistItems?.map((pi) => ({
-              ...pi,
-              url: pi.url.startsWith('blob:') ? '' : pi.url,
-            })),
-          }));
-        localStorage.setItem(
-          INPUTS_AUTOSAVE_STORAGE_KEY,
-          JSON.stringify({
-            inputs: serializableInputs,
-            previewId,
-            programId,
-            selectedInputId,
-            overlays,
-          })
-        );
-      } catch {
-        // ignore quota errors
-      }
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, [inputs, previewId, programId, selectedInputId, overlays]);
 
   useEffect(() => {
     try {
@@ -2069,6 +2408,20 @@ export default function App() {
     }
   }, [runSheetWindow.open, runSheetWindow.minimized]);
 
+  const openTeleprompterWindow = useCallback(() => {
+    setTeleprompterWindow({ open: true, minimized: false });
+    setFocusedFloatingWindow('teleprompter');
+  }, []);
+
+  const toggleTeleprompterWindow = useCallback(() => {
+    if (teleprompterWindow.open && !teleprompterWindow.minimized) {
+      setTeleprompterWindow({ open: false, minimized: false });
+    } else {
+      setTeleprompterWindow({ open: true, minimized: false });
+      setFocusedFloatingWindow('teleprompter');
+    }
+  }, [teleprompterWindow.open, teleprompterWindow.minimized]);
+
   useEffect(() => {
     let active = true;
     const sampleSystemStats = async () => {
@@ -2129,11 +2482,6 @@ export default function App() {
   const registerThumbCanvas = useCallback((inputId: string, canvas: HTMLCanvasElement | null) => {
     if (canvas) thumbCanvasesRef.current.set(inputId, canvas);
     else thumbCanvasesRef.current.delete(inputId);
-  }, []);
-
-  const registerMvCanvas = useCallback((slotKey: string, canvas: HTMLCanvasElement | null) => {
-    if (canvas) mvCanvasesRef.current.set(slotKey, canvas);
-    else mvCanvasesRef.current.delete(slotKey);
   }, []);
 
   const registerExternalCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
@@ -2305,17 +2653,60 @@ export default function App() {
         }
       }
 
+      const nextMasterLevels = audioEngine.getMasterLevels(Math.min(1, activeSum * 0.75));
+
+      // Live Health Alerts (Audio Clipping, Prolonged Silence, High Dropped/Render Load)
+      if (studioPreferences.alertsEnabled) {
+        const peak = Math.max(nextMasterLevels.left, nextMasterLevels.right);
+        if (studioPreferences.alertOnAudioClip && peak >= 0.98) {
+          triggerAlertToast('audio-clip', 'Alert: Master audio clipping detected (0 dBFS)');
+        }
+        if (studioPreferences.alertOnSilence && (isStreaming || isRecording)) {
+          if (peak < 0.004) {
+            if (silenceStartRef.current === null) {
+              silenceStartRef.current = Date.now();
+            } else if (Date.now() - silenceStartRef.current > 8000) {
+              triggerAlertToast('audio-silence', 'Alert: Master audio silence detected (>8s)');
+            }
+          } else {
+            silenceStartRef.current = null;
+          }
+        } else {
+          silenceStartRef.current = null;
+        }
+        if (
+          (studioPreferences.alertDroppedFramesThreshold ?? 0) > 0 &&
+          perfTrackerRef.current.renderTimePercent >= 95
+        ) {
+          triggerAlertToast(
+            'dropped-frames',
+            `Alert: High render load (${perfTrackerRef.current.renderTimePercent}%) — lower preview FPS cap`
+          );
+        }
+      }
+
       setDuckingActive(ducking);
       setLimiterReductionDb(reductionDb);
       setChannelLevels(levels);
       setBusLevels(computedBusLevels);
-      setMasterLevels(audioEngine.getMasterLevels(Math.min(1, activeSum * 0.75)));
+      setMasterLevels(nextMasterLevels);
       setBufferFrameCount(replayBufferRef.current.length);
       setVerticalBacktrackCount(verticalBufferRef.current.length);
       setMediaTimes(times);
     }, 85);
     return () => window.clearInterval(timer);
-  }, [inputs, programId, audioMasterSettings.buses]);
+  }, [
+    inputs,
+    programId,
+    audioMasterSettings.buses,
+    isStreaming,
+    isRecording,
+    studioPreferences.alertsEnabled,
+    studioPreferences.alertOnAudioClip,
+    studioPreferences.alertOnSilence,
+    studioPreferences.alertDroppedFramesThreshold,
+    triggerAlertToast,
+  ]);
 
   // Overlay animation progress ticker
   useEffect(() => {
@@ -2360,9 +2751,15 @@ export default function App() {
       const previewInput = s.inputs.find((i) => i.id === s.previewId);
       const programInput = s.inputs.find((i) => i.id === s.programId);
 
-      // 1. Render Preview Canvas
+      // 1. Render Preview Canvas (honors Settings -> Performance previewFpsCap while keeping Program at full rate)
+      const previewCapFps = s.previewFpsCap || 30;
+      const previewMinInterval = 1000 / Math.max(10, previewCapFps);
+      const shouldRenderPreview =
+        lastPreviewRenderRef.current === 0 ||
+        timeMs - lastPreviewRenderRef.current >= previewMinInterval * 0.9;
       const pvwCanvas = previewCanvasRef.current;
-      if (pvwCanvas) {
+      if (pvwCanvas && shouldRenderPreview) {
+        lastPreviewRenderRef.current = timeMs;
         const ctx = pvwCanvas.getContext('2d');
         if (ctx) {
           ctx.fillStyle = '#020617';
@@ -2441,7 +2838,14 @@ export default function App() {
               ? s.inputs.find((i) => i.id === s.transitionToId)
               : previewInput;
 
-            if (s.tBarValue > 0 && s.tBarValue < 1 && fromInp && toInp) {
+            const activeTransitionProgress =
+              s.transitionDriver === 'auto'
+                ? s.autoTransitionProgress
+                : s.transitionDriver === 'tbar'
+                ? s.tBarProgress
+                : 0;
+
+            if (activeTransitionProgress > 0 && activeTransitionProgress < 1 && fromInp && toInp) {
               const stingerInp = s.stingerConfig.inputId
                 ? s.inputs.find((i) => i.id === s.stingerConfig.inputId)
                 : undefined;
@@ -2451,7 +2855,7 @@ export default function App() {
                 pgmCanvas.height,
                 fromInp,
                 toInp,
-                s.tBarValue,
+                activeTransitionProgress,
                 s.transitionType,
                 s.inputs,
                 reg,
@@ -2526,19 +2930,23 @@ export default function App() {
             }
           }
 
-          // Snapshot into Replay Ring Buffer at 10fps
-          if (!s.activeReplay && timeMs - lastReplaySnapRef.current >= 100) {
+          // Snapshot into Replay Ring Buffer at 5fps (reusing pooled canvases to prevent GC stutters)
+          if (!s.activeReplay && timeMs - lastReplaySnapRef.current >= 200) {
             lastReplaySnapRef.current = timeMs;
-            const snap = document.createElement('canvas');
-            snap.width = 480;
-            snap.height = 270;
+            const buf = replayBufferRef.current;
+            const snap =
+              buf.length >= 75
+                ? buf.shift()!
+                : (() => {
+                    const c = document.createElement('canvas');
+                    c.width = 480;
+                    c.height = 270;
+                    return c;
+                  })();
             const sctx = snap.getContext('2d');
             if (sctx) {
               sctx.drawImage(pgmCanvas, 0, 0, snap.width, snap.height);
-              replayBufferRef.current.push(snap);
-              if (replayBufferRef.current.length > 150) {
-                replayBufferRef.current.shift();
-              }
+              buf.push(snap);
             }
           }
 
@@ -2616,19 +3024,23 @@ export default function App() {
             }
           }
 
-          // Snapshot into Vertical Backtrack Ring Buffer at 10fps (10s)
-          if (timeMs - lastVerticalSnapRef.current >= 100) {
+          // Snapshot into Vertical Backtrack Ring Buffer at 4fps (reusing pooled canvases to avoid GC stutter)
+          if (timeMs - lastVerticalSnapRef.current >= 250) {
             lastVerticalSnapRef.current = timeMs;
-            const vsnap = document.createElement('canvas');
-            vsnap.width = 270;
-            vsnap.height = 480;
+            const vbuf = verticalBufferRef.current;
+            const vsnap =
+              vbuf.length >= 40
+                ? vbuf.shift()!
+                : (() => {
+                    const c = document.createElement('canvas');
+                    c.width = 270;
+                    c.height = 480;
+                    return c;
+                  })();
             const vsctx = vsnap.getContext('2d');
             if (vsctx) {
               vsctx.drawImage(vCanvas, 0, 0, vsnap.width, vsnap.height);
-              verticalBufferRef.current.push(vsnap);
-              if (verticalBufferRef.current.length > 100) {
-                verticalBufferRef.current.shift();
-              }
+              vbuf.push(vsnap);
             }
           }
 
@@ -2775,15 +3187,71 @@ export default function App() {
     );
   }, []);
 
-  // Auto-play any video that transitions to Program (without changing card mute state)
-  const startProgramVideoPlayback = useCallback((id: string) => {
+  // Auto-unmute an input card's volume immediately (used by Cut & Quick Play)
+  const unmuteInputCard = useCallback((id: string) => {
+    const target = stateRef.current.inputs.find((i) => i.id === id);
+    if (!target || !inputHasAudio(target)) return;
+    const nextAudio = {
+      ...target.audio,
+      muted: false,
+      volume: target.audio.volume > 0 ? target.audio.volume : 0.85,
+    };
+    audioEngine.syncChannel(id, nextAudio, {
+      isProgramActive: true,
+      anySoloActive: stateRef.current.inputs.some((i) => i.audio.solo),
+    });
+    if (target.audio.muted || target.audio.volume <= 0) {
+      setInputs((prev) =>
+        prev.map((inp) => (inp.id === id ? { ...inp, audio: nextAudio } : inp))
+      );
+    }
+  }, []);
+
+  // Auto-play any video (or audio on Cut/Quick Play) that transitions to Program
+  const startProgramVideoPlayback = useCallback((id: string, autoUnmute = false) => {
     const target = stateRef.current.inputs.find((i) => i.id === id);
     if (!target) return;
+    const effectiveAudio =
+      autoUnmute && inputHasAudio(target)
+        ? {
+            ...target.audio,
+            muted: false,
+            volume: target.audio.volume > 0 ? target.audio.volume : 0.85,
+          }
+        : target.audio;
+
+    if (target.type === 'audio' && autoUnmute) {
+      const aud = audiosRef.current.get(id);
+      if (aud) {
+        audioEngine.attachMediaElement(id, aud);
+        audioEngine.syncChannel(id, effectiveAudio, {
+          isProgramActive: true,
+          anySoloActive: stateRef.current.inputs.some((i) => i.audio.solo),
+        });
+        if (aud.paused) {
+          aud.play().catch(() => {
+            setInputs((prev) =>
+              prev.map((inp) => (inp.id === id ? { ...inp, isPlaying: false } : inp))
+            );
+          });
+        }
+        setInputs((prev) =>
+          prev.map((inp) => (inp.id === id ? { ...inp, isPlaying: true, audio: effectiveAudio } : inp))
+        );
+      }
+      return;
+    }
+
     if (target.type !== 'video' && target.type !== 'dvd' && target.type !== 'list') return;
     const vid = registryRef.current.videos.get(id);
     if (!vid || vid.srcObject) return;
-    audioEngine.attachMediaElement(id, vid);
-    audioEngine.syncChannel(id, target.audio, {
+    const altEntry = videoAltAudioRef.current.get(id);
+    if (altEntry) {
+      audioEngine.attachMediaElement(id, altEntry.audio);
+    } else {
+      audioEngine.attachMediaElement(id, vid);
+    }
+    audioEngine.syncChannel(id, effectiveAudio, {
       isProgramActive: true,
       anySoloActive: stateRef.current.inputs.some((i) => i.audio.solo),
     });
@@ -2795,7 +3263,11 @@ export default function App() {
       });
     }
     setInputs((prev) =>
-      prev.map((inp) => (inp.id === id ? { ...inp, isPlaying: true } : inp))
+      prev.map((inp) =>
+        inp.id === id
+          ? { ...inp, isPlaying: true, ...(autoUnmute && inputHasAudio(inp) ? { audio: effectiveAudio } : {}) }
+          : inp
+      )
     );
   }, []);
 
@@ -2808,39 +3280,46 @@ export default function App() {
     }
     setActiveReplay(null);
     setActiveTransition(null);
+    setTransitionDriver(null);
+    setAutoTransitionProgress(0);
     setTransitionFromId(null);
     setTransitionToId(null);
-    setTBarValue(0);
     if (programId !== previewId) {
       pauseInputPlayback(programId);
     }
-    startProgramVideoPlayback(previewId);
+    unmuteInputCard(previewId);
+    startProgramVideoPlayback(previewId, true);
     setProgramId((prevPgm) => {
       const nextPgm = previewId;
       setPreviewId(prevPgm);
       return nextPgm;
     });
-  }, [previewId, programId, pauseInputPlayback, startProgramVideoPlayback]);
+  }, [previewId, programId, pauseInputPlayback, unmuteInputCard, startProgramVideoPlayback]);
 
   const handleCutDirectToProgram = useCallback(
     (targetId: string) => {
       audioEngine.ensureContext();
-      if (targetId === programId) return;
+      unmuteInputCard(targetId);
+      if (targetId === programId) {
+        startProgramVideoPlayback(targetId, true);
+        return;
+      }
       if (autoAnimRef.current) {
         cancelAnimationFrame(autoAnimRef.current);
         autoAnimRef.current = null;
       }
       setActiveReplay(null);
       setActiveTransition(null);
+      setTransitionDriver(null);
+      setAutoTransitionProgress(0);
       setTransitionFromId(null);
       setTransitionToId(null);
-      setTBarValue(0);
       pauseInputPlayback(programId);
-      startProgramVideoPlayback(targetId);
+      startProgramVideoPlayback(targetId, true);
       setPreviewId(programId);
       setProgramId(targetId);
     },
-    [programId, pauseInputPlayback, startProgramVideoPlayback]
+    [programId, pauseInputPlayback, unmuteInputCard, startProgramVideoPlayback]
   );
 
   const runTransition = useCallback(
@@ -2856,6 +3335,8 @@ export default function App() {
       setTransitionType(type);
       setActiveTransition(indicator);
       setActiveReplay(null);
+      setTransitionDriver('auto');
+      setAutoTransitionProgress(0);
       const fromId = programId;
       const toId = previewId;
       setTransitionFromId(fromId);
@@ -2866,9 +3347,9 @@ export default function App() {
 
       const step = (now: number) => {
         const p = Math.min(1, (now - start) / dur);
-        // Smooth cubic ease in-out
+        // Smooth cubic ease in-out — drives autoTransitionProgress without moving the T-Bar
         const eased = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
-        setTBarValue(eased);
+        setAutoTransitionProgress(eased);
         if (p < 1) {
           autoAnimRef.current = requestAnimationFrame(step);
         } else {
@@ -2879,7 +3360,8 @@ export default function App() {
           setPreviewId(fromId);
           setTransitionFromId(null);
           setTransitionToId(null);
-          setTBarValue(0);
+          setAutoTransitionProgress(0);
+          setTransitionDriver(null);
           setActiveTransition(null);
         }
       };
@@ -2903,7 +3385,11 @@ export default function App() {
   const handleQuickPlay = useCallback(
     (targetId: string) => {
       audioEngine.ensureContext();
-      if (targetId === programId) return;
+      unmuteInputCard(targetId);
+      if (targetId === programId) {
+        startProgramVideoPlayback(targetId, true);
+        return;
+      }
       if (transitionType === 'cut') {
         handleCutDirectToProgram(targetId);
         return;
@@ -2913,6 +3399,8 @@ export default function App() {
       }
       setActiveReplay(null);
       setActiveTransition(transitionType);
+      setTransitionDriver('auto');
+      setAutoTransitionProgress(0);
       const fromId = programId;
       setTransitionFromId(fromId);
       setTransitionToId(targetId);
@@ -2923,18 +3411,19 @@ export default function App() {
       const step = (now: number) => {
         const p = Math.min(1, (now - start) / dur);
         const eased = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
-        setTBarValue(eased);
+        setAutoTransitionProgress(eased);
         if (p < 1) {
           autoAnimRef.current = requestAnimationFrame(step);
         } else {
           autoAnimRef.current = null;
           if (fromId !== targetId) pauseInputPlayback(fromId);
-          startProgramVideoPlayback(targetId);
+          startProgramVideoPlayback(targetId, true);
           setProgramId(targetId);
           setPreviewId(fromId);
           setTransitionFromId(null);
           setTransitionToId(null);
-          setTBarValue(0);
+          setAutoTransitionProgress(0);
+          setTransitionDriver(null);
           setActiveTransition(null);
         }
       };
@@ -2947,19 +3436,85 @@ export default function App() {
       transitionType,
       handleCutDirectToProgram,
       pauseInputPlayback,
+      unmuteInputCard,
       startProgramVideoPlayback,
     ]
   );
 
+  const openNativeOrModalExternal = useCallback(
+    async (fullscreen: boolean) => {
+      if (window.switchboardDesktop?.openExternalDisplay) {
+        if (isExternalOpen) {
+          await window.switchboardDesktop.closeExternalDisplay().catch(() => {});
+          setIsExternalFullscreen(false);
+          setIsExternalOpen(false);
+          showToast('External display closed');
+          return;
+        }
+        // Ensure NDI Output 1 is active so the native external monitor receives the live feed smoothly
+        if (!studioPreferences.ndiEnabled || studioPreferences.ndiOutput1Enabled === false) {
+          setStudioPreferences((prev) => ({
+            ...prev,
+            ndiEnabled: true,
+            ndiOutput1Enabled: true,
+          }));
+        }
+        const match = studioPreferences.fullscreenDisplay.match(/(\d+)/);
+        const displayIndex = match ? Math.max(0, parseInt(match[1], 10) - 1) : 1;
+        const customBounds = studioPreferences.customPositionEnabled
+          ? {
+              x: studioPreferences.positionX,
+              y: studioPreferences.positionY,
+              width: Math.max(320, studioPreferences.positionW),
+              height: Math.max(240, studioPreferences.positionH),
+            }
+          : null;
+        const res = await window.switchboardDesktop.openExternalDisplay({
+          displayIndex,
+          sourceUrl: `${window.location.origin}/ndi?view=output1`,
+          customBounds,
+          hideCursor: studioPreferences.hideCursor,
+          onTop: studioPreferences.onTop,
+        });
+        if (res.ok) {
+          setIsExternalOpen(true);
+          setIsExternalFullscreen(true);
+          showToast(`External output opened on ${studioPreferences.fullscreenDisplay}`);
+          return;
+        }
+      }
+      if (isExternalOpen && (isExternalFullscreen || !fullscreen)) {
+        setIsExternalFullscreen(false);
+        setIsExternalOpen(false);
+      } else {
+        setIsExternalOpen(true);
+        setIsExternalFullscreen(fullscreen);
+      }
+    },
+    [
+      isExternalOpen,
+      isExternalFullscreen,
+      studioPreferences.ndiEnabled,
+      studioPreferences.ndiOutput1Enabled,
+      studioPreferences.fullscreenDisplay,
+      studioPreferences.customPositionEnabled,
+      studioPreferences.positionX,
+      studioPreferences.positionY,
+      studioPreferences.positionW,
+      studioPreferences.positionH,
+      studioPreferences.hideCursor,
+      studioPreferences.onTop,
+      showToast,
+    ]
+  );
+
   const handleFullscreenExternal = useCallback(() => {
-    if (isExternalOpen && isExternalFullscreen) {
-      setIsExternalFullscreen(false);
-      setIsExternalOpen(false);
-    } else {
-      setIsExternalOpen(true);
-      setIsExternalFullscreen(true);
-    }
-  }, [isExternalOpen, isExternalFullscreen]);
+    void openNativeOrModalExternal(true);
+  }, [openNativeOrModalExternal]);
+
+  const handleToggleExternal = useCallback(() => {
+    void openNativeOrModalExternal(false);
+  }, [openNativeOrModalExternal]);
 
   const handleTBarChange = useCallback(
     (val: number) => {
@@ -2968,33 +3523,49 @@ export default function App() {
         cancelAnimationFrame(autoAnimRef.current);
         autoAnimRef.current = null;
       }
+      setAutoTransitionProgress(0);
       setActiveTransition(null);
       setActiveReplay(null);
-      if (!transitionFromId || !transitionToId) {
-        setTransitionFromId(programId);
-        setTransitionToId(previewId);
-      }
-      if (val >= 0.99) {
-        const fromId = transitionFromId || programId;
-        const toId = transitionToId || previewId;
+
+      const origin = tBarOriginRef.current;
+      const progress = origin === 'top' ? val : 1 - val;
+
+      const isContinuingTBar = transitionDriver === 'tbar' && transitionFromId && transitionToId;
+      const fromId = isContinuingTBar ? transitionFromId : programId;
+      const toId = isContinuingTBar ? transitionToId : previewId;
+
+      if (progress >= 0.99) {
         if (fromId !== toId) pauseInputPlayback(fromId);
         startProgramVideoPlayback(toId);
         setProgramId(toId);
         setPreviewId(fromId);
+        const nextOrigin = origin === 'top' ? 'bottom' : 'top';
+        tBarOriginRef.current = nextOrigin;
+        setTBarValue(nextOrigin === 'bottom' ? 1 : 0);
+        setTBarProgress(0);
         setTransitionFromId(null);
         setTransitionToId(null);
-        setTBarValue(0);
-      } else if (val <= 0.01 && transitionFromId) {
+        setTransitionDriver(null);
+      } else if (progress <= 0.01) {
+        setTBarValue(origin === 'top' ? 0 : 1);
+        setTBarProgress(0);
         setTransitionFromId(null);
         setTransitionToId(null);
-        setTBarValue(0);
+        setTransitionDriver(null);
       } else {
+        if (!isContinuingTBar) {
+          setTransitionFromId(fromId);
+          setTransitionToId(toId);
+        }
+        setTransitionDriver('tbar');
         setTBarValue(val);
+        setTBarProgress(progress);
       }
     },
     [
       programId,
       previewId,
+      transitionDriver,
       transitionFromId,
       transitionToId,
       pauseInputPlayback,
@@ -3037,6 +3608,25 @@ export default function App() {
   );
 
   const handleBrowseRecordStorage = useCallback(async () => {
+    if (window.switchboardDesktop?.pickRecordingFolder) {
+      try {
+        const picked = await window.switchboardDesktop.pickRecordingFolder();
+        if (picked.ok && picked.folderPath) {
+          recordDirectoryHandleRef.current = null;
+          setRecordConfig((prev) => ({
+            ...prev,
+            folderPath: picked.folderPath,
+            storageLabel: picked.label || picked.folderPath || prev.storageLabel,
+          }));
+          void refreshFreeDiskSpace(picked.folderPath);
+          showToast(`Recording folder set: ${picked.label || picked.folderPath}`);
+        }
+        return;
+      } catch {
+        // Fall through to browser picker
+      }
+    }
+
     const pickerWindow = window as Window & {
       showDirectoryPicker?: (opts?: { mode?: string }) => Promise<FileSystemDirectoryHandle>;
     };
@@ -3068,11 +3658,25 @@ export default function App() {
       }
     };
     input.click();
-  }, [showToast]);
+  }, [refreshFreeDiskSpace, showToast]);
 
-  // Recording Handler (real MediaRecorder on Program/Preview Canvas + Master Web Audio)
-  const handleToggleRecording = useCallback(() => {
+  // Recording Handler (Direct-to-Disk FFmpeg /ws/record for MP4/MKV/MOV/AVI/FLV/MPG & Desktop, with Browser MediaRecorder fallback)
+  const handleToggleRecording = useCallback(async () => {
     audioEngine.ensureContext();
+    if (isRecording && directRecordingActiveRef.current) {
+      directRecordingActiveRef.current = false;
+      directDiskRecorder.stop();
+      if (recordMirrorRafRef.current !== null) {
+        cancelAnimationFrame(recordMirrorRafRef.current);
+        recordMirrorRafRef.current = null;
+      }
+      directRecordStreamRef.current?.getTracks().forEach((t) => t.stop());
+      directRecordStreamRef.current = null;
+      setIsRecording(false);
+      void refreshFreeDiskSpace(recordConfig.folderPath);
+      return;
+    }
+
     if (isRecording && mediaRecorderRef.current) {
       mediaRecorderRef.current.stop();
       if (recordMirrorRafRef.current !== null) {
@@ -3125,6 +3729,46 @@ export default function App() {
       }
 
       const combined = new MediaStream(tracks);
+      const targetBitrate =
+        recordConfig.type === 'high-bitrate'
+          ? Math.max(recordConfig.bitrateKbps, 12000)
+          : recordConfig.bitrateKbps;
+
+      // Prefer Direct-to-Disk FFmpeg recording for desktop app or non-WebM formats (MP4/MKV/MOV/AVI/FLV/MPG)
+      const isFfmpegFormat = !recordConfig.format.startsWith('webm');
+      const preferDirectDisk =
+        recordConfig.type !== 'audio-only' &&
+        (Boolean(window.switchboardDesktop?.isDesktop) || isFfmpegFormat);
+
+      if (preferDirectDisk) {
+        const diskRes = await directDiskRecorder.start({
+          stream: combined,
+          format: recordConfig.format,
+          bitrateKbps: targetBitrate,
+          filenamePrefix: recordConfig.filenamePrefix,
+          folderPath: recordConfig.folderPath,
+          onStatus: (st) => {
+            if (typeof st.freeBytes === 'number') {
+              setFreeDiskBytes(st.freeBytes);
+            }
+            if (!st.active && st.fileName) {
+              showToast(`Saved to disk: ${st.fileName}`);
+            } else if (st.error) {
+              showToast(st.error);
+            }
+          },
+        });
+        if (diskRes.ok) {
+          directRecordingActiveRef.current = true;
+          directRecordStreamRef.current = scaledVideoStream;
+          setIsRecording(true);
+          showToast(
+            `Direct FFmpeg recording started -> ${diskRes.fileName || recordConfig.format.toUpperCase()}`
+          );
+          return;
+        }
+      }
+
       let candidates: string[];
       let preferredExt: string;
 
@@ -3205,10 +3849,6 @@ export default function App() {
 
       const mimeType = candidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
       const fileExt = preferredExt;
-      const targetBitrate =
-        recordConfig.type === 'high-bitrate'
-          ? Math.max(recordConfig.bitrateKbps, 12000)
-          : recordConfig.bitrateKbps;
 
       const rec = new MediaRecorder(combined, {
         mimeType,
@@ -3271,59 +3911,142 @@ export default function App() {
       }
       showToast('Recording unavailable in this browser context');
     }
-  }, [isRecording, recordConfig, showToast]);
+  }, [isRecording, recordConfig, refreshFreeDiskSpace, showToast]);
 
   const handleToggleStreaming = useCallback(async () => {
     audioEngine.ensureContext();
-    if (isStreaming || mainStreamState === 'connecting' || mainStreamCtrlRef.current) {
-      const ctrl = mainStreamCtrlRef.current;
-      mainStreamCtrlRef.current = null;
-      await ctrl?.stop().catch(() => {});
+    if (
+      isStreaming ||
+      mainStreamState === 'connecting' ||
+      mainStreamCtrlRef.current ||
+      mainStreamCtrlsRef.current.size > 0
+    ) {
+      const ctrls: BroadcastStreamController[] = [];
+      if (mainStreamCtrlRef.current) {
+        ctrls.push(mainStreamCtrlRef.current);
+        mainStreamCtrlRef.current = null;
+      }
+      mainStreamCtrlsRef.current.forEach((c) => ctrls.push(c));
+      mainStreamCtrlsRef.current.clear();
+      await Promise.allSettled(ctrls.map((c) => c.stop()));
+      setSlotStreamStates({});
       setIsStreaming(false);
       setMainStreamState('idle');
       setMainStreamMessage('Stream ended');
-      showToast(`Stream ended (${streamConfig.destinationName})`);
+      showToast(
+        ctrls.length > 1
+          ? `Multi-stream ended (${ctrls.length} destinations)`
+          : `Stream ended (${streamConfig.destinationName})`
+      );
       return;
     }
 
     const canvas = programCanvasRef.current;
     if (!canvas) return;
-    setMainStreamState('connecting');
-    setMainStreamMessage('Establishing ingest connection...');
 
-    try {
-      const audioStream = audioEngine.getRecordingAudioStream();
-      const ctrl = await startBroadcastStream({
-        canvas,
-        audioStream,
-        rtmpUrl: streamConfig.rtmpUrl,
-        whipUrl: streamConfig.whipUrl,
-        transportMode: streamConfig.transportMode,
-        streamKey: streamConfig.streamKey,
-        fps: streamConfig.fps,
-        bitrateKbps: streamConfig.bitrateKbps,
-        onStatus: (state, message) => {
-          setMainStreamState(state);
-          setMainStreamMessage(message);
-          if (state === 'error' || state === 'idle') {
-            setIsStreaming(false);
-            mainStreamCtrlRef.current = null;
-          }
-        },
-      });
-      mainStreamCtrlRef.current = ctrl;
+    const enabledSlots = streamSlots.filter((s) => s.enabled);
+    const targetSlots = enabledSlots.length > 0 ? enabledSlots : [streamConfig];
+
+    setMainStreamState('connecting');
+    setMainStreamMessage(
+      targetSlots.length > 1
+        ? `Connecting ${targetSlots.length} simultaneous destinations...`
+        : `Establishing ingest connection (${targetSlots[0].destinationName})...`
+    );
+    const initialStates: Record<string, StreamConnectionState> = {};
+    targetSlots.forEach((s) => {
+      initialStates[s.id] = 'connecting';
+    });
+    setSlotStreamStates(initialStates);
+
+    const audioStream = audioEngine.getRecordingAudioStream();
+    const results = await Promise.allSettled(
+      targetSlots.map(async (slot) => {
+        const ctrl = await startBroadcastStream({
+          canvas,
+          audioStream,
+          rtmpUrl: slot.rtmpUrl,
+          whipUrl: slot.whipUrl,
+          transportMode: slot.transportMode,
+          streamKey: slot.streamKey,
+          fps: slot.fps,
+          bitrateKbps: slot.bitrateKbps,
+          onStatus: (state, message) => {
+            setSlotStreamStates((prev) => {
+              const next = { ...prev, [slot.id]: state };
+              const liveRemaining = Object.values(next).filter((st) => st === 'live').length;
+              if (state === 'error') {
+                mainStreamCtrlsRef.current.delete(slot.id);
+                if (studioPreferences.alertsEnabled && studioPreferences.alertOnStreamDrop) {
+                  triggerAlertToast(
+                    `stream-drop-${slot.id}`,
+                    `Alert: Stream dropped on ${slot.destinationName}`
+                  );
+                }
+              } else if (state === 'idle') {
+                mainStreamCtrlsRef.current.delete(slot.id);
+              }
+              if (liveRemaining === 0 && state !== 'connecting' && state !== 'live') {
+                setIsStreaming(false);
+                setMainStreamState(state);
+                setMainStreamMessage(message);
+              }
+              return next;
+            });
+          },
+        });
+        mainStreamCtrlsRef.current.set(slot.id, ctrl);
+        setSlotStreamStates((prev) => ({ ...prev, [slot.id]: 'live' }));
+        return { slot, ctrl };
+      })
+    );
+
+    const succeeded = results.filter(
+      (
+        r
+      ): r is PromiseFulfilledResult<{ slot: StreamSlotConfig; ctrl: BroadcastStreamController }> =>
+        r.status === 'fulfilled'
+    );
+    const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+
+    if (succeeded.length > 0) {
+      mainStreamCtrlRef.current = succeeded[0].value.ctrl;
       setIsStreaming(true);
       setMainStreamState('live');
-      showToast(`Live ${ctrl.transport.toUpperCase()} stream active -> ${streamConfig.destinationName}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to start live stream.';
+      const liveNames = succeeded.map((s) => s.value.slot.destinationName).join(' + ');
+      setMainStreamMessage(
+        failed.length > 0
+          ? `Live on ${succeeded.length}/${targetSlots.length} (${liveNames})`
+          : `Live -> ${liveNames}`
+      );
+      showToast(
+        succeeded.length > 1
+          ? `Multi-stream live (${succeeded.length} channels): ${liveNames}`
+          : `Live ${succeeded[0].value.ctrl.transport.toUpperCase()} stream active -> ${liveNames}`
+      );
+    } else {
+      const firstErr =
+        failed[0]?.reason instanceof Error
+          ? failed[0].reason.message
+          : 'Unable to start live stream.';
       mainStreamCtrlRef.current = null;
+      mainStreamCtrlsRef.current.clear();
+      setSlotStreamStates({});
       setIsStreaming(false);
       setMainStreamState('error');
-      setMainStreamMessage(msg);
-      showToast(msg);
+      setMainStreamMessage(firstErr);
+      showToast(firstErr);
     }
-  }, [isStreaming, mainStreamState, streamConfig, showToast]);
+  }, [
+    isStreaming,
+    mainStreamState,
+    streamSlots,
+    streamConfig,
+    studioPreferences.alertsEnabled,
+    studioPreferences.alertOnStreamDrop,
+    triggerAlertToast,
+    showToast,
+  ]);
 
   // Aitum Vertical Handlers (TikTok / Instagram / Shorts 9:16)
   const handleToggleVerticalStreaming = useCallback(async () => {
@@ -3524,9 +4247,71 @@ export default function App() {
   }, []);
 
   // Input Creation Handlers
-  const nextNumber = useMemo(
-    () => inputs.reduce((max, i) => Math.max(max, i.number), 0) + 1,
-    [inputs]
+  const isEmptyBlankSlot = useCallback(
+    (inp: BroadcastInput) =>
+      (inp.id === 'inp-blank-1' || inp.id === 'inp-blank-2') &&
+      (inp.number === 1 || inp.number === 2) &&
+      inp.type === 'colour' &&
+      (inp.name === 'Blank 1' || inp.name === 'Blank 2'),
+    []
+  );
+
+  const nextNumber = useMemo(() => {
+    if (inputs.some((i) => i.number === 1 && isEmptyBlankSlot(i))) return 1;
+    if (inputs.some((i) => i.number === 2 && isEmptyBlankSlot(i))) return 2;
+    return inputs.reduce((max, i) => Math.max(max, i.number), 0) + 1;
+  }, [inputs, isEmptyBlankSlot]);
+
+  const addOrFillBlankInput = useCallback(
+    (
+      newInp: BroadcastInput,
+      options?: { selectPreview?: boolean; insertAfterId?: string }
+    ) => {
+      const selectPreview = options?.selectPreview !== false;
+      const currentInputs = stateRef.current.inputs;
+      const blankByNumber = currentInputs.find(
+        (i) => i.number === newInp.number && isEmptyBlankSlot(i)
+      );
+      const targetBlank =
+        blankByNumber ||
+        (newInp.number === 1 || newInp.number === 2
+          ? currentInputs.find((i) => i.number === 1 && isEmptyBlankSlot(i)) ||
+            currentInputs.find((i) => i.number === 2 && isEmptyBlankSlot(i))
+          : undefined);
+
+      if (targetBlank) {
+        const replacedId = targetBlank.id;
+        const slotNumber = targetBlank.number;
+        setInputs((prev) =>
+          prev.map((i) => (i.id === replacedId ? { ...newInp, number: slotNumber } : i))
+        );
+        setPreviewId((cur) =>
+          cur === replacedId
+            ? newInp.id
+            : selectPreview && stateRef.current.programId !== replacedId
+            ? newInp.id
+            : cur
+        );
+        setProgramId((cur) => (cur === replacedId ? newInp.id : cur));
+        setSelectedInputId(newInp.id);
+        return;
+      }
+
+      setInputs((prev) => {
+        if (options?.insertAfterId) {
+          const idx = prev.findIndex((i) => i.id === options.insertAfterId);
+          if (idx !== -1) {
+            const next = [...prev];
+            next.splice(idx + 1, 0, newInp);
+            return next;
+          }
+        }
+        return [...prev, newInp];
+      });
+      if (selectPreview) setPreviewId(newInp.id);
+      setSelectedInputId(newInp.id);
+    },
+    [isEmptyBlankSlot]
   );
 
   const handleAddWebcam = async (
@@ -3597,9 +4382,7 @@ export default function App() {
       hasAudio: hasAudioTrack,
       mediaStatus: 'live',
     };
-    setInputs((prev) => [...prev, newInp]);
-    setPreviewId(id);
-    setSelectedInputId(id);
+    addOrFillBlankInput(newInp);
     showToast(`Camera connected: ${newInp.name}`);
   };
 
@@ -3630,12 +4413,11 @@ export default function App() {
       hasAudio: hasAudioTrack,
       mediaStatus: 'live',
     };
-    setInputs((prev) => [...prev, newInp]);
-    setSelectedInputId(id);
+    addOrFillBlankInput(newInp, { selectPreview: false });
     showToast(`Audio input connected: ${newInp.name}`);
   };
 
-  const handleAddScreenShare = async (inputNumber?: number) => {
+  const completeScreenShareCapture = async (inputNumber?: number, customLabel?: string) => {
     audioEngine.ensureContext();
     const assignedNumber = inputNumber ?? nextNumber;
     const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -3663,7 +4445,7 @@ export default function App() {
     const newInp: BroadcastInput = {
       id,
       number: assignedNumber,
-      name: `Screen Share ${assignedNumber}`,
+      name: (customLabel || `Screen Share ${assignedNumber}`).slice(0, 24),
       type: 'screen',
       category: 'cameras',
       colorCorrection: DEFAULT_COLOR(),
@@ -3673,10 +4455,44 @@ export default function App() {
       hasAudio: hasAudioTrack,
       mediaStatus: 'live',
     };
-    setInputs((prev) => [...prev, newInp]);
-    setPreviewId(id);
-    setSelectedInputId(id);
-    showToast('Screen capture added to switcher');
+    addOrFillBlankInput(newInp);
+    showToast(`Screen capture added: ${newInp.name}`);
+  };
+
+  const handleAddScreenShare = async (inputNumber?: number) => {
+    if (window.switchboardDesktop?.getDesktopCaptureSources) {
+      try {
+        const sources = await window.switchboardDesktop.getDesktopCaptureSources();
+        if (Array.isArray(sources) && sources.length > 0) {
+          setDesktopCapturePicker({ open: true, sources, inputNumber });
+          return;
+        }
+      } catch {
+        // Fall through to standard getDisplayMedia
+      }
+    }
+    await completeScreenShareCapture(inputNumber);
+  };
+
+  const handleRefreshDesktopCaptureSources = useCallback(async () => {
+    if (!window.switchboardDesktop?.getDesktopCaptureSources) return;
+    try {
+      const sources = await window.switchboardDesktop.getDesktopCaptureSources();
+      setDesktopCapturePicker((prev) => ({ ...prev, sources }));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleConfirmDesktopCaptureSource = async (source: DesktopCaptureSource) => {
+    const inputNumber = desktopCapturePicker.inputNumber;
+    setDesktopCapturePicker({ open: false, sources: [] });
+    try {
+      await window.switchboardDesktop?.selectCaptureSource(source.id);
+      await completeScreenShareCapture(inputNumber, source.name);
+    } catch {
+      showToast('Unable to start selected desktop capture source');
+    }
   };
 
   const handleAddMediaFile = (
@@ -3725,7 +4541,13 @@ export default function App() {
       });
 
       // Detect whether the uploaded video file actually contains an audio track
+      // (never override if FFmpeg audio tracks were detected or alt audio is attached/rendering)
       const detectVideoAudio = () => {
+        if (videoAltAudioRef.current.has(id)) {
+          vid.removeEventListener('loadeddata', detectVideoAudio);
+          vid.removeEventListener('timeupdate', detectVideoAudio);
+          return;
+        }
         const vAny = vid as HTMLVideoElement & {
           mozHasAudio?: boolean;
           webkitAudioDecodedByteCount?: number;
@@ -3734,7 +4556,9 @@ export default function App() {
         if (vAny.mozHasAudio === false || (vAny.audioTracks && vAny.audioTracks.length === 0)) {
           setInputs((prev) =>
             prev.map((c) =>
-              c.id === id
+              c.id === id &&
+              !c.audioTrackLoading &&
+              (!c.audioTracks || c.audioTracks.length === 0)
                 ? { ...c, hasAudio: false, audio: { ...c.audio, muted: true } }
                 : c
             )
@@ -3761,7 +4585,9 @@ export default function App() {
         ) {
           setInputs((prev) =>
             prev.map((c) =>
-              c.id === id
+              c.id === id &&
+              !c.audioTrackLoading &&
+              (!c.audioTracks || c.audioTracks.length === 0)
                 ? { ...c, hasAudio: false, audio: { ...c.audio, muted: true } }
                 : c
             )
@@ -3807,9 +4633,7 @@ export default function App() {
       alphaChannel: options?.alphaChannel,
       interlaced: options?.interlaced,
     };
-    setInputs((prev) => [...prev, newInp]);
-    setPreviewId(id);
-    setSelectedInputId(id);
+    addOrFillBlankInput(newInp);
     showToast(`Added ${kind}: ${cleanName}`);
   };
 
@@ -3915,9 +4739,7 @@ export default function App() {
       mediaStatus: 'ready',
     };
 
-    setInputs((prev) => [...prev, newInp]);
-    setPreviewId(id);
-    setSelectedInputId(id);
+    addOrFillBlankInput(newInp);
     showToast(`Added ${displayName}`);
   };
 
@@ -3969,6 +4791,9 @@ export default function App() {
         ? { delaySeconds: options.delaySeconds }
         : {}),
       ...(options?.callLabel ? { callLabel: options.callLabel } : {}),
+      ...(type === 'telestrator'
+        ? { telestratorStrokes: telestratorStrokesRef.current }
+        : {}),
       ...(type === 'title'
         ? {
             titleConfig: {
@@ -4006,9 +4831,7 @@ export default function App() {
         : {}),
     };
 
-    setInputs((prev) => [...prev, newInp]);
-    setPreviewId(id);
-    setSelectedInputId(id);
+    addOrFillBlankInput(newInp);
     if (type === 'multiview') setDockTab('layers');
     if (type === 'title') setDockTab('overlays');
     showToast(`Added ${newInp.name}`);
@@ -4339,6 +5162,10 @@ export default function App() {
       extractedSubOverlayUrlsRef.current.delete(id);
     }
     subtitleTracksMapRef.current.delete(id);
+    const prevFileEntry = videoFilesRef.current.get(id);
+    if (prevFileEntry) {
+      releaseVideoServerSession(prevFileEntry.blob);
+    }
     videoFilesRef.current.delete(id);
     reg.subtitles?.delete(id);
     reg.subtitleOverlays?.delete(id);
@@ -4518,14 +5345,7 @@ export default function App() {
       ...(source.slides ? { slides: [...source.slides] } : {}),
     };
 
-    setInputs((prev) => {
-      const idx = prev.findIndex((i) => i.id === id);
-      if (idx === -1) return [...prev, duplicated];
-      const next = [...prev];
-      next.splice(idx + 1, 0, duplicated);
-      return next;
-    });
-    setSelectedInputId(newId);
+    addOrFillBlankInput(duplicated, { selectPreview: false, insertAfterId: id });
     showToast(`Duplicated input: ${duplicated.name}`);
   };
 
@@ -4808,6 +5628,88 @@ export default function App() {
     showToast('Reset color, chroma key & PTZ');
   };
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLOR_GROUPS_STORAGE_KEY, JSON.stringify(inputColorGroups));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [inputColorGroups]);
+
+  const handleAddColorGroup = useCallback(
+    (caption: string, color: string) => {
+      const safeColor = isValidHexColor(color) ? color.trim() : '#2563EB';
+      const trimmedCaption = caption.trim().slice(0, 20);
+      setInputColorGroups((prev) => {
+        const nextCaption = trimmedCaption || `Group ${prev.length + 1}`;
+        const nextGroup: InputColorGroup = {
+          id: `grp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          caption: nextCaption,
+          color: safeColor,
+        };
+        return [...prev, nextGroup];
+      });
+      showToast(`Added color group: ${trimmedCaption || 'Custom Group'}`);
+    },
+    [showToast]
+  );
+
+  const handleUpdateColorGroup = useCallback(
+    (id: string, patch: Partial<Pick<InputColorGroup, 'caption' | 'color'>>) => {
+      setInputColorGroups((prev) =>
+        prev.map((group) => {
+          if (group.id !== id) return group;
+          const nextCaption =
+            typeof patch.caption === 'string'
+              ? patch.caption.trim().slice(0, 20) || group.caption
+              : group.caption;
+          const nextColor =
+            patch.color && isValidHexColor(patch.color) ? patch.color.trim() : group.color;
+          return {
+            ...group,
+            caption: nextCaption,
+            color: nextColor,
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const handleDeleteColorGroup = useCallback(
+    (id: string) => {
+      setInputColorGroups((prev) => {
+        if (prev.length <= 1) return prev;
+        return prev.filter((group) => group.id !== id);
+      });
+      setInputs((prev) =>
+        prev.map((inp) => (inp.colorGroupId === id ? { ...inp, colorGroupId: null } : inp))
+      );
+      showToast('Removed color group');
+    },
+    [showToast]
+  );
+
+  const handleAssignInputColorGroup = useCallback(
+    (inputId: string, groupId: string | null) => {
+      setInputs((prev) =>
+        prev.map((inp) => (inp.id === inputId ? { ...inp, colorGroupId: groupId } : inp))
+      );
+      const targetInput = inputs.find((i) => i.id === inputId);
+      if (!groupId) {
+        if (targetInput) {
+          showToast(`Cleared color group from ${targetInput.name}`);
+        }
+        return;
+      }
+      const targetGroup = inputColorGroups.find((g) => g.id === groupId);
+      if (targetInput && targetGroup) {
+        showToast(`Assigned ${targetInput.name} to ${targetGroup.caption}`);
+      }
+    },
+    [inputs, inputColorGroups, showToast]
+  );
+
   // Instant Replay Capture & Playback
   const handleCaptureReplay = useCallback(
     (seconds: number) => {
@@ -4880,6 +5782,179 @@ export default function App() {
       // ignore quota
     }
   };
+
+  const handleExportShowFile = useCallback(() => {
+    const liveTypes = new Set(['webcam', 'screen', 'audio_input']);
+    const sanitizedInputs = inputs
+      .filter((i) => !liveTypes.has(i.type))
+      .map((i) => ({
+        ...i,
+        src: i.src?.startsWith('blob:') ? undefined : i.src,
+        subtitleTrackLoading: false,
+        subtitleScanProgress: undefined,
+        audioTrackLoading: false,
+      }));
+
+    const showPayload = {
+      schema: 'switchboard-show-v1',
+      exportedAt: new Date().toISOString(),
+      previewId,
+      programId,
+      transitionType,
+      transitionDuration,
+      inputs: sanitizedInputs,
+      overlays,
+      streamSlots,
+      recordConfig,
+      audioMasterSettings,
+      stingerConfig,
+      verticalConfig,
+      studioPreferences,
+      shortcuts,
+    };
+
+    const blob = new Blob([JSON.stringify(showPayload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `switchboard-show-${new Date().toISOString().slice(0, 10)}.switchboard.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    showToast(`Exported portable show file (${sanitizedInputs.length} inputs)`);
+  }, [
+    inputs,
+    previewId,
+    programId,
+    transitionType,
+    transitionDuration,
+    overlays,
+    streamSlots,
+    recordConfig,
+    audioMasterSettings,
+    stingerConfig,
+    verticalConfig,
+    studioPreferences,
+    shortcuts,
+    showToast,
+  ]);
+
+  const handleImportShowFile = useCallback(
+    async (jsonText: string) => {
+      try {
+        if (!jsonText || jsonText.length > 5 * 1024 * 1024) {
+          showToast('Show file is empty or exceeds size limit (5 MB)');
+          return;
+        }
+        const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || parsed.schema !== 'switchboard-show-v1') {
+          showToast('Invalid .switchboard.json show file format');
+          return;
+        }
+        const rawInputs = Array.isArray(parsed.inputs) ? parsed.inputs.slice(0, 64) : [];
+        const safeInputs: BroadcastInput[] = [];
+        for (const item of rawInputs) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Partial<BroadcastInput>;
+          if (typeof rec.id !== 'string' || typeof rec.type !== 'string' || typeof rec.name !== 'string') {
+            continue;
+          }
+          let safeSourceUrl = rec.sourceUrl;
+          if (typeof safeSourceUrl === 'string' && safeSourceUrl.trim()) {
+            try {
+              const u = new URL(safeSourceUrl.trim());
+              if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+                safeSourceUrl = undefined;
+              }
+            } catch {
+              safeSourceUrl = undefined;
+            }
+          }
+          safeInputs.push({
+            ...rec,
+            id: rec.id.slice(0, 64),
+            name: rec.name.slice(0, 48),
+            sourceUrl: safeSourceUrl,
+            src:
+              typeof rec.src === 'string' && !rec.src.startsWith('blob:')
+                ? rec.src
+                : undefined,
+            colorCorrection: { ...DEFAULT_COLOR(), ...(rec.colorCorrection || {}) },
+            chromaKey: { ...DEFAULT_CHROMA(false), ...(rec.chromaKey || {}) },
+            ptz: { ...DEFAULT_PTZ(), ...(rec.ptz || {}) },
+            audio: { ...DEFAULT_AUDIO(false), ...(rec.audio || {}) },
+          } as BroadcastInput);
+        }
+
+        if (safeInputs.length > 0) {
+          inputs.forEach((inp) => cleanupInputMedia(inp.id));
+          const results = await Promise.all(safeInputs.map((inp) => rehydrateInputMedia(inp)));
+          const rehydrated = results.map((r) => r.input);
+          setInputs(rehydrated);
+          const fallbackId = rehydrated[0]?.id || '';
+          const nextPvw =
+            typeof parsed.previewId === 'string' && rehydrated.some((i) => i.id === parsed.previewId)
+              ? parsed.previewId
+              : fallbackId;
+          const nextPgm =
+            typeof parsed.programId === 'string' && rehydrated.some((i) => i.id === parsed.programId)
+              ? parsed.programId
+              : rehydrated[1]?.id || fallbackId;
+          setPreviewId(nextPvw);
+          setProgramId(nextPgm);
+          setSelectedInputId(nextPvw);
+        }
+        if (Array.isArray(parsed.overlays) && parsed.overlays.length === 8) {
+          setOverlays(parsed.overlays as OverlayChannelState[]);
+        }
+        if (typeof parsed.transitionType === 'string') {
+          setTransitionType(parsed.transitionType as TransitionType);
+        }
+        if (typeof parsed.transitionDuration === 'number' && Number.isFinite(parsed.transitionDuration)) {
+          setTransitionDuration(Math.max(100, Math.min(5000, parsed.transitionDuration)));
+        }
+        if (Array.isArray(parsed.streamSlots) && parsed.streamSlots.length === 4) {
+          setStreamSlots(parsed.streamSlots as StreamSlotConfig[]);
+        }
+        if (parsed.recordConfig && typeof parsed.recordConfig === 'object') {
+          setRecordConfig((prev) => ({
+            ...prev,
+            ...(parsed.recordConfig as Partial<RecordConfig>),
+          }));
+        }
+        if (parsed.audioMasterSettings && typeof parsed.audioMasterSettings === 'object') {
+          setAudioMasterSettings((prev) => ({
+            ...prev,
+            ...(parsed.audioMasterSettings as Partial<AudioMasterSettings>),
+          }));
+        }
+        if (parsed.stingerConfig && typeof parsed.stingerConfig === 'object') {
+          setStingerConfig((prev) => ({
+            ...prev,
+            ...(parsed.stingerConfig as Partial<StingerConfig>),
+          }));
+        }
+        if (parsed.verticalConfig && typeof parsed.verticalConfig === 'object') {
+          setVerticalConfig((prev) => ({
+            ...prev,
+            ...(parsed.verticalConfig as Partial<VerticalConfig>),
+          }));
+        }
+        if (parsed.studioPreferences && typeof parsed.studioPreferences === 'object') {
+          setStudioPreferences((prev) => ({
+            ...prev,
+            ...(parsed.studioPreferences as Partial<StudioPreferences>),
+          }));
+        }
+        if (Array.isArray(parsed.shortcuts) && parsed.shortcuts.length > 0) {
+          setShortcuts(parsed.shortcuts as ShortcutBinding[]);
+        }
+        showToast(`Imported show file (${safeInputs.length} inputs restored)`);
+      } catch {
+        showToast('Failed to parse .switchboard.json show file');
+      }
+    },
+    [inputs, showToast]
+  );
 
   const handleSavePreset = (name: string) => {
     const liveTypes = new Set(['webcam', 'screen', 'audio_input']);
@@ -5218,6 +6293,8 @@ export default function App() {
     handleCut,
     handleAutoTransition,
     handleCutDirectToProgram,
+    handleTBarChange,
+    handleUpdateInput,
     handleStepBibleVerse,
     handleStepSongsSlide,
     handleHideLiveGraphics,
@@ -5227,11 +6304,53 @@ export default function App() {
     handleCut,
     handleAutoTransition,
     handleCutDirectToProgram,
+    handleTBarChange,
+    handleUpdateInput,
     handleStepBibleVerse,
     handleStepSongsSlide,
     handleHideLiveGraphics,
     handleStepServiceCue,
   };
+
+  // Web MIDI Controller Engine Sync
+  useEffect(() => {
+    studioMidiEngine.setCallbacks({
+      onTBar: (norm01) => remoteHandlersRef.current.handleTBarChange(norm01),
+      onCut: () => remoteHandlersRef.current.handleCut(),
+      onAuto: () => remoteHandlersRef.current.handleAutoTransition(),
+      onFtb: () => setFtbActive((f) => !f),
+      onMasterVolume: (vol) => {
+        audioEngine.ensureContext();
+        setMasterVolume(vol);
+      },
+      onMasterMute: () => {
+        audioEngine.ensureContext();
+        setMasterMuted((m) => !m);
+      },
+      onInputVolume: (inputId, vol) => {
+        audioEngine.ensureContext();
+        remoteHandlersRef.current.handleUpdateInput(inputId, (inp) => ({
+          ...inp,
+          audio: { ...inp.audio, volume: vol, muted: vol > 0 ? false : inp.audio.muted },
+        }));
+      },
+      onInputMute: (inputId) => {
+        audioEngine.ensureContext();
+        remoteHandlersRef.current.handleUpdateInput(inputId, (inp) => ({
+          ...inp,
+          audio: { ...inp.audio, muted: !inp.audio.muted },
+        }));
+      },
+    });
+  }, []);
+
+  useEffect(() => {
+    studioMidiEngine.setMappings(studioPreferences.midiMappings || []);
+  }, [studioPreferences.midiMappings]);
+
+  useEffect(() => {
+    void studioMidiEngine.setEnabled(Boolean(studioPreferences.midiEnabled));
+  }, [studioPreferences.midiEnabled]);
 
   const buildRemoteSnapshot = useCallback((): RemoteStudioSnapshot => {
     const activeSong = songsLibrary.find((s) => s.id === songsState.songId);
@@ -5438,10 +6557,306 @@ export default function App() {
     studioPreferences.webControllerReadOnly,
   ]);
 
+  // Keep any Telestrator input card(s) synchronized with the live studio & remote strokes
+  useEffect(() => {
+    setInputs((prev) => {
+      if (!prev.some((inp) => inp.type === 'telestrator')) return prev;
+      return prev.map((inp) =>
+        inp.type === 'telestrator' ? { ...inp, telestratorStrokes } : inp
+      );
+    });
+  }, [telestratorStrokes]);
+
+  const sendTelestratorWs = useCallback((payload: Record<string, unknown>) => {
+    const ws = telestratorWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload));
+    }
+  }, []);
+
+  const handleTelestratorUpsertStroke = useCallback(
+    (stroke: TelestratorStroke) => {
+      setTelestratorStrokes((prev) => {
+        const idx = prev.findIndex((s) => s.id === stroke.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = stroke;
+          return next;
+        }
+        return [...prev.slice(-199), stroke];
+      });
+      telestratorLocalRedoRef.current = [];
+      setTelestratorCanRedo(false);
+      sendTelestratorWs({ type: 'stroke:upsert', stroke });
+    },
+    [sendTelestratorWs]
+  );
+
+  const handleTelestratorDeleteStroke = useCallback(
+    (id: string) => {
+      setTelestratorStrokes((prev) => prev.filter((s) => s.id !== id));
+      sendTelestratorWs({ type: 'stroke:delete', id });
+    },
+    [sendTelestratorWs]
+  );
+
+  const handleTelestratorUndo = useCallback(() => {
+    setTelestratorStrokes((prev) => {
+      if (prev.length === 0) return prev;
+      const removed = prev[prev.length - 1];
+      telestratorLocalRedoRef.current = [...telestratorLocalRedoRef.current.slice(-49), removed];
+      setTelestratorCanRedo(true);
+      return prev.slice(0, -1);
+    });
+    sendTelestratorWs({ type: 'undo' });
+  }, [sendTelestratorWs]);
+
+  const handleTelestratorRedo = useCallback(() => {
+    const ws = telestratorWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'redo' }));
+      return;
+    }
+    const stack = telestratorLocalRedoRef.current;
+    if (stack.length > 0) {
+      const restored = stack[stack.length - 1];
+      telestratorLocalRedoRef.current = stack.slice(0, -1);
+      setTelestratorCanRedo(telestratorLocalRedoRef.current.length > 0);
+      setTelestratorStrokes((prev) =>
+        prev.some((s) => s.id === restored.id) ? prev : [...prev, restored]
+      );
+    }
+  }, []);
+
+  const handleTelestratorClear = useCallback(() => {
+    setTelestratorStrokes([]);
+    telestratorLocalRedoRef.current = [];
+    setTelestratorCanRedo(false);
+    sendTelestratorWs({ type: 'clear' });
+  }, [sendTelestratorWs]);
+
+  const handleAddOrFocusTelestratorInput = useCallback((): string => {
+    const existing = stateRef.current.inputs.find((i) => i.type === 'telestrator');
+    if (existing) {
+      setPreviewId(existing.id);
+      setSelectedInputId(existing.id);
+      showToast(`Selected Telestrator Input (${existing.name})`);
+      return existing.id;
+    }
+    const assignedNumber = nextNumber;
+    const id = `inp-telestrator-${Date.now()}`;
+    const newInp: BroadcastInput = {
+      id,
+      number: assignedNumber,
+      name: 'Telestrator Overlay',
+      type: 'telestrator',
+      category: 'titles',
+      isPlaying: false,
+      loop: true,
+      colorCorrection: DEFAULT_COLOR(),
+      chromaKey: DEFAULT_CHROMA(false),
+      ptz: DEFAULT_PTZ(),
+      audio: { ...DEFAULT_AUDIO(false), muted: true },
+      hasAudio: false,
+      telestratorStrokes: telestratorStrokesRef.current,
+    };
+    addOrFillBlankInput(newInp);
+    showToast('Added Telestrator as Input');
+    return id;
+  }, [nextNumber, addOrFillBlankInput, showToast]);
+
+  const handleToggleTelestratorOverlay = useCallback(() => {
+    const existing = stateRef.current.inputs.find((i) => i.type === 'telestrator');
+    const targetId = existing ? existing.id : handleAddOrFocusTelestratorInput();
+    setOverlays((prev) => {
+      const alreadyOn = prev.find((o) => o.inputId === targetId && o.active);
+      if (alreadyOn) {
+        showToast(`Telestrator Overlay ${alreadyOn.channel} OFF`);
+        return prev.map((o) => (o.channel === alreadyOn.channel ? { ...o, active: false } : o));
+      }
+      const preferred =
+        prev.find((o) => o.inputId === targetId) ||
+        prev.find((o) => o.channel === 4 && !o.active) ||
+        prev.find((o) => !o.active) ||
+        prev[3] ||
+        prev[0];
+      if (!preferred) return prev;
+      showToast(`Telestrator LIVE on Overlay ${preferred.channel}`);
+      return prev.map((o) =>
+        o.channel === preferred.channel ? { ...o, inputId: targetId, active: true } : o
+      );
+    });
+  }, [handleAddOrFocusTelestratorInput, showToast]);
+
+  const handleCopyTelestratorUrl = useCallback(() => {
+    const url = `${window.location.origin}/telestrator`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(() => {});
+    }
+    showToast(`Copied Telestrator Browser Control URL: ${url}`);
+  }, [showToast]);
+
+  const handleSyncTeleprompterDisplay = useCallback((displayState: TeleprompterDisplayState) => {
+    setInputs((prev) => {
+      if (!prev.some((i) => i.type === 'teleprompter')) return prev;
+      return prev.map((i) =>
+        i.type === 'teleprompter' ? { ...i, teleprompterDisplay: displayState } : i
+      );
+    });
+  }, []);
+
+  const handleDisplayTeleprompterAsInput = useCallback(
+    (displayState: TeleprompterDisplayState) => {
+      const existing = stateRef.current.inputs.find((i) => i.type === 'teleprompter');
+      if (existing) {
+        setInputs((prev) =>
+          prev.map((i) =>
+            i.id === existing.id ? { ...i, teleprompterDisplay: displayState } : i
+          )
+        );
+        setPreviewId(existing.id);
+        setSelectedInputId(existing.id);
+        showToast(`Selected Teleprompter Input (${existing.name})`);
+        return;
+      }
+      const assignedNumber = nextNumber;
+      const id = `inp-teleprompter-${Date.now()}`;
+      const newInp: BroadcastInput = {
+        id,
+        number: assignedNumber,
+        name: 'Teleprompter',
+        type: 'teleprompter',
+        category: 'titles',
+        isPlaying: false,
+        loop: true,
+        colorCorrection: DEFAULT_COLOR(),
+        chromaKey: DEFAULT_CHROMA(false),
+        ptz: DEFAULT_PTZ(),
+        audio: { ...DEFAULT_AUDIO(false), muted: true },
+        hasAudio: false,
+        teleprompterDisplay: displayState,
+      };
+      addOrFillBlankInput(newInp);
+      showToast('Added Teleprompter as Input');
+    },
+    [nextNumber, addOrFillBlankInput, showToast]
+  );
+
+  const telestratorActionHandlersRef = useRef({
+    handleAddOrFocusTelestratorInput,
+    handleToggleTelestratorOverlay,
+  });
+  telestratorActionHandlersRef.current = {
+    handleAddOrFocusTelestratorInput,
+    handleToggleTelestratorOverlay,
+  };
+
+  // Studio WebSocket Bridge for Collaborative Telestrator (/ws/telestrator?role=studio)
+  useEffect(() => {
+    let closedByCleanup = false;
+    let reconnectTimer: number | null = null;
+
+    const connectTelestratorStudio = () => {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/telestrator?role=studio`);
+      telestratorWsRef.current = ws;
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            type?: string;
+            strokes?: TelestratorStroke[];
+            canRedo?: boolean;
+            clientCount?: number;
+            action?: string;
+          };
+          if (msg.type === 'init' || msg.type === 'state') {
+            if (Array.isArray(msg.strokes)) {
+              setTelestratorStrokes(msg.strokes);
+            }
+            if (typeof msg.canRedo === 'boolean') {
+              setTelestratorCanRedo(msg.canRedo);
+            }
+            if (typeof msg.clientCount === 'number') {
+              setTelestratorClientCount(msg.clientCount);
+            }
+            return;
+          }
+          if (msg.type === 'studio:action') {
+            if (msg.action === 'add-as-input') {
+              telestratorActionHandlersRef.current.handleAddOrFocusTelestratorInput();
+            } else if (msg.action === 'toggle-overlay') {
+              telestratorActionHandlersRef.current.handleToggleTelestratorOverlay();
+            }
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      ws.onclose = () => {
+        if (telestratorWsRef.current === ws) telestratorWsRef.current = null;
+        if (!closedByCleanup) {
+          reconnectTimer = window.setTimeout(connectTelestratorStudio, 2500);
+        }
+      };
+    };
+
+    connectTelestratorStudio();
+    return () => {
+      closedByCleanup = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      telestratorWsRef.current?.close();
+      telestratorWsRef.current = null;
+    };
+  }, []);
+
+  // Relay lightweight live Preview frames (4fps, 640x360) to remote /telestrator browser users when connected
+  useEffect(() => {
+    if (telestratorClientCount <= 0) return;
+    const timer = window.setInterval(() => {
+      const ws = telestratorWsRef.current;
+      const previewCanvas = previewCanvasRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !previewCanvas) return;
+      if (!telestratorFrameCanvasRef.current) {
+        const c = document.createElement('canvas');
+        c.width = 640;
+        c.height = 360;
+        telestratorFrameCanvasRef.current = c;
+      }
+      const off = telestratorFrameCanvasRef.current;
+      const ctx = off.getContext('2d');
+      if (!ctx) return;
+      try {
+        ctx.drawImage(previewCanvas, 0, 0, off.width, off.height);
+        const frame = off.toDataURL('image/jpeg', 0.55);
+        const curInputs = stateRef.current.inputs;
+        const curTel = curInputs.find((i) => i.type === 'telestrator');
+        const curPreview = curInputs.find((i) => i.id === stateRef.current.previewId);
+        const overlayActive = Boolean(
+          curTel && stateRef.current.overlays.some((o) => o.inputId === curTel.id && o.active)
+        );
+        ws.send(
+          JSON.stringify({
+            type: 'frame',
+            frame,
+            meta: {
+              inputExists: Boolean(curTel),
+              overlayActive,
+              previewName: curPreview ? `${curPreview.number}. ${curPreview.name}` : 'Preview',
+            },
+          })
+        );
+      } catch {
+        // ignore tainted canvas frames
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [telestratorClientCount]);
+
   // Global Broadcast Hotkeys (paused automatically whenever a modal or editable field is active)
   const anyModalOpen =
     addModalOpen ||
-    multiViewOpen ||
     replayModalOpen ||
     titleDesignerOpen ||
     settingsModal.open ||
@@ -5593,10 +7008,15 @@ export default function App() {
         <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-zinc-300">
           <button
             type="button"
-            onClick={() => setMultiViewOpen(true)}
-            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            onClick={toggleTeleprompterWindow}
+            className={`hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+              teleprompterWindow.open && !teleprompterWindow.minimized
+                ? 'text-studio-pri-hi font-semibold'
+                : ''
+            }`}
           >
-            MultiView
+            <ScrollText className="w-3.5 h-3.5" />
+            <span>Teleprompter</span>
           </button>
           <button
             type="button"
@@ -5720,6 +7140,21 @@ export default function App() {
         outputAspectRatio={studioPreferences.outputAspectRatio}
         outputResolutionLabel={outputResolutionLabel}
         hideCursor={studioPreferences.hideCursor}
+        onUpdateInput={handleUpdateInput}
+        activeStreamCount={activeStreamCount}
+        telestratorStrokes={telestratorStrokes}
+        telestratorClientCount={telestratorClientCount}
+        telestratorDrawMode={telestratorDrawMode}
+        onToggleTelestratorDrawMode={() => setTelestratorDrawMode((d) => !d)}
+        onTelestratorUpsertStroke={handleTelestratorUpsertStroke}
+        onTelestratorDeleteStroke={handleTelestratorDeleteStroke}
+        onTelestratorUndo={handleTelestratorUndo}
+        onTelestratorRedo={handleTelestratorRedo}
+        onTelestratorClear={handleTelestratorClear}
+        telestratorCanRedo={telestratorCanRedo}
+        onAddTelestratorInput={handleAddOrFocusTelestratorInput}
+        hasTelestratorInput={inputs.some((i) => i.type === 'telestrator')}
+        onCopyTelestratorUrl={handleCopyTelestratorUrl}
       />
 
       {/* LOWER DECK: INPUT CARDS + RIGHT STUDIO TOOLS DOCK ABOVE FULL-WIDTH BOTTOM PANEL */}
@@ -5810,6 +7245,8 @@ export default function App() {
           onDropFilesIntoInput={handleDropFilesIntoInput}
           isStreaming={isStreaming}
           mainStreamState={mainStreamState}
+          activeStreamCount={activeStreamCount}
+          slotStreamStates={slotStreamStates}
           streamSeconds={streamSeconds}
           streamSlots={streamSlots}
           activeStreamSlotId={activeStreamSlotId}
@@ -5830,10 +7267,7 @@ export default function App() {
           onToggleRecording={handleToggleRecording}
           onOpenRecordSettings={() => setRecordSettingsOpen(true)}
           isExternalOpen={isExternalOpen}
-          onToggleExternal={() => {
-            setIsExternalFullscreen(false);
-            setIsExternalOpen((o) => !o);
-          }}
+          onToggleExternal={handleToggleExternal}
           ndiEnabled={studioPreferences.ndiEnabled}
           srtEnabled={studioPreferences.srtEnabled}
           ndiOutput1Enabled={studioPreferences.ndiOutput1Enabled ?? true}
@@ -5851,6 +7285,7 @@ export default function App() {
           onToggleInputSubtitles={handleToggleInputSubtitles}
           onSelectVideoSubtitleTrack={handleSelectVideoSubtitleTrack}
           onSelectVideoAudioTrack={handleSelectVideoAudioTrack}
+          onLoadExternalSubtitleFile={handleLoadExternalSubtitleFile}
           isBibleActive={isBibleLiveOn}
           isBibleWindowOpen={bibleWindow.open && !bibleWindow.minimized}
           bibleLabel={
@@ -5876,6 +7311,11 @@ export default function App() {
           previewColor={studioPreferences.previewColor}
           outputColor={studioPreferences.outputColor}
           inputSize={studioPreferences.inputSize}
+          colorGroups={inputColorGroups}
+          onAddColorGroup={handleAddColorGroup}
+          onUpdateColorGroup={handleUpdateColorGroup}
+          onDeleteColorGroup={handleDeleteColorGroup}
+          onAssignInputColorGroup={handleAssignInputColorGroup}
           rightDock={
             <StudioDock
               isOpen={dockOpen}
@@ -5955,20 +7395,6 @@ export default function App() {
         onAddGeneratedInput={handleAddGeneratedInput}
       />
 
-      <MultiViewerView
-        open={multiViewOpen}
-        onClose={() => setMultiViewOpen(false)}
-        inputs={inputs}
-        previewId={previewId}
-        programId={programId}
-        overlays={overlays}
-        registerMvCanvas={registerMvCanvas}
-        onSelectPreview={(id) => setPreviewId(id)}
-        onCutToProgram={handleCutDirectToProgram}
-        onCut={handleCut}
-        onAuto={handleAutoTransition}
-      />
-
       <ReplayModal
         open={replayModalOpen}
         onClose={() => setReplayModalOpen(false)}
@@ -6004,7 +7430,7 @@ export default function App() {
             hasAudio: false,
             titleConfig: cfg,
           };
-          setInputs((prev) => [...prev, newInp]);
+          addOrFillBlankInput(newInp, { selectPreview: false });
           showToast(`Created title: ${name}`);
         }}
         onSendToOverlay1={(id) => handleAssignAndToggleOverlay(id, 1)}
@@ -6078,15 +7504,16 @@ export default function App() {
           inputs.forEach((inp) => cleanupInputMedia(inp.id));
           setInputs(INITIAL_INPUTS);
           setOverlays(INITIAL_OVERLAYS);
-          setPreviewId('inp-cam2');
-          setProgramId('inp-cam1');
-          setSelectedInputId('inp-cam3');
+          setPreviewId('inp-blank-1');
+          setProgramId('inp-blank-2');
+          setSelectedInputId('inp-blank-1');
           setAudioMasterSettings(INITIAL_AUDIO_MASTER_SETTINGS);
           setStingerConfig(INITIAL_STINGER_CONFIG);
           setIsProductionRunning(false);
           setProductionSeconds(0);
           try {
             localStorage.removeItem(INPUTS_AUTOSAVE_STORAGE_KEY);
+            localStorage.removeItem(LEGACY_INPUTS_AUTOSAVE_STORAGE_KEY);
           } catch {
             // ignore
           }
@@ -6094,6 +7521,11 @@ export default function App() {
         }}
         remoteClientsCount={remoteClientsCount}
         ndiSrtStatus={ndiSrtStatus}
+        onExportShowFile={handleExportShowFile}
+        onImportShowFile={handleImportShowFile}
+        desktopDisplays={desktopDisplays}
+        audioOutputDevices={audioOutputDevices}
+        onRefreshAudioDevices={refreshAudioOutputDevices}
       />
 
       <StageMonitorModal
@@ -6115,7 +7547,7 @@ export default function App() {
       />
 
       <ExternalOutputModal
-        open={isExternalOpen}
+        open={isExternalOpen && !window.switchboardDesktop?.isDesktop}
         isFullscreen={isExternalFullscreen}
         onToggleFullscreen={() => setIsExternalFullscreen((f) => !f)}
         onClose={() => {
@@ -6149,6 +7581,7 @@ export default function App() {
         isStreaming={isStreaming}
         mainStreamState={mainStreamState}
         mainStreamMessage={mainStreamMessage}
+        slotStreamStates={slotStreamStates}
         onToggleStreaming={handleToggleStreaming}
       />
 
@@ -6161,6 +7594,15 @@ export default function App() {
         isRecording={isRecording}
         onToggleRecording={handleToggleRecording}
         onBrowseStorageLocation={handleBrowseRecordStorage}
+        freeDiskBytes={freeDiskBytes}
+      />
+
+      <DesktopCapturePickerModal
+        open={desktopCapturePicker.open}
+        sources={desktopCapturePicker.sources}
+        onSelect={handleConfirmDesktopCaptureSource}
+        onRefresh={handleRefreshDesktopCaptureSources}
+        onClose={() => setDesktopCapturePicker({ open: false, sources: [] })}
       />
 
       {/* Non-blocking Broadcast Toast */}
@@ -6254,10 +7696,25 @@ export default function App() {
         onHideAllGraphics={handleHideLiveGraphics}
       />
 
+      <TeleprompterModal
+        open={teleprompterWindow.open}
+        minimized={teleprompterWindow.minimized}
+        onMinimize={() => setTeleprompterWindow((w) => ({ ...w, minimized: true }))}
+        onClose={() => setTeleprompterWindow({ open: false, minimized: false })}
+        onFocus={() => setFocusedFloatingWindow('teleprompter')}
+        zIndex={focusedFloatingWindow === 'teleprompter' ? 46 : 44}
+        isFocused={focusedFloatingWindow === 'teleprompter'}
+        hasTeleprompterInput={inputs.some((i) => i.type === 'teleprompter')}
+        onDisplayAsInput={handleDisplayTeleprompterAsInput}
+        onSyncDisplayState={handleSyncTeleprompterDisplay}
+        onShowToast={showToast}
+      />
+
       {/* Minimized Floating Window Restore Bar */}
       {((bibleWindow.open && bibleWindow.minimized) ||
         (songsWindow.open && songsWindow.minimized) ||
-        (runSheetWindow.open && runSheetWindow.minimized)) && (
+        (runSheetWindow.open && runSheetWindow.minimized) ||
+        (teleprompterWindow.open && teleprompterWindow.minimized)) && (
         <div className="fixed bottom-3 left-3 z-[47] flex items-center gap-2">
           {bibleWindow.open && bibleWindow.minimized && (
             <div className="flex items-center rounded-lg bg-studio-card/95 border border-studio-pri/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
@@ -6321,6 +7778,29 @@ export default function App() {
                 onClick={() => setRunSheetWindow({ open: false, minimized: false })}
                 title="Close Service Run Sheet"
                 aria-label="Close Service Run Sheet"
+                className="px-1.5 py-1.5 text-zinc-400 hover:text-white hover:bg-rose-600/80 border-l border-white/10 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {teleprompterWindow.open && teleprompterWindow.minimized && (
+            <div className="flex items-center rounded-lg bg-studio-card/95 border border-studio-pri/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
+              <button
+                type="button"
+                onClick={openTeleprompterWindow}
+                title="Restore Teleprompter Studio"
+                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-studio-sec/80 flex items-center gap-1.5 transition-colors"
+              >
+                <ScrollText className="w-3.5 h-3.5 text-studio-pri-hi" />
+                <span>Teleprompter</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTeleprompterWindow({ open: false, minimized: false })}
+                title="Close Teleprompter Studio"
+                aria-label="Close Teleprompter Studio"
                 className="px-1.5 py-1.5 text-zinc-400 hover:text-white hover:bg-rose-600/80 border-l border-white/10 transition-colors"
               >
                 <X className="w-3.5 h-3.5" />

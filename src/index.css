@@ -35,9 +35,9 @@
   --sidebar-accent-foreground: oklch(0.6723 0.1606 244.9955);
   --sidebar-border: oklch(0.9271 0.0101 238.5177);
   --sidebar-ring: oklch(0.6818 0.1584 243.3540);
-  --font-sans: Open Sans, sans-serif;
-  --font-serif: Georgia, serif;
-  --font-mono: Menlo, monospace;
+  --font-sans: "Inter", sans-serif;
+  --font-serif: "Inter", sans-serif;
+  --font-mono: "Inter", ui-monospace, monospace;
   --radius: 1.3rem;
   --shadow-x: 0px;
   --shadow-y: 2px;
@@ -91,9 +91,9 @@ html[data-studio-theme="twitter-dark"] {
   --sidebar-accent-foreground: oklch(0.6692 0.1607 245.0110);
   --sidebar-border: oklch(0.3795 0.0220 240.5943);
   --sidebar-ring: oklch(0.6818 0.1584 243.3540);
-  --font-sans: Open Sans, sans-serif;
-  --font-serif: Georgia, serif;
-  --font-mono: Menlo, monospace;
+  --font-sans: "Inter", sans-serif;
+  --font-serif: "Inter", sans-serif;
+  --font-mono: "Inter", ui-monospace, monospace;
   --radius: 1.3rem;
   --shadow-x: 0px;
   --shadow-y: 2px;
@@ -138,7 +138,7 @@ html[data-studio-theme="twitter-dark"] {
 
   --studio-preview-color: #10b981;
   --studio-output-color: #ef4444;
-  --font-display: Open Sans, sans-serif;
+  --font-display: "Inter", sans-serif;
 }
 
 @theme inline {
@@ -178,6 +178,13 @@ html[data-studio-theme="twitter-dark"] {
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
   --font-serif: var(--font-serif);
+  --font-weight-thin: 700;
+  --font-weight-extralight: 700;
+  --font-weight-light: 700;
+  --font-weight-normal: 700;
+  --font-weight-medium: 700;
+  --font-weight-semibold: 700;
+  --font-weight-bold: 700;
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -407,6 +414,7 @@ html[data-studio-theme="twitter-dark"] {
   html, body, #root {
     height: 100%;
     font-family: var(--font-sans);
+    font-weight: 700;
     background-color: var(--t-bg);
     color: var(--t-fg);
     overflow-x: hidden;
@@ -417,12 +425,14 @@ html[data-studio-theme="twitter-dark"] {
     color: #ffffff;
   }
 
-  h1, h2, h3, button, input, select, textarea, .font-display {
+  h1, h2, h3, h4, h5, h6, p, span, div, label, a, li, td, th, button, input, select, textarea, .font-display {
     font-family: var(--font-sans);
+    font-weight: 700;
   }
 
   .font-mono-tabular {
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
+    font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
 }

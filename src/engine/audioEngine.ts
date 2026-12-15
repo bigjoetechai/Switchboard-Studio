@@ -2,6 +2,11 @@ import { AudioBusId, AudioBusState, AudioChannelConfig, AudioMasterSettings } fr
 
 const AUDIO_BUS_IDS: AudioBusId[] = ['A', 'B', 'C', 'D'];
 
+export interface AudioOutputDeviceOption {
+  deviceId: string;
+  label: string;
+}
+
 interface BusNodes {
   inputSum: GainNode;
   gainNode: GainNode;
@@ -13,26 +18,43 @@ interface BusNodes {
 
 interface ChannelNodes {
   sourceNode?: AudioNode;
+  delayNode: DelayNode;
+  lowEq: BiquadFilterNode;
+  midEq: BiquadFilterNode;
+  highEq: BiquadFilterNode;
+  compressorNode: DynamicsCompressorNode;
+  gateGain: GainNode;
+  panNode: StereoPannerNode;
   gainNode: GainNode;
   sendM: GainNode;
   busSends: Record<AudioBusId, GainNode>;
   pflTap: GainNode;
-  panNode: StereoPannerNode;
-  lowEq: BiquadFilterNode;
-  highEq: BiquadFilterNode;
   analyser: AnalyserNode;
+  preGateAnalyser: AnalyserNode;
   dataArray: Uint8Array<ArrayBuffer>;
+  preGateDataArray: Uint8Array<ArrayBuffer>;
   attachedElement?: HTMLMediaElement | MediaStream;
   oscillator?: OscillatorNode;
   lastConfig?: AudioChannelConfig;
   lastOptions?: { isProgramActive: boolean; anySoloActive: boolean };
+  gateOpenUntil: number;
 }
+
+type SinkCapableAudioElement = HTMLAudioElement & {
+  setSinkId?: (sinkId: string) => Promise<void>;
+};
 
 export class BroadcastAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private masterLimiter: DynamicsCompressorNode | null = null;
+  private masterMonitorGain: GainNode | null = null;
+  private masterSinkDest: MediaStreamAudioDestinationNode | null = null;
+  private masterSinkEl: SinkCapableAudioElement | null = null;
   private pflGain: GainNode | null = null;
+  private pflDirectGain: GainNode | null = null;
+  private pflSinkDest: MediaStreamAudioDestinationNode | null = null;
+  private pflSinkEl: SinkCapableAudioElement | null = null;
   private splitter: ChannelSplitterNode | null = null;
   private masterAnalyserL: AnalyserNode | null = null;
   private masterAnalyserR: AnalyserNode | null = null;
@@ -46,6 +68,9 @@ export class BroadcastAudioEngine {
   private masterVolume = 1.0;
   private masterMuted = false;
   private ftbMuted = false;
+  private masterSinkId = '';
+  private headphoneSinkId = '';
+  private latencyHint: AudioContextLatencyCategory = 'playback';
   private settings: AudioMasterSettings = {
     limiterEnabled: true,
     duckingEnabled: true,
@@ -56,6 +81,88 @@ export class BroadcastAudioEngine {
   private duckHoldUntil = 0;
   private duckActive = false;
 
+  public configureLatency(bufferSize: 128 | 256 | 512 | 1024) {
+    this.latencyHint = bufferSize <= 128 ? 'interactive' : bufferSize <= 256 ? 'balanced' : 'playback';
+  }
+
+  public async enumerateAudioOutputDevices(): Promise<AudioOutputDeviceOption[]> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+      return [];
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      return devices
+        .filter((d) => d.kind === 'audiooutput')
+        .map((d, idx) => ({
+          deviceId: d.deviceId,
+          label: d.label || (d.deviceId === 'default' ? 'Default System Audio Output' : `Audio Output ${idx + 1}`),
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  public async setOutputDevices(masterDeviceId?: string, headphoneDeviceId?: string): Promise<void> {
+    const cleanMaster =
+      masterDeviceId && masterDeviceId !== 'default' && !masterDeviceId.startsWith('Default ')
+        ? masterDeviceId
+        : '';
+    const cleanHeadphone =
+      headphoneDeviceId && headphoneDeviceId !== 'default' && !headphoneDeviceId.startsWith('Default ')
+        ? headphoneDeviceId
+        : '';
+    this.masterSinkId = cleanMaster;
+    this.headphoneSinkId = cleanHeadphone;
+
+    if (!this.ctx) return;
+    await this.applyOutputRouting();
+  }
+
+  private async applyOutputRouting(): Promise<void> {
+    if (!this.ctx || !this.masterMonitorGain || !this.pflDirectGain) return;
+    const now = this.ctx.currentTime;
+
+    // Master Output Sink Routing
+    if (this.masterSinkId && this.masterSinkEl && typeof this.masterSinkEl.setSinkId === 'function') {
+      try {
+        await this.masterSinkEl.setSinkId(this.masterSinkId);
+        await this.masterSinkEl.play().catch(() => {});
+        this.masterMonitorGain.gain.setTargetAtTime(0, now, 0.015);
+      } catch {
+        this.masterMonitorGain.gain.setTargetAtTime(1, now, 0.015);
+      }
+    } else {
+      if (this.masterSinkEl) {
+        try {
+          this.masterSinkEl.pause();
+        } catch {
+          // ignore
+        }
+      }
+      this.masterMonitorGain.gain.setTargetAtTime(1, now, 0.015);
+    }
+
+    // Separate Headphone / Cue PFL Sink Routing
+    if (this.headphoneSinkId && this.pflSinkEl && typeof this.pflSinkEl.setSinkId === 'function') {
+      try {
+        await this.pflSinkEl.setSinkId(this.headphoneSinkId);
+        await this.pflSinkEl.play().catch(() => {});
+        this.pflDirectGain.gain.setTargetAtTime(0, now, 0.015);
+      } catch {
+        this.pflDirectGain.gain.setTargetAtTime(1, now, 0.015);
+      }
+    } else {
+      if (this.pflSinkEl) {
+        try {
+          this.pflSinkEl.pause();
+        } catch {
+          // ignore
+        }
+      }
+      this.pflDirectGain.gain.setTargetAtTime(1, now, 0.015);
+    }
+  }
+
   public ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
@@ -63,7 +170,7 @@ export class BroadcastAudioEngine {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: this.latencyHint });
 
       this.masterGain = this.ctx.createGain();
       const effectiveMuted = this.masterMuted || (this.ftbMuted && this.settings.fadeAudioOnFtb);
@@ -72,10 +179,32 @@ export class BroadcastAudioEngine {
       this.masterLimiter = this.ctx.createDynamicsCompressor();
       this.applyLimiterParams();
 
+      this.masterMonitorGain = this.ctx.createGain();
+      this.masterMonitorGain.gain.value = 1;
+      this.masterSinkDest = this.ctx.createMediaStreamDestination();
+
       this.pflGain = this.ctx.createGain();
       this.pflGain.gain.value = this.settings.pflVolume;
+      this.pflDirectGain = this.ctx.createGain();
+      this.pflDirectGain.gain.value = 1;
+      this.pflSinkDest = this.ctx.createMediaStreamDestination();
+
       // Headphone Cue Bus feeds local monitoring ONLY (never streamDest / recording)
-      this.pflGain.connect(this.ctx.destination);
+      this.pflGain.connect(this.pflDirectGain);
+      this.pflDirectGain.connect(this.ctx.destination);
+      this.pflGain.connect(this.pflSinkDest);
+
+      if (typeof document !== 'undefined') {
+        const mEl = document.createElement('audio') as SinkCapableAudioElement;
+        mEl.srcObject = this.masterSinkDest.stream;
+        mEl.autoplay = false;
+        this.masterSinkEl = mEl;
+
+        const pEl = document.createElement('audio') as SinkCapableAudioElement;
+        pEl.srcObject = this.pflSinkDest.stream;
+        pEl.autoplay = false;
+        this.pflSinkEl = pEl;
+      }
 
       this.splitter = this.ctx.createChannelSplitter(2);
       this.masterAnalyserL = this.ctx.createAnalyser();
@@ -91,7 +220,9 @@ export class BroadcastAudioEngine {
       this.streamDest = this.ctx.createMediaStreamDestination();
 
       this.masterGain.connect(this.masterLimiter);
-      this.masterLimiter.connect(this.ctx.destination);
+      this.masterLimiter.connect(this.masterMonitorGain);
+      this.masterMonitorGain.connect(this.ctx.destination);
+      this.masterLimiter.connect(this.masterSinkDest);
       this.masterLimiter.connect(this.streamDest);
       this.masterLimiter.connect(this.splitter);
       this.splitter.connect(this.masterAnalyserL, 0);
@@ -130,6 +261,10 @@ export class BroadcastAudioEngine {
           analyser,
           dataArray: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
         };
+      }
+
+      if (this.masterSinkId || this.headphoneSinkId) {
+        void this.applyOutputRouting();
       }
     }
 
@@ -198,7 +333,6 @@ export class BroadcastAudioEngine {
     if (this.masterGain && this.ctx) {
       const ftbBlocked = this.ftbMuted && this.settings.fadeAudioOnFtb;
       const target = muted || ftbBlocked ? 0 : Math.max(0, Math.min(1.5, volume));
-      // Smooth 240ms broadcast ramp when FTB toggles, snappy 20ms for manual slider
       const tc = ftbBlocked || this.ftbMuted ? 0.08 : 0.025;
       this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, tc);
     }
@@ -210,6 +344,37 @@ export class BroadcastAudioEngine {
 
     let ch = this.channels.get(inputId);
     if (!ch) {
+      const delayNode = ctx.createDelay(1.0);
+      delayNode.delayTime.value = 0;
+
+      const lowEq = ctx.createBiquadFilter();
+      lowEq.type = 'lowshelf';
+      lowEq.frequency.value = 180;
+
+      const midEq = ctx.createBiquadFilter();
+      midEq.type = 'peaking';
+      midEq.frequency.value = 1200;
+      midEq.Q.value = 1.1;
+
+      const highEq = ctx.createBiquadFilter();
+      highEq.type = 'highshelf';
+      highEq.frequency.value = 4200;
+
+      const compressorNode = ctx.createDynamicsCompressor();
+      compressorNode.threshold.value = 0;
+      compressorNode.knee.value = 6;
+      compressorNode.ratio.value = 1;
+      compressorNode.attack.value = 0.006;
+      compressorNode.release.value = 0.14;
+
+      const preGateAnalyser = ctx.createAnalyser();
+      preGateAnalyser.fftSize = 128;
+      preGateAnalyser.smoothingTimeConstant = 0.6;
+
+      const gateGain = ctx.createGain();
+      gateGain.gain.value = 1;
+
+      const panNode = ctx.createStereoPanner();
       const gainNode = ctx.createGain();
       const sendM = ctx.createGain();
       sendM.gain.value = 1;
@@ -228,39 +393,48 @@ export class BroadcastAudioEngine {
 
       const pflTap = ctx.createGain();
       pflTap.gain.value = 0;
-      const panNode = ctx.createStereoPanner();
-      const lowEq = ctx.createBiquadFilter();
-      lowEq.type = 'lowshelf';
-      lowEq.frequency.value = 220;
-      const highEq = ctx.createBiquadFilter();
-      highEq.type = 'highshelf';
-      highEq.frequency.value = 3800;
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 128;
       analyser.smoothingTimeConstant = 0.75;
 
-      lowEq.connect(highEq);
-      highEq.connect(panNode);
+      // Full Pro Channel Strip Signal Chain:
+      // Source -> Delay (Lip-Sync) -> 3-Band EQ (Low/Mid/High) -> Compressor -> Noise Gate -> Pan -> Fader & Bus Matrix
+      delayNode.connect(lowEq);
+      lowEq.connect(midEq);
+      midEq.connect(highEq);
+      highEq.connect(compressorNode);
+      compressorNode.connect(preGateAnalyser);
+      compressorNode.connect(gateGain);
+      gateGain.connect(panNode);
+
       // Pre-fader tap feeds local PFL cue bus and pre-fader analyser for ducking trigger detection
       panNode.connect(analyser);
       panNode.connect(pflTap);
       pflTap.connect(this.pflGain);
+
       // Main post-fader bus routing: Master (M) + Sub-Buses A, B, C, D
       panNode.connect(gainNode);
       gainNode.connect(sendM);
       sendM.connect(this.masterGain);
 
       ch = {
+        delayNode,
+        lowEq,
+        midEq,
+        highEq,
+        compressorNode,
+        gateGain,
+        panNode,
         gainNode,
         sendM,
         busSends,
         pflTap,
-        panNode,
-        lowEq,
-        highEq,
         analyser,
+        preGateAnalyser,
         dataArray: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+        preGateDataArray: new Uint8Array(new ArrayBuffer(preGateAnalyser.frequencyBinCount)),
+        gateOpenUntil: 0,
       };
       this.channels.set(inputId, ch);
     }
@@ -285,7 +459,7 @@ export class BroadcastAudioEngine {
           // ignore
         }
       }
-      src.connect(ch.lowEq);
+      src.connect(ch.delayNode);
       ch.sourceNode = src;
       ch.attachedElement = el;
     } catch {
@@ -308,7 +482,7 @@ export class BroadcastAudioEngine {
           // ignore
         }
       }
-      src.connect(ch.lowEq);
+      src.connect(ch.delayNode);
       ch.sourceNode = src;
       ch.attachedElement = stream;
     } catch {
@@ -328,7 +502,7 @@ export class BroadcastAudioEngine {
       const toneTrim = ctx.createGain();
       toneTrim.gain.value = 0.08;
       osc.connect(toneTrim);
-      toneTrim.connect(ch.lowEq);
+      toneTrim.connect(ch.delayNode);
       osc.start();
       ch.oscillator = osc;
     } else if (!enabled && ch.oscillator) {
@@ -352,6 +526,7 @@ export class BroadcastAudioEngine {
 
     ch.lastConfig = audio;
     ch.lastOptions = options;
+    const now = this.ctx.currentTime;
 
     const afvBlocked = audio.afv && !options.isProgramActive;
     const soloBlocked = options.anySoloActive && !audio.solo;
@@ -365,22 +540,73 @@ export class BroadcastAudioEngine {
 
     ch.gainNode.gain.setTargetAtTime(
       effectiveGain,
-      this.ctx.currentTime,
+      now,
       this.duckActive && audio.duckRole === 'target' ? 0.05 : 0.03
     );
     const routeM = audio.buses ? audio.buses.M : true;
-    ch.sendM.gain.setTargetAtTime(routeM ? 1 : 0, this.ctx.currentTime, 0.015);
+    ch.sendM.gain.setTargetAtTime(routeM ? 1 : 0, now, 0.015);
     for (const busId of AUDIO_BUS_IDS) {
       const routeBus = Boolean(audio.buses?.[busId]);
-      ch.busSends[busId]?.gain.setTargetAtTime(routeBus ? 1 : 0, this.ctx.currentTime, 0.015);
+      ch.busSends[busId]?.gain.setTargetAtTime(routeBus ? 1 : 0, now, 0.015);
     }
-    ch.pflTap.gain.setTargetAtTime(audio.pfl ? 1.0 : 0, this.ctx.currentTime, 0.02);
-    ch.panNode.pan.setTargetAtTime(Math.max(-1, Math.min(1, audio.pan)), this.ctx.currentTime, 0.02);
-    ch.lowEq.gain.setTargetAtTime(audio.eqLow, this.ctx.currentTime, 0.02);
-    ch.highEq.gain.setTargetAtTime(audio.eqHigh, this.ctx.currentTime, 0.02);
+    ch.pflTap.gain.setTargetAtTime(audio.pfl ? 1.0 : 0, now, 0.02);
+    ch.panNode.pan.setTargetAtTime(Math.max(-1, Math.min(1, audio.pan)), now, 0.02);
+
+    // Lip-sync Delay (0..500 ms)
+    const delaySec = Math.max(0, Math.min(0.5, (audio.delayMs ?? 0) / 1000));
+    ch.delayNode.delayTime.setTargetAtTime(delaySec, now, 0.02);
+
+    // 3-Band EQ
+    ch.lowEq.gain.setTargetAtTime(audio.eqLow, now, 0.02);
+    ch.midEq.gain.setTargetAtTime(audio.eqMid ?? 0, now, 0.02);
+    ch.highEq.gain.setTargetAtTime(audio.eqHigh, now, 0.02);
+
+    // Per-channel Dynamics Compressor
+    if (audio.compressorEnabled) {
+      const thresh = Math.max(-40, Math.min(0, audio.compressorThresholdDb ?? -18));
+      ch.compressorNode.threshold.setTargetAtTime(thresh, now, 0.015);
+      ch.compressorNode.ratio.setTargetAtTime(4.5, now, 0.015);
+      ch.compressorNode.knee.setTargetAtTime(8, now, 0.015);
+    } else {
+      ch.compressorNode.threshold.setTargetAtTime(0, now, 0.015);
+      ch.compressorNode.ratio.setTargetAtTime(1, now, 0.015);
+    }
+
+    // If gate is disabled (<= -78 dB), keep gate fully open
+    if ((audio.gateThresholdDb ?? -80) <= -78) {
+      ch.gateGain.gain.setTargetAtTime(1, now, 0.015);
+    }
+  }
+
+  public evaluateNoiseGates() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    const audioNow = this.ctx.currentTime;
+
+    for (const [, ch] of this.channels) {
+      const gateDb = ch.lastConfig?.gateThresholdDb ?? -80;
+      if (gateDb <= -78) {
+        continue;
+      }
+      ch.preGateAnalyser.getByteTimeDomainData(ch.preGateDataArray);
+      let peak = 0;
+      for (let i = 0; i < ch.preGateDataArray.length; i++) {
+        const v = Math.abs(ch.preGateDataArray[i] - 128) / 128;
+        if (v > peak) peak = v;
+      }
+      const levelDb = peak > 0.0001 ? 20 * Math.log10(peak) : -100;
+      if (levelDb >= gateDb) {
+        ch.gateOpenUntil = nowMs + 180; // 180ms smooth hold time
+        ch.gateGain.gain.setTargetAtTime(1, audioNow, 0.008);
+      } else if (nowMs > ch.gateOpenUntil) {
+        ch.gateGain.gain.setTargetAtTime(0.001, audioNow, 0.06);
+      }
+    }
   }
 
   public evaluateDucking() {
+    this.evaluateNoiseGates();
+
     if (!this.ctx || !this.settings.duckingEnabled) {
       if (this.duckActive) {
         this.duckActive = false;
@@ -569,6 +795,12 @@ export class BroadcastAudioEngine {
       }
     }
     try {
+      ch.delayNode.disconnect();
+      ch.lowEq.disconnect();
+      ch.midEq.disconnect();
+      ch.highEq.disconnect();
+      ch.compressorNode.disconnect();
+      ch.gateGain.disconnect();
       ch.gainNode.disconnect();
       ch.sendM.disconnect();
       for (const busId of AUDIO_BUS_IDS) {

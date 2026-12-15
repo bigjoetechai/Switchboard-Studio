@@ -16,9 +16,6 @@ import {
   Pin,
   PinOff,
   RotateCcw,
-  KeyRound,
-  Code2,
-  AlertTriangle,
   X,
 } from 'lucide-react';
 import {
@@ -38,12 +35,7 @@ import {
   parseBibleReference,
 } from '../data/bibleData';
 import { renderBibleOverlayToContext } from '../engine/videoCompositor';
-import {
-  BibleCipherMode,
-  BibleFileDiagnostics,
-  BibleImportError,
-  importBibleFile,
-} from '../utils/bibleImporter';
+import { importBibleFile } from '../utils/bibleImporter';
 import { FloatingStudioWindow } from './FloatingStudioWindow';
 
 const PINNED_BIBLES_STORAGE_KEY = 'switchboard_bible_pinned_v1';
@@ -102,22 +94,6 @@ const FONT_SCALE_OPTIONS: { id: BibleFontScale; label: string }[] = [
   { id: 'md', label: 'M' },
   { id: 'lg', label: 'L' },
   { id: 'xl', label: 'XL' },
-];
-
-const CIPHER_MODE_OPTIONS: { id: BibleCipherMode; label: string }[] = [
-  { id: 'auto', label: 'Auto-Detect (ZIP / Zlib / XOR / AES / SQLite)' },
-  { id: 'aes-256-cbc', label: 'AES-256-CBC (OpenSSL / Raw Key)' },
-  { id: 'aes-128-cbc', label: 'AES-128-CBC (OpenSSL / Raw Key)' },
-  { id: 'rc4', label: 'RC4 Stream Cipher' },
-  { id: 'xor', label: 'Repeating-Key XOR (Text or 0x Hex)' },
-  { id: 'zlib-scan', label: 'Embedded Zlib Stream Carver' },
-];
-
-const DECRYPT_SCRIPT_PRESETS: { label: string; code: string }[] = [
-  { label: 'XOR 0x5A', code: 'bytes.map((b) => b ^ 0x5a)' },
-  { label: 'Bitwise NOT', code: 'bytes.map((b) => (~b) & 0xff)' },
-  { label: 'Skip 64B Header', code: 'bytes.subarray(64)' },
-  { label: 'Shift -1', code: 'bytes.map((b) => (b - 1) & 0xff)' },
 ];
 
 export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
@@ -184,15 +160,6 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
   const [chapterError, setChapterError] = useState<string>('');
   const [importingFile, setImportingFile] = useState<boolean>(false);
 
-  // .bib Decrypt & Custom Script Tool state
-  const [decryptPanelOpen, setDecryptPanelOpen] = useState<boolean>(false);
-  const [pendingFile, setPendingFile] = useState<File | null>(null);
-  const [decryptPassphrase, setDecryptPassphrase] = useState<string>('');
-  const [decryptCipher, setDecryptCipher] = useState<BibleCipherMode>('auto');
-  const [decryptCustomScript, setDecryptCustomScript] = useState<string>('');
-  const [decryptDiagnostics, setDecryptDiagnostics] = useState<BibleFileDiagnostics | null>(null);
-  const [decryptError, setDecryptError] = useState<string>('');
-
   const [quickInput, setQuickInput] = useState<string>('');
   const [searchResults, setSearchResults] = useState<BibleSearchResult[]>([]);
   const [searching, setSearching] = useState<boolean>(false);
@@ -202,7 +169,6 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeVerseElRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const decryptFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const visibleBuiltinVersions = useMemo(
     () => BIBLE_VERSIONS.filter((v) => !removedBuiltinCodes.includes(v.code)),
@@ -563,10 +529,6 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
         scripture: built || prev.scripture,
       }));
 
-      setDecryptPanelOpen(false);
-      setPendingFile(null);
-      setDecryptError('');
-      setDecryptDiagnostics(null);
       onShowToast?.(
         `Imported "${imported.name}" (${imported.verseCount.toLocaleString()} verses)`
       );
@@ -587,54 +549,11 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
     if (!file) return;
 
     setImportingFile(true);
-    setDecryptError('');
     try {
       const imported = await importBibleFile(file);
       applyImportedBible(imported);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : `Failed to import "${file.name}"`;
-      setPendingFile(file);
-      setDecryptError(message);
-      setDecryptDiagnostics(err instanceof BibleImportError ? err.diagnostics || null : null);
-      setDecryptPanelOpen(true);
-      onShowToast?.(`"${file.name}" needs decryption — Decrypt & Script tool opened`);
-    } finally {
-      setImportingFile(false);
-    }
-  };
-
-  const handlePickDecryptFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setPendingFile(file);
-    setDecryptError('');
-    setDecryptDiagnostics(null);
-  };
-
-  const handleRunDecryptImport = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!pendingFile) {
-      decryptFileInputRef.current?.click();
-      return;
-    }
-
-    setImportingFile(true);
-    setDecryptError('');
-    try {
-      const imported = await importBibleFile(pendingFile, {
-        passphrase: decryptPassphrase,
-        cipherMode: decryptCipher,
-        customScript: decryptCustomScript,
-      });
-      applyImportedBible(imported);
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : `Failed to decrypt "${pendingFile.name}"`;
-      setDecryptError(message);
-      if (err instanceof BibleImportError && err.diagnostics) {
-        setDecryptDiagnostics(err.diagnostics);
-      }
       onShowToast?.(message);
     } finally {
       setImportingFile(false);
@@ -887,19 +806,12 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
       minHeight={420}
       headerRight={
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Hidden Bible File Importers */}
+          {/* Hidden Bible File Importer */}
           <input
             ref={fileInputRef}
             type="file"
             accept=".bib,.ewb,.xml,.osis,.usfx,.json,.txt,.db,.sqlite,.bblx,.bbli,.ont,.vpc,.zip"
             onChange={handleImportFiles}
-            className="hidden"
-          />
-          <input
-            ref={decryptFileInputRef}
-            type="file"
-            accept=".bib,.ewb,.xml,.osis,.usfx,.json,.txt,.db,.sqlite,.bblx,.bbli,.ont,.vpc,.zip"
-            onChange={handlePickDecryptFile}
             className="hidden"
           />
 
@@ -988,22 +900,6 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
             )}
             <span>Import</span>
           </button>
-
-          {/* .bib Decrypt & Script Tool Toggle */}
-          <button
-            type="button"
-            onClick={() => setDecryptPanelOpen((prev) => !prev)}
-            aria-pressed={decryptPanelOpen}
-            title="Decrypt encrypted or custom .bib files using ciphers or byte scripts"
-            className={`px-2 py-1 text-[11px] font-medium rounded-md border flex items-center gap-1 transition-colors whitespace-nowrap ${
-              decryptPanelOpen
-                ? 'bg-studio-sec/90 text-white border-studio-pri/70'
-                : 'bg-zinc-900/90 hover:bg-studio-sec/75 text-zinc-200 hover:text-white border-white/15 hover:border-studio-pri/55'
-            }`}
-          >
-            <KeyRound className="w-3 h-3 text-studio-pri-hi" />
-            <span>Decrypt</span>
-          </button>
         </div>
       }
     >
@@ -1086,156 +982,6 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
           </span>
         </div>
       </div>
-
-      {/* Inline .bib Decrypt & Custom Script Tool */}
-      {decryptPanelOpen && (
-        <form
-          onSubmit={handleRunDecryptImport}
-          className="shrink-0 px-3 py-2.5 bg-[#080B12] border-b border-studio-pri/35 space-y-2 text-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <KeyRound className="w-3.5 h-3.5 text-studio-pri-hi shrink-0" />
-              <span className="font-semibold text-white">
-                .bib Decryptor &amp; Script Engine
-              </span>
-              {pendingFile ? (
-                <span className="px-1.5 py-0.5 rounded bg-studio-sec/70 border border-studio-pri/45 text-[10.5px] font-mono-tabular text-studio-pri-hi truncate max-w-[240px]">
-                  {pendingFile.name} ({(pendingFile.size / 1024).toFixed(1)} KB)
-                </span>
-              ) : (
-                <span className="text-[11px] text-zinc-400">
-                  Select an encrypted or proprietary .bib file
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => decryptFileInputRef.current?.click()}
-                className="px-2 py-1 text-[11px] font-medium rounded-md border border-white/15 bg-zinc-900 hover:bg-studio-sec/70 text-zinc-200 hover:text-white transition-colors"
-              >
-                {pendingFile ? 'Change File' : 'Choose .bib File'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDecryptPanelOpen(false)}
-                aria-label="Close decryptor panel"
-                className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {decryptError && (
-            <div className="px-2.5 py-1.5 rounded-md bg-rose-950/45 border border-rose-500/35 text-[11px] text-rose-200 flex items-start gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
-              <span className="leading-snug">{decryptError}</span>
-            </div>
-          )}
-
-          {decryptDiagnostics && (
-            <div className="px-2.5 py-1.5 rounded-md bg-studio-card border border-white/10 text-[10.5px] text-zinc-300 grid grid-cols-1 sm:grid-cols-3 gap-x-3 gap-y-1 font-mono-tabular">
-              <div className="truncate">
-                <span className="text-zinc-500">Detected: </span>
-                <span className="text-studio-pri-hi">{decryptDiagnostics.detectedType}</span>
-              </div>
-              <div className="truncate">
-                <span className="text-zinc-500">Entropy: </span>
-                <span className="text-zinc-200">{decryptDiagnostics.entropy.toFixed(2)} / 8.00</span>
-              </div>
-              <div className="truncate" title={decryptDiagnostics.headerHex}>
-                <span className="text-zinc-500">Header: </span>
-                <span className="text-zinc-300">{decryptDiagnostics.headerHex.slice(0, 35)}</span>
-              </div>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2 items-end">
-            <div>
-              <label className="block text-[10.5px] text-zinc-400 mb-1">
-                Decryption Cipher / Unpacker
-              </label>
-              <select
-                value={decryptCipher}
-                onChange={(e) => setDecryptCipher(e.target.value as BibleCipherMode)}
-                className="w-full px-2 py-1.5 text-[11px] bg-[#06080C] border border-white/15 rounded-md text-white focus:outline-none focus:border-studio-pri"
-              >
-                {CIPHER_MODE_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[10.5px] text-zinc-400 mb-1">
-                Key / Passphrase (optional, text or 0x... hex)
-              </label>
-              <input
-                type="text"
-                value={decryptPassphrase}
-                onChange={(e) => setDecryptPassphrase(e.target.value)}
-                placeholder="Enter passphrase or 0xA53C..."
-                className="w-full px-2.5 py-1.5 text-[11px] bg-[#06080C] border border-white/15 rounded-md text-white placeholder:text-zinc-500 focus:outline-none focus:border-studio-pri"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={importingFile}
-              className="px-3 py-1.5 text-[11px] font-semibold rounded-md border bg-studio-sec hover:bg-studio-sec-hover text-white border-studio-pri/70 flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap"
-            >
-              {importingFile ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <KeyRound className="w-3.5 h-3.5" />
-              )}
-              <span>{pendingFile ? 'Decrypt & Import' : 'Pick .bib & Decrypt'}</span>
-            </button>
-          </div>
-
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <span className="text-[10.5px] text-zinc-400 flex items-center gap-1">
-                <Code2 className="w-3 h-3 text-studio-pri-hi" />
-                <span>Custom Byte Script (optional JS transforming Uint8Array `bytes`)</span>
-              </span>
-              <div className="flex flex-wrap items-center gap-1">
-                {DECRYPT_SCRIPT_PRESETS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => setDecryptCustomScript(preset.code)}
-                    className="px-1.5 py-0.5 text-[10px] rounded border border-white/10 bg-studio-card hover:bg-studio-sec/60 hover:border-studio-pri/50 text-zinc-300 hover:text-white transition-colors"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-                {decryptCustomScript && (
-                  <button
-                    type="button"
-                    onClick={() => setDecryptCustomScript('')}
-                    className="px-1.5 py-0.5 text-[10px] rounded border border-white/10 bg-zinc-900 hover:bg-rose-900/50 text-zinc-400 hover:text-white transition-colors"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </div>
-            <textarea
-              rows={2}
-              value={decryptCustomScript}
-              onChange={(e) => setDecryptCustomScript(e.target.value)}
-              placeholder="Example: bytes.map((b, i) => b ^ (0x5a + (i % 16)))"
-              spellCheck={false}
-              className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-[#06080C] border border-white/15 rounded-md text-studio-pri-hi placeholder:text-zinc-600 focus:outline-none focus:border-studio-pri resize-y"
-            />
-          </div>
-        </form>
-      )}
 
       {/* Main 2-Column Responsive Body */}
       <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[1.12fr_1fr] divide-y md:divide-y-0 md:divide-x divide-white/[0.08] overflow-hidden">

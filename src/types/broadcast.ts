@@ -24,7 +24,8 @@ export type InputType =
   | 'zoom'
   | 'telestrator'
   | 'bible'
-  | 'songs';
+  | 'songs'
+  | 'teleprompter';
 
 export type InputCategory = 'all' | 'cameras' | 'media' | 'titles' | 'virtual';
 
@@ -148,7 +149,85 @@ export interface AudioChannelConfig {
   duckRole?: DuckRole; // Auto-Ducking voice trigger or background bed target
   buses?: AudioBusRouting; // M (Master) + A, B, C, D bus routing
   eqLow: number; // -12..12 dB
+  eqMid?: number; // -12..12 dB (1.2 kHz peaking)
   eqHigh: number; // -12..12 dB
+  delayMs?: number; // 0..500 ms lip-sync offset
+  gateThresholdDb?: number; // -80 (off) .. -10 dB noise gate
+  compressorEnabled?: boolean;
+  compressorThresholdDb?: number; // -40..0 dB
+}
+
+export interface TelestratorPoint {
+  x: number; // 0..1 normalized
+  y: number; // 0..1 normalized
+}
+
+export type TelestratorTool =
+  | 'pen'
+  | 'highlighter'
+  | 'line'
+  | 'arrow'
+  | 'double_arrow'
+  | 'rect'
+  | 'circle'
+  | 'spotlight'
+  | 'text'
+  | 'laser';
+
+export interface TelestratorStroke {
+  id: string;
+  color: string;
+  width: number; // px reference at 360p height
+  tool?: TelestratorTool;
+  highlighter?: boolean;
+  points: TelestratorPoint[];
+  text?: string;
+  glow?: boolean;
+  createdAt?: number;
+  fadeAfterMs?: number;
+  author?: string;
+}
+
+export interface SubtitleStyleConfig {
+  sizeScale: number; // 0.7..1.6
+  bottomOffsetPct: number; // 2..25
+  shadowStrength: number; // 0.3..1.5
+  textColor: string;
+}
+
+export type MidiActionType =
+  | 'tbar'
+  | 'cut'
+  | 'auto'
+  | 'ftb'
+  | 'master-volume'
+  | 'master-mute'
+  | 'input-volume'
+  | 'input-mute';
+
+export interface MidiMapping {
+  id: string;
+  label: string;
+  action: MidiActionType;
+  channel: number; // 1..16
+  messageType: 'cc' | 'note';
+  ccOrNote: number; // 0..127
+  targetInputId?: string;
+}
+
+export interface DesktopDisplayInfo {
+  id: number;
+  index?: number;
+  label: string;
+  primary: boolean;
+  bounds: { x: number; y: number; width: number; height: number };
+}
+
+export interface DesktopCaptureSource {
+  id: string;
+  name: string;
+  kind: 'screen' | 'window';
+  thumbnailDataUrl: string;
 }
 
 export interface PlaylistItem {
@@ -216,15 +295,48 @@ export interface BroadcastInput {
   callLabel?: string;
   bibleDisplay?: BibleDisplayState;
   songsDisplay?: SongsDisplayState;
+  teleprompterDisplay?: TeleprompterDisplayState;
   englishSubtitleTrack?: string;
   subtitlesEnabled?: boolean;
   subtitleTracks?: VideoSubtitleTrackOption[];
   englishSubtitleTracks?: VideoSubtitleTrackOption[];
   activeSubtitleTrackId?: string | null;
   subtitleTrackLoading?: boolean;
+  subtitleScanProgress?: number; // 0..100 during chunked server upload
+  subtitleStyle?: Partial<SubtitleStyleConfig>;
   audioTracks?: VideoAudioTrackOption[];
   activeAudioTrackIndex?: number | null;
   audioTrackLoading?: boolean;
+  telestratorStrokes?: TelestratorStroke[];
+  ndiChannelName?: string;
+  colorGroupId?: string | null;
+}
+
+export interface TeleprompterDisplayState {
+  title: string;
+  body: string;
+  isPlaying: boolean;
+  speed: number;
+  reverse: boolean;
+  scrollTop: number;
+  scrollRatio?: number;
+  fontSize: number;
+  lineHeight: number;
+  marginPct: number;
+  mirrorX: boolean;
+  mirrorY: boolean;
+  align: 'left' | 'center';
+  uppercase: boolean;
+  showGuide: boolean;
+  guideY: number;
+  theme: 'classic' | 'high-yellow' | 'amber' | 'slate' | 'light';
+  countdown: number | null;
+}
+
+export interface InputColorGroup {
+  id: string;
+  caption: string;
+  color: string;
 }
 
 export type OverlayChannelNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
@@ -277,6 +389,7 @@ export interface StreamConfig {
 export interface StreamSlotConfig extends StreamConfig {
   id: string;
   slotNumber: 1 | 2 | 3 | 4;
+  enabled?: boolean;
 }
 
 export type RecordingFormat =
@@ -299,6 +412,7 @@ export interface RecordConfig {
   bitrateKbps: number;
   filenamePrefix: string;
   storageLabel: string;
+  folderPath?: string;
 }
 
 export type VerticalPlatform = 'tiktok' | 'instagram' | 'youtube-shorts';
@@ -540,6 +654,15 @@ export interface StudioPreferences {
   alertOnAudioClip: boolean;
   alertOnSilence: boolean;
   alertDroppedFramesThreshold: number;
+  // Subtitles Appearance
+  subtitleSizeScale?: number;
+  subtitleBottomOffset?: number;
+  subtitleShadowStrength?: number;
+  subtitleColor?: string;
+  // Desktop & MIDI
+  desktopLanEnabled?: boolean;
+  midiEnabled?: boolean;
+  midiMappings?: MidiMapping[];
 }
 
 export type ServiceCueKind = 'song' | 'bible' | 'input' | 'graphic';

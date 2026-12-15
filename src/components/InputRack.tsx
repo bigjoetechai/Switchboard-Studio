@@ -26,10 +26,13 @@ import {
   ExternalLink,
   Captions,
   Loader2,
+  Upload,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import {
   BroadcastInput,
-  InputCategory,
+  InputColorGroup,
   OverlayChannelNumber,
   OverlayChannelState,
   StreamConnectionState,
@@ -37,7 +40,8 @@ import {
   StudioPreferences,
 } from '../types/broadcast';
 import { NdiSrtRuntimeStatus } from '../engine/ndiOutputEngine';
-import { inputHasAudio } from '../data/initialStudio';
+import { INITIAL_INPUT_COLOR_GROUPS, inputHasAudio } from '../data/initialStudio';
+import { ColorWheelPicker } from './ColorWheelPicker';
 
 interface InputRackProps {
   inputs: BroadcastInput[];
@@ -70,6 +74,8 @@ interface InputRackProps {
   onDropFilesIntoInput: (targetId: string, files: File[]) => void;
   isStreaming: boolean;
   mainStreamState?: StreamConnectionState;
+  activeStreamCount?: number;
+  slotStreamStates?: Record<string, StreamConnectionState>;
   streamSeconds: number;
   streamSlots: StreamSlotConfig[];
   activeStreamSlotId: string;
@@ -97,6 +103,7 @@ interface InputRackProps {
   onToggleInputSubtitles?: (id: string) => void;
   onSelectVideoSubtitleTrack?: (inputId: string, trackId: string | null) => void;
   onSelectVideoAudioTrack?: (inputId: string, trackIndex: number | null) => void;
+  onLoadExternalSubtitleFile?: (inputId: string, file: File) => void;
   isBibleActive: boolean;
   isBibleWindowOpen?: boolean;
   bibleLabel?: string;
@@ -119,6 +126,53 @@ interface InputRackProps {
   previewColor?: string;
   outputColor?: string;
   inputSize?: '160x90' | '208x156' | '256x144' | '320x180';
+  colorGroups?: InputColorGroup[];
+  onAddColorGroup?: (caption: string, color: string) => void;
+  onUpdateColorGroup?: (id: string, patch: Partial<Pick<InputColorGroup, 'caption' | 'color'>>) => void;
+  onDeleteColorGroup?: (id: string) => void;
+  onAssignInputColorGroup?: (inputId: string, groupId: string | null) => void;
+}
+
+const COLOR_GROUP_PRESET_SWATCHES = [
+  '#DC2626',
+  '#EA580C',
+  '#D97706',
+  '#EAB308',
+  '#16A34A',
+  '#059669',
+  '#0891B2',
+  '#2563EB',
+  '#7C3AED',
+  '#DB2777',
+  '#64748B',
+];
+
+function sanitizeHexColor(hex: string, fallback = '#2563EB'): string {
+  return /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex : fallback;
+}
+
+function getReadableBannerText(hex: string): {
+  text: string;
+  muted: string;
+  border: string;
+} {
+  const clean = sanitizeHexColor(hex).slice(1);
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (luminance > 0.62) {
+    return {
+      text: '#09090B',
+      muted: 'rgba(9, 9, 11, 0.72)',
+      border: 'rgba(9, 9, 11, 0.22)',
+    };
+  }
+  return {
+    text: '#FFFFFF',
+    muted: 'rgba(255, 255, 255, 0.82)',
+    border: 'rgba(255, 255, 255, 0.22)',
+  };
 }
 
 function formatTimer(sec: number): string {
@@ -150,14 +204,6 @@ function getRenderTimeLabelClass(percent: number): string {
   if (pct >= 72) return 'text-amber-400/75';
   return 'text-zinc-500';
 }
-
-const CATEGORIES: { id: InputCategory; label: string }[] = [
-  { id: 'all', label: 'All Inputs' },
-  { id: 'cameras', label: 'Cameras' },
-  { id: 'media', label: 'Media & Sync' },
-  { id: 'titles', label: 'Titles & GFX' },
-  { id: 'virtual', label: 'MultiView' },
-];
 
 const OVERLAY_NUMBERS: OverlayChannelNumber[] = [1, 2, 3, 4, 5, 6, 7, 8];
 
@@ -315,6 +361,8 @@ export const InputRack: React.FC<InputRackProps> = ({
   onDropFilesIntoInput,
   isStreaming,
   mainStreamState = 'idle',
+  activeStreamCount = 0,
+  slotStreamStates,
   streamSeconds,
   streamSlots,
   activeStreamSlotId,
@@ -322,7 +370,6 @@ export const InputRack: React.FC<InputRackProps> = ({
   onOpenStreamSettings,
   onToggleStreaming,
   isRecording,
-  recordingSeconds,
   onToggleRecording,
   onOpenRecordSettings,
   isExternalOpen,
@@ -342,6 +389,7 @@ export const InputRack: React.FC<InputRackProps> = ({
   onToggleInputSubtitles,
   onSelectVideoSubtitleTrack,
   onSelectVideoAudioTrack,
+  onLoadExternalSubtitleFile,
   isBibleActive,
   isBibleWindowOpen = false,
   bibleLabel,
@@ -357,6 +405,11 @@ export const InputRack: React.FC<InputRackProps> = ({
   previewColor = '#10B981',
   outputColor = '#EF4444',
   inputSize = '208x156',
+  colorGroups = INITIAL_INPUT_COLOR_GROUPS,
+  onAddColorGroup,
+  onUpdateColorGroup,
+  onDeleteColorGroup,
+  onAssignInputColorGroup,
 }) => {
   const sizeConfig =
     inputSize === '160x90'
@@ -382,7 +435,30 @@ export const InputRack: React.FC<InputRackProps> = ({
           cardH: 'h-[176px]',
           thumbH: 'h-[98px]',
         };
-  const [category, setCategory] = useState<InputCategory>('all');
+  const [activeColorGroupId, setActiveColorGroupId] = useState<string | null>(null);
+  const [draggingGroupId, setDraggingGroupId] = useState<string | null>(null);
+  const [dragOverGroupId, setDragOverGroupId] = useState<string | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [editingGroupCaption, setEditingGroupCaption] = useState('');
+  const [addGroupOpen, setAddGroupOpen] = useState(false);
+  const [newGroupCaption, setNewGroupCaption] = useState('');
+  const [newGroupColor, setNewGroupColor] = useState('#0891B2');
+  const [editPopoverGroupId, setEditPopoverGroupId] = useState<string | null>(null);
+  const [colorPopoverPos, setColorPopoverPos] = useState<{ left: number; top: number } | null>(null);
+  const addGroupRef = useRef<HTMLDivElement>(null);
+  const editGroupRef = useRef<HTMLDivElement>(null);
+
+  const computeColorPopoverPos = (anchor: HTMLElement) => {
+    const rect = anchor.getBoundingClientRect();
+    const popW = 244;
+    const popH = 388;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 8));
+    const showAbove = rect.bottom + popH + 8 > window.innerHeight && rect.top - popH - 8 > 8;
+    const top = showAbove
+      ? Math.max(8, rect.top - popH - 6)
+      : Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - popH - 8));
+    return { left, top };
+  };
   const [query, setQuery] = useState('');
   const [streamMenuOpen, setStreamMenuOpen] = useState(false);
   const streamMenuRef = useRef<HTMLDivElement>(null);
@@ -404,6 +480,8 @@ export const InputRack: React.FC<InputRackProps> = ({
   } | null>(null);
   const momentaryTimerRef = useRef<number | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const subFileInputRef = useRef<HTMLInputElement>(null);
+  const pendingSubInputIdRef = useRef<string | null>(null);
 
   const flashMomentary = (inputId: string, kind: 'cut' | 'qplay') => {
     if (momentaryTimerRef.current !== null) {
@@ -459,6 +537,36 @@ export const InputRack: React.FC<InputRackProps> = ({
       window.removeEventListener('keydown', onKey);
     };
   }, [ndiMenuOpen]);
+
+  useEffect(() => {
+    if (!addGroupOpen && !editPopoverGroupId) return;
+    const onDown = (e: MouseEvent) => {
+      if (addGroupOpen && !addGroupRef.current?.contains(e.target as Node)) {
+        setAddGroupOpen(false);
+      }
+      if (editPopoverGroupId && !editGroupRef.current?.contains(e.target as Node)) {
+        setEditPopoverGroupId(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAddGroupOpen(false);
+        setEditPopoverGroupId(null);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [addGroupOpen, editPopoverGroupId]);
+
+  useEffect(() => {
+    if (activeColorGroupId && !colorGroups.some((g) => g.id === activeColorGroupId)) {
+      setActiveColorGroupId(null);
+    }
+  }, [activeColorGroupId, colorGroups]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -518,9 +626,32 @@ export const InputRack: React.FC<InputRackProps> = ({
     : null;
   const contextIndex = contextInput ? inputs.findIndex((i) => i.id === contextInput.id) : -1;
 
+  const commitGroupCaptionEdit = () => {
+    if (editingGroupId && editingGroupCaption.trim()) {
+      onUpdateColorGroup?.(editingGroupId, { caption: editingGroupCaption.trim().slice(0, 20) });
+    }
+    setEditingGroupId(null);
+    setEditingGroupCaption('');
+  };
+
+  const handleSubmitNewGroup = () => {
+    const caption = newGroupCaption.trim() || `Group ${colorGroups.length + 1}`;
+    onAddColorGroup?.(caption.slice(0, 20), sanitizeHexColor(newGroupColor));
+    setNewGroupCaption('');
+    setAddGroupOpen(false);
+  };
+
+  const colorGroupMap = useMemo(() => {
+    const map = new Map<string, InputColorGroup>();
+    for (const g of colorGroups) map.set(g.id, g);
+    return map;
+  }, [colorGroups]);
+
+  const draggingGroup = draggingGroupId ? colorGroupMap.get(draggingGroupId) || null : null;
+
   const filteredInputs = useMemo(() => {
     return inputs.filter((inp) => {
-      if (category !== 'all' && inp.category !== category) return false;
+      if (activeColorGroupId && inp.colorGroupId !== activeColorGroupId) return false;
       if (query.trim()) {
         const q = query.toLowerCase();
         return (
@@ -531,7 +662,11 @@ export const InputRack: React.FC<InputRackProps> = ({
       }
       return true;
     });
-  }, [inputs, category, query]);
+  }, [inputs, activeColorGroupId, query]);
+
+  const editingPopoverGroup = editPopoverGroupId
+    ? colorGroupMap.get(editPopoverGroupId) || null
+    : null;
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-1">
@@ -539,22 +674,322 @@ export const InputRack: React.FC<InputRackProps> = ({
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-1 overflow-hidden">
         <div className="flex-1 min-w-0 min-h-0 max-lg:min-h-[300px] lg:h-full flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
           {/* Input Rack Toolbar (Fixed at Top) */}
-      <div className="shrink-0 z-10 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 bg-studio-card/95 border-b border-white/[0.07]">
-        <div className="flex items-center gap-1 p-0.5 bg-studio-bg/90 border border-white/[0.07] rounded-md overflow-x-auto shadow-inner">
-          {CATEGORIES.map((cat) => (
+      <div className="shrink-0 z-20 flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 bg-studio-card/95 border-b border-white/[0.07]">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {/* All Inputs Reset Button */}
+          <div className="flex items-center p-0.5 bg-studio-bg/90 border border-white/[0.07] rounded-md shadow-inner shrink-0">
             <button
-              key={cat.id}
               type="button"
-              onClick={() => setCategory(cat.id)}
+              onClick={() => setActiveColorGroupId(null)}
               className={`px-2 py-0.5 text-[11px] rounded border transition-all duration-150 whitespace-nowrap shrink-0 ${
-                category === cat.id
+                !activeColorGroupId
                   ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
                   : 'border-transparent text-zinc-400 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] hover:text-white'
               }`}
             >
-              {cat.label}
+              All Inputs
             </button>
-          ))}
+          </div>
+
+          {/* Color Grouping Bar (Drag color onto any input card · Click to filter · Double-click caption to edit · + to add custom color) */}
+          <div className="relative flex items-center gap-1 p-0.5 bg-studio-bg/90 border border-white/[0.07] rounded-md shadow-inner flex-wrap">
+            {colorGroups.map((grp) => {
+              const isActive = activeColorGroupId === grp.id;
+              const isGroupDragOver = dragOverGroupId === grp.id;
+              const count = inputs.filter((i) => i.colorGroupId === grp.id).length;
+              const isEditingInline = editingGroupId === grp.id;
+              const safeColor = sanitizeHexColor(grp.color);
+              return (
+                <div
+                  key={grp.id}
+                  draggable={!isEditingInline}
+                  onDragStart={(e) => {
+                    setDraggingGroupId(grp.id);
+                    e.dataTransfer.setData('application/x-switchboard-color-group-id', grp.id);
+                    e.dataTransfer.setData('text/plain', grp.caption);
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onDragEnd={() => {
+                    setDraggingGroupId(null);
+                    setDragOverId(null);
+                  }}
+                  onDragOver={(e) => {
+                    if (draggingId) {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'copy';
+                      if (dragOverGroupId !== grp.id) setDragOverGroupId(grp.id);
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverGroupId === grp.id) setDragOverGroupId(null);
+                  }}
+                  onDrop={(e) => {
+                    const inputId = e.dataTransfer.getData('application/x-visionmix-input-id');
+                    if (inputId) {
+                      e.preventDefault();
+                      setDragOverGroupId(null);
+                      setDraggingId(null);
+                      onAssignInputColorGroup?.(inputId, grp.id);
+                    }
+                  }}
+                  style={
+                    isActive || isGroupDragOver
+                      ? {
+                          borderColor: safeColor,
+                          backgroundColor: `${safeColor}2E`,
+                          boxShadow: `inset 0 0 0 1px ${safeColor}66`,
+                        }
+                      : undefined
+                  }
+                  title={`Drag "${grp.caption}" onto any input card to color-tag it · Click to filter · Double-click caption to edit`}
+                  className={`group/grp flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded border text-[10.5px] transition-all select-none ${
+                    isEditingInline ? 'cursor-text' : 'cursor-grab active:cursor-grabbing'
+                  } ${
+                    isActive || isGroupDragOver
+                      ? 'text-white'
+                      : 'border-white/[0.08] bg-zinc-900/75 text-zinc-200 hover:border-white/25 hover:text-white'
+                  }`}
+                >
+                  <span
+                    style={{ backgroundColor: safeColor }}
+                    onClick={() =>
+                      setActiveColorGroupId((cur) => (cur === grp.id ? null : grp.id))
+                    }
+                    className="w-2.5 h-2.5 rounded-sm shrink-0 shadow-[0_0_6px_rgba(0,0,0,0.6)] ring-1 ring-white/25 cursor-pointer"
+                  />
+                  {isEditingInline ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      value={editingGroupCaption}
+                      maxLength={20}
+                      onChange={(e) => setEditingGroupCaption(e.target.value)}
+                      onBlur={commitGroupCaptionEdit}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitGroupCaptionEdit();
+                        } else if (e.key === 'Escape') {
+                          setEditingGroupId(null);
+                          setEditingGroupCaption('');
+                        }
+                      }}
+                      className="w-20 px-1 py-0 text-[10.5px] bg-zinc-950 text-white border border-studio-pri/65 rounded focus:outline-none"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveColorGroupId((cur) => (cur === grp.id ? null : grp.id))
+                      }
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        setEditingGroupId(grp.id);
+                        setEditingGroupCaption(grp.caption);
+                      }}
+                      className="max-w-[84px] truncate text-left leading-tight"
+                    >
+                      {grp.caption}
+                    </button>
+                  )}
+                  {count > 0 && !isEditingInline && (
+                    <span className="text-[9px] font-mono-tabular px-1 rounded bg-black/45 text-zinc-300 leading-tight">
+                      {count}
+                    </span>
+                  )}
+                  {!isEditingInline && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setColorPopoverPos(computeColorPopoverPos(e.currentTarget));
+                        setEditPopoverGroupId((cur) => (cur === grp.id ? null : grp.id));
+                        setAddGroupOpen(false);
+                      }}
+                      title={`Edit "${grp.caption}" color or caption`}
+                      aria-label={`Edit ${grp.caption}`}
+                      className="p-0.5 rounded text-zinc-400 hover:text-white hover:bg-white/10 opacity-65 group-hover/grp:opacity-100 transition-opacity"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* + Add Custom Color Group Button */}
+            <div ref={addGroupRef} className="relative">
+              <button
+                type="button"
+                onClick={(e) => {
+                  setColorPopoverPos(computeColorPopoverPos(e.currentTarget));
+                  setAddGroupOpen((o) => !o);
+                  setEditPopoverGroupId(null);
+                  setNewGroupCaption('');
+                }}
+                title="Add custom group color"
+                aria-label="Add custom group color"
+                className="w-5 h-5 rounded border border-white/15 bg-zinc-900/90 hover:bg-studio-sec/80 hover:border-studio-pri/60 text-zinc-300 hover:text-white flex items-center justify-center transition-colors"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+
+              {addGroupOpen && (
+                <div
+                  style={
+                    colorPopoverPos
+                      ? { left: colorPopoverPos.left, top: colorPopoverPos.top }
+                      : undefined
+                  }
+                  className="fixed z-[70] w-60 max-h-[calc(100vh-16px)] overflow-y-auto p-2.5 rounded-lg bg-studio-card border border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.85)] space-y-2.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-white">New Color Group</span>
+                    <button
+                      type="button"
+                      onClick={() => setAddGroupOpen(false)}
+                      className="p-0.5 text-zinc-400 hover:text-white"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={20}
+                    value={newGroupCaption}
+                    onChange={(e) => setNewGroupCaption(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSubmitNewGroup();
+                      }
+                    }}
+                    placeholder={`Group ${colorGroups.length + 1} caption...`}
+                    className="w-full px-2 py-1 text-[11px] bg-studio-bg border border-white/15 rounded text-white placeholder:text-zinc-500 focus:outline-none focus:border-studio-pri"
+                  />
+                  <ColorWheelPicker
+                    value={sanitizeHexColor(newGroupColor)}
+                    onChange={(hex) => setNewGroupColor(hex)}
+                    size={146}
+                  />
+                  <div className="flex flex-wrap items-center justify-center gap-1 pt-0.5 border-t border-white/[0.08]">
+                    {COLOR_GROUP_PRESET_SWATCHES.map((swatch) => (
+                      <button
+                        key={swatch}
+                        type="button"
+                        onClick={() => setNewGroupColor(swatch)}
+                        style={{ backgroundColor: swatch }}
+                        className={`w-4 h-4 rounded-sm transition-transform ${
+                          newGroupColor.toLowerCase() === swatch.toLowerCase()
+                            ? 'ring-2 ring-white scale-110'
+                            : 'ring-1 ring-white/20 hover:scale-105'
+                        }`}
+                        aria-label={`Select color ${swatch}`}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSubmitNewGroup}
+                    className="w-full py-1 rounded bg-studio-sec hover:bg-studio-sec-hover border border-studio-pri/55 text-[11px] text-white flex items-center justify-center gap-1 transition-colors"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Group</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Edit Existing Group Popover (Caption, Color, Delete) */}
+            {editingPopoverGroup && (
+              <div
+                ref={editGroupRef}
+                style={
+                  colorPopoverPos
+                    ? { left: colorPopoverPos.left, top: colorPopoverPos.top }
+                    : undefined
+                }
+                className="fixed z-[70] w-60 max-h-[calc(100vh-16px)] overflow-y-auto p-2.5 rounded-lg bg-studio-card border border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.85)] space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-white">Edit Color Group</span>
+                  <button
+                    type="button"
+                    onClick={() => setEditPopoverGroupId(null)}
+                    className="p-0.5 text-zinc-400 hover:text-white"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  maxLength={20}
+                  value={editingPopoverGroup.caption}
+                  onChange={(e) =>
+                    onUpdateColorGroup?.(editingPopoverGroup.id, { caption: e.target.value })
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      setEditPopoverGroupId(null);
+                    }
+                  }}
+                  placeholder="Group caption..."
+                  className="w-full px-2 py-1 text-[11px] bg-studio-bg border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                />
+                <ColorWheelPicker
+                  value={sanitizeHexColor(editingPopoverGroup.color)}
+                  onChange={(hex) =>
+                    onUpdateColorGroup?.(editingPopoverGroup.id, { color: hex })
+                  }
+                  size={146}
+                />
+                <div className="flex flex-wrap items-center justify-center gap-1 pt-0.5 border-t border-white/[0.08]">
+                  {COLOR_GROUP_PRESET_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch}
+                      type="button"
+                      onClick={() =>
+                        onUpdateColorGroup?.(editingPopoverGroup.id, { color: swatch })
+                      }
+                      style={{ backgroundColor: swatch }}
+                      className={`w-4 h-4 rounded-sm transition-transform ${
+                        editingPopoverGroup.color.toLowerCase() === swatch.toLowerCase()
+                          ? 'ring-2 ring-white scale-110'
+                          : 'ring-1 ring-white/20 hover:scale-105'
+                      }`}
+                      aria-label={`Set color ${swatch}`}
+                    />
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                  {colorGroups.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteColorGroup?.(editingPopoverGroup.id);
+                        setEditPopoverGroupId(null);
+                      }}
+                      className="px-2 py-1 rounded bg-rose-950/75 hover:bg-rose-700 border border-rose-500/40 text-[10.5px] text-rose-200 hover:text-white flex items-center gap-1 transition-colors"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Delete</span>
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setEditPopoverGroupId(null)}
+                    className="px-2.5 py-1 rounded bg-studio-sec hover:bg-studio-sec-hover border border-studio-pri/55 text-[10.5px] text-white"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -589,18 +1024,29 @@ export const InputRack: React.FC<InputRackProps> = ({
           const isQPlayFlashing =
             momentaryBtn?.inputId === inp.id && momentaryBtn.kind === 'qplay';
 
+          const assignedGroup = inp.colorGroupId ? colorGroupMap.get(inp.colorGroupId) || null : null;
+          const isColorDropHover = Boolean(draggingGroup && dragOverId === inp.id);
+          const displayGroup = isColorDropHover ? draggingGroup : assignedGroup;
+          const bannerHex = displayGroup ? sanitizeHexColor(displayGroup.color) : null;
+          const bannerColors = bannerHex ? getReadableBannerText(bannerHex) : null;
+
           const isDropTarget = dragOverId === inp.id && draggingId !== inp.id;
           const borderClass = isDropTarget
-            ? 'ring-2 ring-studio-pri border-transparent'
+            ? isColorDropHover
+              ? 'border-transparent'
+              : 'ring-2 ring-studio-pri border-transparent'
             : isProgram || isPreview
             ? 'border-transparent'
             : 'border-white/[0.08] hover:border-white/20';
-          const tallyRingStyle =
-            !isDropTarget && (isProgram || isPreview)
-              ? {
-                  boxShadow: `0 0 0 2px ${isProgram ? outputColor : previewColor}, 0 4px 12px rgba(0,0,0,0.45)`,
-                }
-              : undefined;
+          const tallyRingStyle = isColorDropHover && draggingGroup
+            ? {
+                boxShadow: `0 0 0 2px ${sanitizeHexColor(draggingGroup.color)}, 0 6px 18px ${sanitizeHexColor(draggingGroup.color)}55`,
+              }
+            : !isDropTarget && (isProgram || isPreview)
+            ? {
+                boxShadow: `0 0 0 2px ${isProgram ? outputColor : previewColor}, 0 4px 12px rgba(0,0,0,0.45)`,
+              }
+            : undefined;
 
           return (
             <div
@@ -609,7 +1055,11 @@ export const InputRack: React.FC<InputRackProps> = ({
               onContextMenu={(e) => handleOpenContextMenu(e, inp.id)}
               onDragOver={(e) => {
                 e.preventDefault();
-                e.dataTransfer.dropEffect = e.dataTransfer.types.includes('Files') ? 'copy' : 'move';
+                const isGroupDrag =
+                  Boolean(draggingGroupId) ||
+                  e.dataTransfer.types.includes('application/x-switchboard-color-group-id');
+                e.dataTransfer.dropEffect =
+                  isGroupDrag || e.dataTransfer.types.includes('Files') ? 'copy' : 'move';
                 if (dragOverId !== inp.id) setDragOverId(inp.id);
               }}
               onDragLeave={(e) => {
@@ -620,6 +1070,14 @@ export const InputRack: React.FC<InputRackProps> = ({
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOverId(null);
+                const droppedGroupId =
+                  e.dataTransfer.getData('application/x-switchboard-color-group-id') ||
+                  draggingGroupId;
+                if (droppedGroupId) {
+                  setDraggingGroupId(null);
+                  onAssignInputColorGroup?.(inp.id, droppedGroupId);
+                  return;
+                }
                 setDraggingId(null);
                 if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
                   onDropFilesIntoInput(inp.id, Array.from(e.dataTransfer.files));
@@ -632,10 +1090,27 @@ export const InputRack: React.FC<InputRackProps> = ({
               }}
               className={`min-w-0 w-full ${sizeConfig.cardH} flex flex-col bg-studio-card border ${borderClass} rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_4px_12px_rgba(0,0,0,0.45)] transition-all duration-150`}
             >
-              {/* Dark Cyan Input Header Label Bar */}
-              <div className="h-[26px] shrink-0 flex items-center justify-between px-1.5 bg-studio-sec border-b border-studio-border gap-1">
+              {/* Top Banner Label Bar (Dynamically adopts assigned Color Group) */}
+              <div
+                style={
+                  bannerHex && bannerColors
+                    ? {
+                        backgroundColor: bannerHex,
+                        borderBottomColor: bannerColors.border,
+                      }
+                    : undefined
+                }
+                className={`group/banner h-[26px] shrink-0 flex items-center justify-between px-1.5 border-b gap-1 transition-colors duration-150 ${
+                  bannerHex ? '' : 'bg-studio-sec border-studio-border'
+                }`}
+              >
                 <div className="flex items-center gap-1 min-w-0 flex-1">
-                  <span className="text-[10px] font-mono-tabular text-studio-pri-hi shrink-0">
+                  <span
+                    style={bannerColors ? { color: bannerColors.muted } : undefined}
+                    className={`text-[10px] font-mono-tabular shrink-0 ${
+                      bannerColors ? '' : 'text-studio-pri-hi'
+                    }`}
+                  >
                     {String(inp.number).padStart(2, '0')}
                   </span>
                   {renamingId === inp.id ? (
@@ -662,9 +1137,14 @@ export const InputRack: React.FC<InputRackProps> = ({
                         setRenamingId(inp.id);
                         setRenameValue(inp.name);
                       }}
-                      className="text-[11px] text-[#F8FAFC] truncate"
+                      style={bannerColors ? { color: bannerColors.text } : undefined}
+                      className={`text-[11px] truncate ${bannerColors ? '' : 'text-[#F8FAFC]'}`}
                       title={
-                        isVideoInput(inp)
+                        assignedGroup
+                          ? `${inp.name} · Group: ${assignedGroup.caption}${
+                              isVideoInput(inp) ? ' (Right-click for subtitles & audio tracks)' : ''
+                            }`
+                          : isVideoInput(inp)
                           ? `${inp.name} (Right-click for subtitles & audio tracks)`
                           : inp.name
                       }
@@ -673,17 +1153,37 @@ export const InputRack: React.FC<InputRackProps> = ({
                     </span>
                   )}
                 </div>
-                {inputs.length > 2 && (
-                  <button
-                    type="button"
-                    onClick={() => onRemoveInput(inp.id)}
-                    title="Close Input"
-                    aria-label={`Close ${inp.name}`}
-                    className="p-0.5 rounded text-studio-pri-hi hover:text-white hover:bg-red-600/80 transition-colors shrink-0"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {assignedGroup && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onAssignInputColorGroup?.(inp.id, null);
+                      }}
+                      title={`Group: ${assignedGroup.caption} (Click to remove color group)`}
+                      aria-label={`Remove ${assignedGroup.caption} color from ${inp.name}`}
+                      style={bannerColors ? { color: bannerColors.muted } : undefined}
+                      className="px-1 py-0 text-[8.5px] rounded bg-black/20 hover:bg-black/45 opacity-0 group-hover/banner:opacity-100 transition-opacity leading-tight"
+                    >
+                      ×
+                    </button>
+                  )}
+                  {inputs.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveInput(inp.id)}
+                      title="Close Input"
+                      aria-label={`Close ${inp.name}`}
+                      style={bannerColors ? { color: bannerColors.text } : undefined}
+                      className={`p-0.5 rounded hover:text-white hover:bg-red-600/80 transition-colors shrink-0 ${
+                        bannerColors ? '' : 'text-studio-pri-hi'
+                      }`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Thumbnail Canvas + Right-Side Vertical Audio Level Strip */}
@@ -733,6 +1233,14 @@ export const InputRack: React.FC<InputRackProps> = ({
                       <Sparkles className="w-2.5 h-2.5" /> KEY
                     </span>
                   )}
+                  {typeof inp.subtitleScanProgress === 'number' &&
+                    inp.subtitleScanProgress > 0 &&
+                    inp.subtitleScanProgress < 100 && (
+                      <span className="absolute bottom-1 left-1 z-20 px-1.5 py-0.5 text-[8px] font-mono-tabular bg-zinc-950/90 text-studio-pri-hi border border-studio-pri/45 rounded flex items-center gap-1">
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        <span>SCAN {inp.subtitleScanProgress}%</span>
+                      </span>
+                    )}
                   {((inp.subtitleTracks && inp.subtitleTracks.length > 0) ||
                     (inp.englishSubtitleTracks && inp.englishSubtitleTracks.length > 0) ||
                     inp.englishSubtitleTrack) && (() => {
@@ -970,7 +1478,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                       {mainStreamState === 'connecting'
                         ? 'Connecting...'
                         : isStreaming
-                        ? `LIVE ${formatTimer(streamSeconds)}`
+                        ? `LIVE${activeStreamCount > 1 ? ` (${activeStreamCount})` : ''} ${formatTimer(streamSeconds)}`
                         : 'Stream'}
                     </span>
                   </button>
@@ -1039,6 +1547,16 @@ export const InputRack: React.FC<InputRackProps> = ({
                               <div className="min-w-0 flex-1">
                                 <div className="truncate font-semibold flex items-center gap-1.5">
                                   <span className="truncate">{displayName}</span>
+                                  {slotStreamStates?.[slot.id] === 'live' && (
+                                    <span className="px-1 py-0 text-[8.5px] rounded bg-red-600/90 text-white font-mono-tabular shrink-0">
+                                      LIVE
+                                    </span>
+                                  )}
+                                  {slot.enabled && slotStreamStates?.[slot.id] !== 'live' && (
+                                    <span className="px-1 py-0 text-[8.5px] rounded bg-studio-sec/80 text-studio-pri-hi font-mono-tabular shrink-0">
+                                      MULTI
+                                    </span>
+                                  )}
                                   {isCustomized && (
                                     <span className="text-[9.5px] text-zinc-400 font-normal shrink-0">
                                       (S{slot.slotNumber})
@@ -1089,9 +1607,7 @@ export const InputRack: React.FC<InputRackProps> = ({
               ) : (
                 <Disc className="w-3 h-3" />
               )}
-              <span className="font-mono-tabular">
-                {isRecording ? `REC ${formatTimer(recordingSeconds)}` : 'Record'}
-              </span>
+              <span>Record</span>
             </button>
 
             <button
@@ -1159,14 +1675,8 @@ export const InputRack: React.FC<InputRackProps> = ({
                           : 'text-zinc-300'
                       }`}
                     />
-                    <span className="font-mono-tabular">
-                      {ndiEnabled
-                        ? rxCount > 0
-                          ? `NDI · ${rxCount}`
-                          : 'NDI ON'
-                        : srtEnabled
-                        ? 'SRT ON'
-                        : 'NDI'}
+                    <span>
+                      {ndiEnabled ? 'NDI' : srtEnabled ? 'SRT' : 'NDI'}
                     </span>
                   </button>
 
@@ -1598,7 +2108,9 @@ export const InputRack: React.FC<InputRackProps> = ({
 
               {subTracks.length === 0 ? (
                 <div className="px-3 py-1.5 text-[11px] text-zinc-500">
-                  No subtitles embedded
+                  {contextInput.subtitleTrackLoading
+                    ? 'Scanning video for subtitles...'
+                    : 'No subtitles embedded in video'}
                 </div>
               ) : (
                 <>
@@ -1643,6 +2155,19 @@ export const InputRack: React.FC<InputRackProps> = ({
                   })}
                 </>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  pendingSubInputIdRef.current = contextInput.id;
+                  setContextMenu(null);
+                  subFileInputRef.current?.click();
+                }}
+                className="w-full mt-0.5 px-3 py-1.5 flex items-center gap-1.5 text-left text-studio-pri-hi hover:bg-white/[0.08] hover:text-white transition-colors"
+              >
+                <Upload className="w-3 h-3 shrink-0" />
+                <span className="truncate">Load Subtitle File (.srt / .vtt / .ass)</span>
+              </button>
             </div>
 
             {/* Audio Track Selection Section (All Embedded Tracks & Codecs) */}
@@ -1713,6 +2238,22 @@ export const InputRack: React.FC<InputRackProps> = ({
           </div>
         );
       })()}
+
+      <input
+        ref={subFileInputRef}
+        type="file"
+        accept=".srt,.vtt,.ass,.ssa,.txt"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          const targetId = pendingSubInputIdRef.current;
+          e.target.value = '';
+          if (file && targetId) {
+            onLoadExternalSubtitleFile?.(targetId, file);
+          }
+          pendingSubInputIdRef.current = null;
+        }}
+      />
     </div>
   );
 };

@@ -4,10 +4,15 @@ import {
   OverlayChannelState,
   OverlayPlacement,
   SongsDisplayState,
+  SubtitleStyleConfig,
+  TeleprompterDisplayState,
   TitleConfig,
   TransitionType,
 } from '../types/broadcast';
 import { getActiveSubtitleCueText, SubtitleCue } from './videoSubtitleExtractor';
+import { webglChromaKeyer } from './webglChromaKey';
+import { ndiInputReceiver } from './ndiInputReceiver';
+import { renderTelestratorStrokes } from './telestratorRenderer';
 
 export interface MediaSourceRegistry {
   images: Map<string, HTMLImageElement>;
@@ -15,13 +20,207 @@ export interface MediaSourceRegistry {
   streams: Map<string, MediaStream>;
   subtitles?: Map<string, SubtitleCue[]>;
   subtitleOverlays?: Map<string, HTMLVideoElement>;
+  globalSubtitleStyle?: SubtitleStyleConfig;
+  useGpuChromaKey?: boolean;
+  isOverlayPass?: boolean;
 }
 
 const scratchCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
 const scratchCtx = scratchCanvas ? scratchCanvas.getContext('2d', { willReadFrequently: true }) : null;
 
 const keyScratchCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+
+const PROMPTER_CANVAS_THEMES: Record<
+  TeleprompterDisplayState['theme'],
+  { bg: string; fg: string; cue: string; guide: string }
+> = {
+  classic: { bg: '#000000', fg: '#FFFFFF', cue: '#38BDF8', guide: 'rgba(56, 189, 248, 0.16)' },
+  'high-yellow': { bg: '#000000', fg: '#FACC15', cue: '#F87171', guide: 'rgba(250, 204, 21, 0.16)' },
+  amber: { bg: '#09090B', fg: '#FDE68A', cue: '#34D399', guide: 'rgba(251, 191, 36, 0.14)' },
+  slate: { bg: '#0F172A', fg: '#F1F5F9', cue: '#60A5FA', guide: 'rgba(96, 165, 250, 0.16)' },
+  light: { bg: '#F8FAFC', fg: '#09090B', cue: '#2563EB', guide: 'rgba(37, 99, 235, 0.12)' },
+};
+
+function renderTeleprompterToContext(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  state?: TeleprompterDisplayState
+) {
+  const theme = PROMPTER_CANVAS_THEMES[state?.theme || 'classic'] || PROMPTER_CANVAS_THEMES.classic;
+  ctx.save();
+  ctx.fillStyle = theme.bg;
+  ctx.fillRect(0, 0, w, h);
+
+  const body = state?.body || 'Open Teleprompter Studio to load or edit your broadcast script.';
+  const marginPct = Math.max(4, Math.min(30, state?.marginPct ?? 10));
+  const align = state?.align === 'center' ? 'center' : 'left';
+  const uppercase = Boolean(state?.uppercase);
+  const mirrorX = Boolean(state?.mirrorX);
+  const mirrorY = Boolean(state?.mirrorY);
+  const scale = h / 540;
+  const fontPx = Math.max(12, Math.round((state?.fontSize ?? 44) * 0.72 * scale));
+  const lineH = Math.round(fontPx * (state?.lineHeight ?? 1.45));
+  const padX = Math.round((marginPct / 100) * w);
+  const maxTextW = Math.max(60, w - padX * 2);
+
+  // Word-wrap only clean spoken script lines (strip all [CUE: ...] and bracketed stage notes)
+  ctx.font = `700 ${fontPx}px "Inter", system-ui, sans-serif`;
+  const wrappedLines: Array<{ text: string; blank: boolean }> = [];
+  const rawLines = body.split('\n');
+  let prevWasBlank = true;
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      if (!prevWasBlank) {
+        wrappedLines.push({ text: '', blank: true });
+        prevWasBlank = true;
+      }
+      continue;
+    }
+    // Skip pure cue/director lines like [CUE: INTRO], [SECTION: ...], [PAUSE], etc.
+    if (/^\[[^\]]+\]$/.test(trimmed)) {
+      continue;
+    }
+    // Also strip any inline bracketed cue markers from spoken text
+    const cleaned = trimmed.replace(/\[[^\]]*\]/g, '').replace(/\s{2,}/g, ' ').trim();
+    if (!cleaned) continue;
+
+    prevWasBlank = false;
+    const displayLine = uppercase ? cleaned.toUpperCase() : cleaned;
+    const words = displayLine.split(/\s+/);
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxTextW || !current) {
+        current = candidate;
+      } else {
+        wrappedLines.push({ text: current, blank: false });
+        current = word;
+      }
+    }
+    if (current) wrappedLines.push({ text: current, blank: false });
+  }
+
+  const topPad = Math.round(h * 0.34);
+  const bottomPad = Math.round(h * 0.55);
+  const totalContentH = wrappedLines.reduce((acc, l) => acc + (l.blank ? lineH * 0.55 : lineH), 0);
+  const maxScrollPx = Math.max(0, topPad + totalContentH + bottomPad - h);
+  const ratio =
+    typeof state?.scrollRatio === 'number'
+      ? Math.max(0, Math.min(1, state.scrollRatio))
+      : maxScrollPx > 0
+      ? Math.max(0, Math.min(1, (state?.scrollTop ?? 0) / Math.max(1, maxScrollPx)))
+      : 0;
+  const scrollOffsetY = ratio * maxScrollPx;
+
+  // Apply mirror transforms to clean script text only (no guide bands, arrows, cues, or countdown)
+  ctx.save();
+  ctx.translate(mirrorX ? w : 0, mirrorY ? h : 0);
+  ctx.scale(mirrorX ? -1 : 1, mirrorY ? -1 : 1);
+
+  ctx.textAlign = align;
+  ctx.textBaseline = 'top';
+  ctx.font = `700 ${fontPx}px "Inter", system-ui, sans-serif`;
+  ctx.fillStyle = theme.fg;
+  const anchorX = align === 'center' ? w / 2 : padX;
+
+  let curY = topPad - scrollOffsetY;
+  for (const item of wrappedLines) {
+    const step = item.blank ? lineH * 0.55 : lineH;
+    if (curY + step >= -lineH && curY <= h + lineH) {
+      if (!item.blank) {
+        ctx.fillText(item.text, anchorX, curY);
+      }
+    }
+    curY += step;
+  }
+  ctx.restore();
+
+  ctx.restore();
+}
 const keyScratchCtx = keyScratchCanvas ? keyScratchCanvas.getContext('2d', { willReadFrequently: true }) : null;
+
+interface DelayRingEntry {
+  ts: number;
+  canvas: HTMLCanvasElement;
+}
+
+interface DelayRingBuffer {
+  sourceId: string;
+  lastCaptureMs: number;
+  frames: DelayRingEntry[];
+}
+
+const delayBuffers = new Map<string, DelayRingBuffer>();
+const DELAY_CAPTURE_INTERVAL_MS = 84; // ~12fps rolling frame buffer
+const DELAY_MAX_SECONDS = 15;
+
+function captureAndReadDelayFrame(
+  delayInputId: string,
+  srcInput: BroadcastInput,
+  delaySeconds: number,
+  allInputs: BroadcastInput[],
+  registry: MediaSourceRegistry,
+  timeMs: number,
+  nextVisited: Set<string>
+): { frame: HTMLCanvasElement | null; bufferedSec: number; targetSec: number } {
+  const targetSec = Math.max(1, Math.min(DELAY_MAX_SECONDS, Math.round(delaySeconds || 3)));
+  if (typeof document === 'undefined') {
+    return { frame: null, bufferedSec: 0, targetSec };
+  }
+
+  let ring = delayBuffers.get(delayInputId);
+  if (!ring || ring.sourceId !== srcInput.id) {
+    ring = { sourceId: srcInput.id, lastCaptureMs: 0, frames: [] };
+    delayBuffers.set(delayInputId, ring);
+  }
+
+  const maxFrames = Math.ceil(((targetSec + 1.5) * 1000) / DELAY_CAPTURE_INTERVAL_MS);
+  if (timeMs - ring.lastCaptureMs >= DELAY_CAPTURE_INTERVAL_MS || ring.frames.length === 0) {
+    ring.lastCaptureMs = timeMs;
+    let frameCanvas: HTMLCanvasElement;
+    if (ring.frames.length >= maxFrames) {
+      const recycled = ring.frames.shift()!;
+      frameCanvas = recycled.canvas;
+    } else {
+      frameCanvas = document.createElement('canvas');
+      frameCanvas.width = 640;
+      frameCanvas.height = 360;
+    }
+    const fctx = frameCanvas.getContext('2d');
+    if (fctx) {
+      fctx.fillStyle = '#020617';
+      fctx.fillRect(0, 0, frameCanvas.width, frameCanvas.height);
+      renderInputToContext(
+        fctx,
+        frameCanvas.width,
+        frameCanvas.height,
+        srcInput,
+        allInputs,
+        registry,
+        timeMs,
+        nextVisited
+      );
+    }
+    ring.frames.push({ ts: timeMs, canvas: frameCanvas });
+  }
+
+  const targetTs = timeMs - targetSec * 1000;
+  let chosen: DelayRingEntry | null = null;
+  for (let i = ring.frames.length - 1; i >= 0; i--) {
+    if (ring.frames[i].ts <= targetTs) {
+      chosen = ring.frames[i];
+      break;
+    }
+  }
+  const oldestTs = ring.frames[0]?.ts ?? timeMs;
+  const bufferedSec = Math.max(0, (timeMs - oldestTs) / 1000);
+  if (!chosen && ring.frames.length > 0) {
+    chosen = ring.frames[0];
+  }
+  return { frame: chosen ? chosen.canvas : null, bufferedSec, targetSec };
+}
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
@@ -151,36 +350,48 @@ function drawBroadcastClock(ctx: CanvasRenderingContext2D, w: number, h: number,
   ctx.fillText(`FRAME .${ms} · MASTER SYNC`, cx, cy + h * 0.11);
 }
 
-function drawNdiSimFeed(ctx: CanvasRenderingContext2D, w: number, h: number, timeMs: number, label: string) {
+function drawNdiLiveOrWaitingFeed(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  timeMs: number,
+  label: string,
+  channelName?: string
+) {
+  const liveFrame = ndiInputReceiver.getLatestFrame(channelName || label);
+  if (liveFrame && liveFrame.complete && liveFrame.naturalWidth > 0) {
+    const srcAspect = liveFrame.naturalWidth / liveFrame.naturalHeight;
+    const dstAspect = w / Math.max(1, h);
+    let dw = w;
+    let dh = h;
+    let dx = 0;
+    let dy = 0;
+    if (srcAspect > dstAspect) {
+      dw = w;
+      dh = w / srcAspect;
+      dy = (h - dh) / 2;
+    } else {
+      dh = h;
+      dw = h * srcAspect;
+      dx = (w - dw) / 2;
+    }
+    ctx.fillStyle = '#020617';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(liveFrame, dx, dy, dw, dh);
+    return;
+  }
+
   const grad = ctx.createLinearGradient(0, 0, w, h);
   grad.addColorStop(0, '#091526');
-  grad.addColorStop(0.5, '#312E81');
+  grad.addColorStop(0.5, '#172554');
   grad.addColorStop(1, '#09111E');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Moving perspective data horizon
-  ctx.strokeStyle = 'rgba(14, 165, 233, 0.25)';
-  ctx.lineWidth = Math.max(1, w * 0.0018);
-  const t = timeMs * 0.0015;
-  for (let i = 0; i < 6; i++) {
-    ctx.beginPath();
-    for (let x = 0; x <= w; x += w / 28) {
-      const y =
-        h * 0.55 +
-        Math.sin(x * 0.012 + t + i * 0.7) * (h * 0.09) +
-        Math.cos(x * 0.006 - t * 0.8) * (h * 0.05) +
-        (i - 2.5) * (h * 0.035);
-      if (x === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-
-  // Framing reticle
+  const pulse = 0.25 + 0.2 * Math.sin(timeMs * 0.004);
   const pad = Math.min(w, h) * 0.07;
   const corner = Math.min(w, h) * 0.08;
-  ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+  ctx.strokeStyle = `rgba(56, 189, 248, ${pulse + 0.3})`;
   ctx.lineWidth = Math.max(1.5, w * 0.0025);
   const corners = [
     [pad, pad, 1, 1],
@@ -197,14 +408,21 @@ function drawNdiSimFeed(ctx: CanvasRenderingContext2D, w: number, h: number, tim
   }
 
   ctx.fillStyle = '#F8FAFC';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  ctx.font = `700 ${Math.round(h * 0.045)}px "Inter", sans-serif`;
-  ctx.fillText(label || 'NDI / SRT REMOTE FEED', pad * 1.4, pad * 1.35);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${Math.round(h * 0.048)}px "Inter", sans-serif`;
+  ctx.fillText(`NDI RECEIVER · ${channelName || label || 'ANY CHANNEL'}`, w / 2, h * 0.45);
 
   ctx.fillStyle = '#38BDF8';
-  ctx.font = `700 ${Math.round(h * 0.03)}px "Inter", sans-serif`;
-  ctx.fillText('1920x1080 · 60fps · SRT LOW LATENCY', pad * 1.4, pad * 1.35 + h * 0.065);
+  ctx.font = `700 ${Math.round(h * 0.032)}px "Inter", sans-serif`;
+  const count = ndiInputReceiver.getDiscoveredChannels().length;
+  ctx.fillText(
+    count > 0
+      ? `${count} NDI channel${count === 1 ? '' : 's'} detected — select in Inspector`
+      : 'Listening for live NDI / LAN stream on /ws/ndi…',
+    w / 2,
+    h * 0.56
+  );
 }
 
 export function drawTitleGraphic(
@@ -430,7 +648,15 @@ function drawBaseInputSource(
         // 2. Render text / CEA-608 CC / native HTML5 subtitle cues in any language
         const activeSub = getActiveSubtitleCueText(vid, registry.subtitles?.get(input.id));
         if (activeSub) {
-          drawBroadcastVideoSubtitle(ctx, w, h, activeSub);
+          const mergedStyle: SubtitleStyleConfig = {
+            sizeScale: 1,
+            bottomOffsetPct: 8,
+            shadowStrength: 1.2,
+            textColor: '#FFFFFF',
+            ...(registry.globalSubtitleStyle || {}),
+            ...(input.subtitleStyle || {}),
+          };
+          drawBroadcastVideoSubtitle(ctx, w, h, activeSub, mergedStyle);
         }
       }
       return;
@@ -526,7 +752,7 @@ function drawBaseInputSource(
   }
 
   if (input.type === 'ndi_sim') {
-    drawNdiSimFeed(ctx, w, h, timeMs, input.name);
+    drawNdiLiveOrWaitingFeed(ctx, w, h, timeMs, input.name, input.ndiChannelName);
     return;
   }
 
@@ -542,6 +768,11 @@ function drawBaseInputSource(
 
   if (input.type === 'songs' && input.songsDisplay) {
     renderSongsOverlayToContext(ctx, w, h, input.songsDisplay, 1);
+    return;
+  }
+
+  if (input.type === 'teleprompter') {
+    renderTeleprompterToContext(ctx, w, h, input.teleprompterDisplay);
     return;
   }
 
@@ -567,18 +798,86 @@ function drawBaseInputSource(
     const nextVisited = new Set(visitedIds);
     nextVisited.add(input.id);
     if (srcInput && !nextVisited.has(srcInput.id)) {
-      renderInputToContext(ctx, w, h, srcInput, allInputs, registry, timeMs, nextVisited);
+      const delayed = captureAndReadDelayFrame(
+        input.id,
+        srcInput,
+        input.delaySeconds ?? 3,
+        allInputs,
+        registry,
+        timeMs,
+        nextVisited
+      );
+      if (delayed.frame) {
+        ctx.drawImage(delayed.frame, 0, 0, w, h);
+      } else {
+        ctx.fillStyle = '#0F172A';
+        ctx.fillRect(0, 0, w, h);
+      }
+      const isWarming = delayed.bufferedSec < delayed.targetSec - 0.15;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+      ctx.fillRect(w * 0.03, h * 0.05, w * (isWarming ? 0.34 : 0.24), h * 0.085);
+      ctx.fillStyle = isWarming ? '#38BDF8' : '#FACC15';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${Math.round(h * 0.036)}px "Inter", sans-serif`;
+      ctx.fillText(
+        isWarming
+          ? `DELAY BUFFER ${delayed.bufferedSec.toFixed(1)}s / ${delayed.targetSec}s`
+          : `DELAY -${delayed.targetSec}.0s`,
+        w * 0.045,
+        h * 0.092
+      );
     } else {
       ctx.fillStyle = '#161B33';
       ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#FACC15';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${Math.round(h * 0.044)}px "Inter", sans-serif`;
+      ctx.fillText(`VIDEO DELAY · SELECT SOURCE`, w / 2, h / 2);
     }
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-    ctx.fillRect(w * 0.04, h * 0.06, w * 0.28, h * 0.1);
-    ctx.fillStyle = '#FACC15';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `700 ${Math.round(h * 0.04)}px "Inter", sans-serif`;
-    ctx.fillText(`DELAY · ${input.delaySeconds ?? 3}s`, w * 0.18, h * 0.11);
+    return;
+  }
+
+  if (input.type === 'telestrator') {
+    if (!registry.isOverlayPass) {
+      ctx.fillStyle = '#090D16';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+      ctx.lineWidth = 1;
+      const gxStep = Math.max(24, w / 16);
+      const gyStep = Math.max(24, h / 9);
+      for (let gx = gxStep; gx < w; gx += gxStep) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, h);
+        ctx.stroke();
+      }
+      for (let gy = gyStep; gy < h; gy += gyStep) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(w, gy);
+        ctx.stroke();
+      }
+    }
+
+    const strokes = input.telestratorStrokes || [];
+    const nowWallMs = Date.now();
+    const visibleStrokes = strokes.filter(
+      (s) => !s.fadeAfterMs || !s.createdAt || nowWallMs - s.createdAt < s.fadeAfterMs
+    );
+    if (visibleStrokes.length > 0) {
+      renderTelestratorStrokes(ctx, w, h, visibleStrokes, nowWallMs);
+    } else if (!registry.isOverlayPass) {
+      ctx.fillStyle = '#94A3B8';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${Math.round(h * 0.044)}px "Inter", sans-serif`;
+      ctx.fillText('TELESTRATOR · DRAW ON PREVIEW OR /telestrator', w / 2, h * 0.48);
+      ctx.fillStyle = '#64748B';
+      ctx.font = `700 ${Math.round(h * 0.03)}px "Inter", sans-serif`;
+      ctx.fillText('Assign to Overlay 1–8 for transparent live annotations', w / 2, h * 0.57);
+    }
     return;
   }
 
@@ -586,40 +885,30 @@ function drawBaseInputSource(
     input.type === 'replay' ||
     input.type === 'browser' ||
     input.type === 'videocall' ||
-    input.type === 'zoom' ||
-    input.type === 'telestrator'
+    input.type === 'zoom'
   ) {
-    ctx.fillStyle = '#161B33';
+    ctx.fillStyle = '#0F172A';
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
     ctx.lineWidth = Math.max(1.5, h * 0.004);
     ctx.strokeRect(w * 0.06, h * 0.08, w * 0.88, h * 0.84);
 
-    if (input.type === 'telestrator') {
-      ctx.strokeStyle = '#FACC15';
-      ctx.lineWidth = Math.max(2, h * 0.008);
-      ctx.beginPath();
-      ctx.ellipse(w * 0.5, h * 0.54, w * 0.22, h * 0.16, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
     const badgeMap: Record<string, string> = {
       replay: 'INSTANT REPLAY CHANNEL',
-      browser: 'WEB BROWSER SOURCE',
+      browser: 'LIVE WEB BROWSER SOURCE',
       videocall: 'VIDEO CALL GUEST',
       zoom: 'ZOOM PARTICIPANT',
-      telestrator: 'TELESTRATOR CANVAS',
     };
 
     ctx.fillStyle = '#38BDF8';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `700 ${Math.round(h * 0.052)}px "Inter", sans-serif`;
-    ctx.fillText(`${badgeMap[input.type]} · ${input.name}`, w / 2, h * 0.45);
+    ctx.font = `700 ${Math.round(h * 0.05)}px "Inter", sans-serif`;
+    ctx.fillText(`${badgeMap[input.type]} · ${input.name}`, w / 2, h * 0.44);
     const sub = input.sourceUrl || input.callLabel || 'Ready in Switcher';
     ctx.fillStyle = '#CBD5E1';
-    ctx.font = `700 ${Math.round(h * 0.036)}px "Inter", sans-serif`;
-    ctx.fillText(sub.slice(0, 52), w / 2, h * 0.57);
+    ctx.font = `700 ${Math.round(h * 0.034)}px "Inter", sans-serif`;
+    ctx.fillText(sub.slice(0, 56), w / 2, h * 0.56);
     return;
   }
 
@@ -687,16 +976,22 @@ function drawBroadcastVideoSubtitle(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  rawText: string
+  rawText: string,
+  style?: SubtitleStyleConfig
 ) {
   if (!rawText || w < 140 || h < 80) return;
 
-  const fontSize = Math.max(11, Math.round(h * 0.044));
+  const sizeScale = Math.max(0.65, Math.min(1.6, style?.sizeScale ?? 1.0));
+  const bottomOffsetPct = Math.max(2, Math.min(25, style?.bottomOffsetPct ?? 5.5));
+  const shadowStrength = Math.max(0.2, Math.min(2.0, style?.shadowStrength ?? 1.0));
+  const textColor = style?.textColor || '#FFFFFF';
+
+  const fontSize = Math.max(11, Math.round(h * 0.044 * sizeScale));
   const lineHeight = Math.round(fontSize * 1.28);
   const maxTextWidth = w * 0.84;
 
   ctx.save();
-  ctx.font = `700 ${fontSize}px "Open Sans", "Noto Sans", "Segoe UI", system-ui, sans-serif`;
+  ctx.font = `700 ${fontSize}px "Inter", "Noto Sans", "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   try {
@@ -758,36 +1053,33 @@ function drawBroadcastVideoSubtitle(
     return;
   }
 
-  let widest = 0;
-  for (const l of lines) {
-    widest = Math.max(widest, ctx.measureText(l).width);
-  }
+  const totalTextHeight = lines.length * lineHeight;
+  const bottomMargin = Math.max(10, Math.round(h * (bottomOffsetPct / 100)));
+  const startY = h - bottomMargin - totalTextHeight;
 
-  const padX = Math.round(fontSize * 0.65);
-  const padY = Math.round(fontSize * 0.34);
-  const boxW = Math.min(w * 0.92, widest + padX * 2);
-  const boxH = lines.length * lineHeight + padY * 2;
-  const boxX = (w - boxW) / 2;
-  const bottomMargin = Math.max(10, Math.round(h * 0.055));
-  const boxY = h - bottomMargin - boxH;
-  const radius = Math.max(4, Math.round(fontSize * 0.22));
-
-  // Translucent dark caption scrim for high contrast on any video frame
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.74)';
-  ctx.beginPath();
-  ctx.roundRect(boxX, boxY, boxW, boxH, radius);
-  ctx.fill();
-
-  ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.1));
-  ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
-  ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.16));
-  ctx.shadowOffsetY = 1;
+  // Clean shadow-only broadcast subtitles (no background box) using standard Canvas 2D
+  // APIs so rendering looks identical across web and Electron Windows, macOS, and Linux builds.
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
 
   for (let i = 0; i < lines.length; i++) {
-    const ty = boxY + padY + lineHeight * (i + 0.5);
+    const ty = startY + lineHeight * (i + 0.5);
+
+    // Pass 1: Soft wide drop shadow + crisp dark edge for legibility on any bright or dark scene
+    ctx.shadowColor = `rgba(0, 0, 0, ${Math.min(1, 0.96 * shadowStrength)})`;
+    ctx.shadowBlur = Math.max(4, Math.round(fontSize * 0.34 * shadowStrength));
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.max(1, Math.round(fontSize * 0.09 * shadowStrength));
+    ctx.lineWidth = Math.max(2, Math.round(fontSize * 0.11 * shadowStrength));
+    ctx.strokeStyle = `rgba(0, 0, 0, ${Math.min(0.95, 0.88 * shadowStrength)})`;
     ctx.strokeText(lines[i], w / 2, ty);
+
+    // Pass 2: Sharp foreground text with tight anchor drop shadow
+    ctx.shadowColor = `rgba(0, 0, 0, ${Math.min(1, 0.92 * shadowStrength)})`;
+    ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.14 * shadowStrength));
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.max(1, Math.round(fontSize * 0.05 * shadowStrength));
+    ctx.fillStyle = textColor;
     ctx.fillText(lines[i], w / 2, ty);
   }
 
@@ -811,10 +1103,10 @@ export function renderInputToContext(
     ? `brightness(${100 + cc.brightness}%) contrast(${100 + cc.contrast}%) saturate(${100 + cc.saturation}%) hue-rotate(${cc.hue}deg)`
     : 'none';
 
-  // If Chroma Key is enabled, process through an offscreen keyer buffer
+  // If Chroma Key is enabled, process through GPU WebGL shader (preferred) or CPU offscreen keyer buffer
   if (input.chromaKey.enabled && keyScratchCanvas && keyScratchCtx) {
-    // Use capped processing resolution for smooth 30-60fps pixel keying
-    const kw = Math.min(480, Math.max(160, Math.round(w)));
+    const useGpu = registry.useGpuChromaKey !== false;
+    const kw = useGpu ? Math.min(1280, Math.max(240, Math.round(w))) : Math.min(480, Math.max(160, Math.round(w)));
     const kh = Math.max(90, Math.round((kw * h) / Math.max(1, w)));
     if (keyScratchCanvas.width !== kw || keyScratchCanvas.height !== kh) {
       keyScratchCanvas.width = kw;
@@ -826,6 +1118,14 @@ export function renderInputToContext(
     keyScratchCtx.filter = filterStr;
     drawBaseInputSource(keyScratchCtx, kw, kh, input, allInputs, registry, timeMs, visitedIds, fitMode);
     keyScratchCtx.restore();
+
+    if (useGpu) {
+      const gpuOut = webglChromaKeyer.process(keyScratchCanvas, kw, kh, input.chromaKey);
+      if (gpuOut) {
+        ctx.drawImage(gpuOut, 0, 0, w, h);
+        return;
+      }
+    }
 
     const imgData = keyScratchCtx.getImageData(0, 0, kw, kh);
     const data = imgData.data;
@@ -1114,7 +1414,15 @@ export function renderOverlaysToContext(
     }
 
     ctx.translate(box.x, box.y);
-    renderInputToContext(ctx, box.w, box.h, input, allInputs, registry, timeMs);
+    renderInputToContext(
+      ctx,
+      box.w,
+      box.h,
+      input,
+      allInputs,
+      { ...registry, isOverlayPass: true },
+      timeMs
+    );
     ctx.restore();
   }
 }
@@ -1301,7 +1609,7 @@ export function renderBibleOverlayToContext(
     let lines: string[] = [];
 
     while (bodyFontPx >= 14) {
-      ctx.font = `600 ${bodyFontPx}px "Inter", sans-serif`;
+      ctx.font = `700 ${bodyFontPx}px "Inter", sans-serif`;
       lines = wrapCanvasText(ctx, `“${scripture.text}”`, maxTextW);
       if (lines.length * bodyFontPx * 1.38 <= maxBodyH) break;
       bodyFontPx -= 2;
@@ -1325,7 +1633,7 @@ export function renderBibleOverlayToContext(
     ctx.textBaseline = 'top';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
     ctx.shadowBlur = 12;
-    ctx.font = `600 ${bodyFontPx}px "Inter", sans-serif`;
+    ctx.font = `700 ${bodyFontPx}px "Inter", sans-serif`;
     lines.forEach((line, idx) => {
       ctx.fillText(line, w / 2, startY + idx * lineH);
     });
@@ -1357,7 +1665,7 @@ export function renderBibleOverlayToContext(
   let lines: string[] = [];
 
   while (bodyFontPx >= 12) {
-    ctx.font = `500 ${bodyFontPx}px "Inter", sans-serif`;
+    ctx.font = `700 ${bodyFontPx}px "Inter", sans-serif`;
     lines = wrapCanvasText(ctx, scripture.text, maxTextW);
     if (lines.length * bodyFontPx * 1.32 <= maxBodyH) break;
     bodyFontPx -= 1.5;
@@ -1433,7 +1741,7 @@ export function renderBibleOverlayToContext(
   // Scripture text lines
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.font = `500 ${bodyFontPx}px "Inter", sans-serif`;
+  ctx.font = `700 ${bodyFontPx}px "Inter", sans-serif`;
   ctx.fillStyle = '#F8FAFC';
   const bodyTop = headerY + headerRowH + 2;
   lines.forEach((line, idx) => {

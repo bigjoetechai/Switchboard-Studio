@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Grid,
   Play,
@@ -18,15 +18,40 @@ import {
   Pipette,
   Sparkles,
   X,
+  PenTool,
+  Highlighter,
+  MoveUpRight,
+  MoveHorizontal,
+  Minus,
+  Circle,
+  Flashlight,
+  Type,
+  Crosshair,
+  Eraser,
+  Undo2,
+  Redo2,
+  Trash2,
+  Globe,
+  PlusSquare,
+  Check,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   BroadcastInput,
   OverlayChannelNumber,
   OverlayChannelState,
   StreamConnectionState,
+  TelestratorStroke,
+  TelestratorTool,
   TransitionType,
   VerticalConfig,
 } from '../types/broadcast';
+import {
+  hitTestTelestratorStroke,
+  isStrokeAlive,
+  renderTelestratorStrokes,
+} from '../engine/telestratorRenderer';
 import { MediaTransportBar } from './MediaTransportBar';
 
 export interface MediaTimeInfo {
@@ -103,6 +128,34 @@ interface MonitorDeckProps {
   outputAspectRatio?: 'Widescreen' | 'Standard' | 'Vertical' | 'Cinema';
   outputResolutionLabel?: string;
   hideCursor?: boolean;
+  onUpdateInput?: (id: string, updater: (inp: BroadcastInput) => BroadcastInput) => void;
+  activeStreamCount?: number;
+  telestratorStrokes?: TelestratorStroke[];
+  telestratorClientCount?: number;
+  telestratorDrawMode?: boolean;
+  onToggleTelestratorDrawMode?: () => void;
+  onTelestratorUpsertStroke?: (stroke: TelestratorStroke) => void;
+  onTelestratorDeleteStroke?: (id: string) => void;
+  onTelestratorUndo?: () => void;
+  onTelestratorRedo?: () => void;
+  onTelestratorClear?: () => void;
+  telestratorCanRedo?: boolean;
+  onAddTelestratorInput?: () => void;
+  hasTelestratorInput?: boolean;
+  onCopyTelestratorUrl?: () => void;
+}
+
+function getSafeBrowserIframeUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 const TRANSITIONS: { id: TransitionType; label: string }[] = [
@@ -127,6 +180,33 @@ function formatTimer(sec: number): string {
   const s = String(sec % 60).padStart(2, '0');
   return `${h}:${m}:${s}`;
 }
+
+type PreviewDrawTool = TelestratorTool | 'eraser';
+
+const PREVIEW_TELESTRATOR_COLORS = [
+  '#FACC15',
+  '#EF4444',
+  '#38BDF8',
+  '#22C55E',
+  '#FFFFFF',
+  '#F97316',
+  '#A855F7',
+  '#EC4899',
+];
+
+const PREVIEW_TELESTRATOR_WIDTHS: { label: string; value: number }[] = [
+  { label: 'S', value: 3 },
+  { label: 'M', value: 5 },
+  { label: 'L', value: 9 },
+  { label: 'XL', value: 14 },
+];
+
+const PREVIEW_TELESTRATOR_FADES: { label: string; ms: number | null }[] = [
+  { label: 'Stay', ms: null },
+  { label: '3s', ms: 3000 },
+  { label: '5s', ms: 5000 },
+  { label: '10s', ms: 10000 },
+];
 
 export const MonitorDeck: React.FC<MonitorDeckProps> = ({
   previewCanvasRef,
@@ -197,6 +277,21 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
   outputAspectRatio = 'Widescreen',
   outputResolutionLabel = '1080p30',
   hideCursor = false,
+  onUpdateInput,
+  activeStreamCount = 1,
+  telestratorStrokes = [],
+  telestratorClientCount = 0,
+  telestratorDrawMode = false,
+  onToggleTelestratorDrawMode,
+  onTelestratorUpsertStroke,
+  onTelestratorDeleteStroke,
+  onTelestratorUndo,
+  onTelestratorRedo,
+  onTelestratorClear,
+  telestratorCanRedo = false,
+  onAddTelestratorInput,
+  hasTelestratorInput = false,
+  onCopyTelestratorUrl,
 }) => {
   const aspectClass =
     outputAspectRatio === 'Standard'
@@ -208,6 +303,110 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
       : 'aspect-video';
   const tbarTrackRef = useRef<HTMLDivElement>(null);
   const [draggingTBar, setDraggingTBar] = useState(false);
+  const previewDrawingRef = useRef<boolean>(false);
+  const activeStrokeRef = useRef<TelestratorStroke | null>(null);
+  const lastEmitAtRef = useRef<number>(0);
+  const telestratorOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [drawTool, setDrawTool] = useState<PreviewDrawTool>('pen');
+  const [drawColor, setDrawColor] = useState<string>('#FACC15');
+  const [drawWidth, setDrawWidth] = useState<number>(5);
+  const [drawGlow, setDrawGlow] = useState<boolean>(true);
+  const [drawFadeMs, setDrawFadeMs] = useState<number | null>(null);
+  const [drawToolbarCollapsed, setDrawToolbarCollapsed] = useState<boolean>(false);
+  const [pendingTextAnchor, setPendingTextAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [pendingTextValue, setPendingTextValue] = useState<string>('');
+  const [copiedTelestratorLink, setCopiedTelestratorLink] = useState<boolean>(false);
+  const [previewTelestratorDismissed, setPreviewTelestratorDismissed] = useState<boolean>(false);
+
+  const isPreviewTelestratorInput = previewInput?.type === 'telestrator';
+
+  // Reset per-input dismissal when switching preview inputs
+  useEffect(() => {
+    setPreviewTelestratorDismissed(false);
+  }, [previewInput?.id]);
+
+  const isDrawOverlayActive =
+    (telestratorDrawMode || (isPreviewTelestratorInput && !previewTelestratorDismissed)) &&
+    !eyedropperActive;
+
+  // Render live telestrator overlay on Preview whenever Preview is not itself a telestrator input
+  useEffect(() => {
+    const canvas = telestratorOverlayCanvasRef.current;
+    if (!canvas) return;
+    if (isPreviewTelestratorInput || !telestratorDrawMode) {
+      const ctx = canvas.getContext('2d');
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
+    let raf = 0;
+    const renderFrame = () => {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const now = Date.now();
+      renderTelestratorStrokes(ctx, canvas.width, canvas.height, telestratorStrokes, now);
+      const hasActiveTimed = telestratorStrokes.some(
+        (s) =>
+          (s.tool === 'laser' || (typeof s.fadeAfterMs === 'number' && s.fadeAfterMs > 0)) &&
+          isStrokeAlive(s, now)
+      );
+      if (hasActiveTimed) {
+        raf = requestAnimationFrame(renderFrame);
+      }
+    };
+    renderFrame();
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [telestratorStrokes, isPreviewTelestratorInput, telestratorDrawMode]);
+
+  const emitStrokeUpsert = (stroke: TelestratorStroke) => {
+    if (onTelestratorUpsertStroke) {
+      onTelestratorUpsertStroke(stroke);
+    } else if (previewInput?.type === 'telestrator' && onUpdateInput) {
+      onUpdateInput(previewInput.id, (c) => {
+        const list = c.telestratorStrokes || [];
+        const idx = list.findIndex((s) => s.id === stroke.id);
+        if (idx >= 0) {
+          const next = [...list];
+          next[idx] = stroke;
+          return { ...c, telestratorStrokes: next };
+        }
+        return { ...c, telestratorStrokes: [...list, stroke] };
+      });
+    }
+  };
+
+  const commitPendingText = () => {
+    if (!pendingTextAnchor) return;
+    const clean = pendingTextValue.trim();
+    if (clean) {
+      const stroke: TelestratorStroke = {
+        id: `pvw-txt-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        color: drawColor,
+        width: drawWidth,
+        tool: 'text',
+        text: clean.slice(0, 80),
+        glow: drawGlow,
+        createdAt: Date.now(),
+        fadeAfterMs: drawFadeMs ?? undefined,
+        points: [pendingTextAnchor],
+        author: 'Studio',
+      };
+      emitStrokeUpsert(stroke);
+    }
+    setPendingTextAnchor(null);
+    setPendingTextValue('');
+  };
+
+  const previewBrowserUrl =
+    previewInput?.type === 'browser' ? getSafeBrowserIframeUrl(previewInput.sourceUrl) : null;
+  const programBrowserUrl =
+    programInput?.type === 'browser' && !ftbActive
+      ? getSafeBrowserIframeUrl(programInput.sourceUrl)
+      : null;
 
   React.useEffect(() => {
     if (!eyedropperActive || !onCancelEyedropper) return;
@@ -263,6 +462,44 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {onToggleTelestratorDrawMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isPreviewTelestratorInput && !telestratorDrawMode) {
+                    setPreviewTelestratorDismissed((d) => !d);
+                  } else {
+                    if (isPreviewTelestratorInput && telestratorDrawMode) {
+                      setPreviewTelestratorDismissed(true);
+                    } else {
+                      setPreviewTelestratorDismissed(false);
+                    }
+                    onToggleTelestratorDrawMode();
+                  }
+                }}
+                aria-pressed={isDrawOverlayActive}
+                title="Draw Telestrator Annotations on Preview"
+                className={`px-1.5 py-0.5 rounded text-[10px] border flex items-center gap-1 transition-all duration-150 ${
+                  isDrawOverlayActive
+                    ? 'bg-amber-500/85 hover:bg-amber-500 text-zinc-950 font-semibold border-amber-300/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_2px_8px_rgba(245,158,11,0.35)]'
+                    : 'bg-zinc-950/60 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 text-zinc-100 hover:text-white border-white/15'
+                }`}
+              >
+                <PenTool className="w-3 h-3" />
+                <span>Draw</span>
+                {telestratorClientCount > 0 && (
+                  <span
+                    className={`px-1 rounded text-[9px] font-mono-tabular ${
+                      isDrawOverlayActive
+                        ? 'bg-zinc-950/25 text-zinc-950'
+                        : 'bg-emerald-500/25 text-emerald-300'
+                    }`}
+                  >
+                    {telestratorClientCount}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleGuides}
@@ -312,6 +549,381 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                 height={540}
                 className="w-full h-full block"
               />
+            {previewBrowserUrl && (
+              <iframe
+                src={previewBrowserUrl}
+                title={previewInput?.name || 'Browser Preview'}
+                sandbox="allow-scripts allow-same-origin"
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full border-0 bg-white"
+              />
+            )}
+            {!isPreviewTelestratorInput && telestratorDrawMode && (
+              <canvas
+                ref={telestratorOverlayCanvasRef}
+                width={960}
+                height={540}
+                className="absolute inset-0 w-full h-full pointer-events-none"
+              />
+            )}
+            {isDrawOverlayActive && (
+              <div
+                onPointerDown={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                  const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+
+                  if (drawTool === 'text') {
+                    setPendingTextAnchor({ x: nx, y: ny });
+                    setPendingTextValue('');
+                    return;
+                  }
+
+                  if (drawTool === 'eraser') {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    previewDrawingRef.current = true;
+                    const hitId = hitTestTelestratorStroke(telestratorStrokes, nx, ny, 0.03);
+                    if (hitId && onTelestratorDeleteStroke) {
+                      onTelestratorDeleteStroke(hitId);
+                    }
+                    return;
+                  }
+
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  previewDrawingRef.current = true;
+                  const now = Date.now();
+                  const isShape =
+                    drawTool === 'line' ||
+                    drawTool === 'arrow' ||
+                    drawTool === 'double_arrow' ||
+                    drawTool === 'rect' ||
+                    drawTool === 'circle' ||
+                    drawTool === 'spotlight';
+                  const stroke: TelestratorStroke = {
+                    id: `pvw-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                    color: drawColor,
+                    width: drawWidth,
+                    tool: drawTool,
+                    glow: drawTool === 'laser' ? true : drawGlow,
+                    createdAt: now,
+                    fadeAfterMs: drawTool === 'laser' ? 1800 : drawFadeMs ?? undefined,
+                    points: isShape
+                      ? [
+                          { x: nx, y: ny },
+                          { x: nx, y: ny },
+                        ]
+                      : [{ x: nx, y: ny }],
+                    author: 'Studio',
+                  };
+                  activeStrokeRef.current = stroke;
+                  lastEmitAtRef.current = now;
+                  emitStrokeUpsert(stroke);
+                }}
+                onPointerMove={(e) => {
+                  if (!previewDrawingRef.current) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                  const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+
+                  if (drawTool === 'eraser') {
+                    const hitId = hitTestTelestratorStroke(telestratorStrokes, nx, ny, 0.03);
+                    if (hitId && onTelestratorDeleteStroke) {
+                      onTelestratorDeleteStroke(hitId);
+                    }
+                    return;
+                  }
+
+                  const cur = activeStrokeRef.current;
+                  if (!cur) return;
+                  const isShape =
+                    cur.tool === 'line' ||
+                    cur.tool === 'arrow' ||
+                    cur.tool === 'double_arrow' ||
+                    cur.tool === 'rect' ||
+                    cur.tool === 'circle' ||
+                    cur.tool === 'spotlight';
+                  const updated: TelestratorStroke = isShape
+                    ? { ...cur, points: [cur.points[0], { x: nx, y: ny }] }
+                    : { ...cur, points: [...cur.points, { x: nx, y: ny }] };
+                  activeStrokeRef.current = updated;
+                  const now = Date.now();
+                  if (now - lastEmitAtRef.current >= 22) {
+                    lastEmitAtRef.current = now;
+                    emitStrokeUpsert(updated);
+                  }
+                }}
+                onPointerUp={() => {
+                  if (activeStrokeRef.current) {
+                    emitStrokeUpsert(activeStrokeRef.current);
+                    activeStrokeRef.current = null;
+                  }
+                  previewDrawingRef.current = false;
+                }}
+                onPointerCancel={() => {
+                  activeStrokeRef.current = null;
+                  previewDrawingRef.current = false;
+                }}
+                className={`absolute inset-0 touch-none ${
+                  drawTool === 'eraser' ? 'cursor-cell' : drawTool === 'text' ? 'cursor-text' : 'cursor-crosshair'
+                }`}
+                title="Telestrator Draw-on-Preview Active"
+              >
+                {/* Inline Broadcast Text Callout Input */}
+                {pendingTextAnchor && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    style={{
+                      left: `${Math.min(72, Math.max(4, pendingTextAnchor.x * 100))}%`,
+                      top: `${Math.min(78, Math.max(8, pendingTextAnchor.y * 100))}%`,
+                    }}
+                    className="absolute z-20 flex items-center gap-1 bg-zinc-950/95 border border-amber-400/70 rounded px-1.5 py-1 shadow-xl"
+                  >
+                    <input
+                      type="text"
+                      autoFocus
+                      maxLength={80}
+                      value={pendingTextValue}
+                      onChange={(e) => setPendingTextValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitPendingText();
+                        } else if (e.key === 'Escape') {
+                          setPendingTextAnchor(null);
+                          setPendingTextValue('');
+                        }
+                      }}
+                      placeholder="Callout label..."
+                      className="w-36 bg-transparent text-[11px] text-white focus:outline-none placeholder:text-zinc-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={commitPendingText}
+                      className="px-1.5 py-0.5 text-[9.5px] bg-amber-500 text-zinc-950 font-semibold rounded hover:bg-amber-400"
+                    >
+                      Add
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingTextAnchor(null);
+                        setPendingTextValue('');
+                      }}
+                      className="p-0.5 text-zinc-400 hover:text-white"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Compact Floating Broadcast Telestrator Toolbar */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute bottom-1.5 left-1.5 right-1.5 z-10 flex flex-col gap-1 bg-zinc-950/90 backdrop-blur-md border border-white/15 rounded-md p-1 shadow-[0_8px_24px_rgba(0,0,0,0.85)]"
+                >
+                  {/* Row 1: Drawing Tools + Quick Actions */}
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <div className="flex flex-wrap items-center gap-0.5">
+                      {(
+                        [
+                          { id: 'pen', label: 'Pen', Icon: PenTool },
+                          { id: 'highlighter', label: 'Highlighter', Icon: Highlighter },
+                          { id: 'arrow', label: 'Arrow', Icon: MoveUpRight },
+                          { id: 'double_arrow', label: 'Double Arrow', Icon: MoveHorizontal },
+                          { id: 'line', label: 'Line', Icon: Minus },
+                          { id: 'rect', label: 'Box', Icon: Square },
+                          { id: 'circle', label: 'Circle / Ring', Icon: Circle },
+                          { id: 'spotlight', label: 'Spotlight', Icon: Flashlight },
+                          { id: 'text', label: 'Text Callout', Icon: Type },
+                          { id: 'laser', label: 'Laser Pointer', Icon: Crosshair },
+                          { id: 'eraser', label: 'Eraser', Icon: Eraser },
+                        ] as const
+                      ).map(({ id, label, Icon }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setDrawTool(id)}
+                          title={label}
+                          aria-label={label}
+                          className={`p-1 rounded border transition-colors ${
+                            drawTool === id
+                              ? 'bg-amber-500 text-zinc-950 border-amber-300 shadow'
+                              : 'bg-zinc-900/90 text-zinc-200 hover:text-white border-white/10 hover:border-white/25'
+                          }`}
+                        >
+                          <Icon className="w-3 h-3" />
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onTelestratorUndo?.()}
+                        disabled={telestratorStrokes.length === 0}
+                        title="Undo Last Stroke"
+                        className="p-1 rounded bg-zinc-900/90 text-zinc-200 hover:text-white disabled:opacity-35 border border-white/10"
+                      >
+                        <Undo2 className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onTelestratorRedo?.()}
+                        disabled={!telestratorCanRedo}
+                        title="Redo Stroke"
+                        className="p-1 rounded bg-zinc-900/90 text-zinc-200 hover:text-white disabled:opacity-35 border border-white/10"
+                      >
+                        <Redo2 className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onTelestratorClear?.()}
+                        disabled={telestratorStrokes.length === 0}
+                        title="Clear All Telestrator Drawings"
+                        className="p-1 rounded bg-rose-950/90 text-rose-200 hover:text-white hover:bg-rose-700 disabled:opacity-35 border border-rose-500/40"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDrawToolbarCollapsed((c) => !c)}
+                        title={drawToolbarCollapsed ? 'Show Colors & Remote Options' : 'Compact Toolbar'}
+                        className="p-1 rounded bg-zinc-900/90 text-zinc-300 hover:text-white border border-white/10"
+                      >
+                        {drawToolbarCollapsed ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Row 2: Colors, Size, Glow, Auto-Fade, Browser Control & Add as Input */}
+                  {!drawToolbarCollapsed && (
+                    <div className="flex flex-wrap items-center justify-between gap-1 pt-1 border-t border-white/10">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <div className="flex items-center gap-0.5">
+                          {PREVIEW_TELESTRATOR_COLORS.map((hex) => (
+                            <button
+                              key={hex}
+                              type="button"
+                              onClick={() => setDrawColor(hex)}
+                              style={{ backgroundColor: hex }}
+                              title={`Color ${hex}`}
+                              className={`w-3.5 h-3.5 rounded-sm transition-transform ${
+                                drawColor.toLowerCase() === hex.toLowerCase()
+                                  ? 'ring-2 ring-white scale-110'
+                                  : 'ring-1 ring-white/25 hover:scale-105'
+                              }`}
+                            />
+                          ))}
+                          <label
+                            title="Custom Telestrator Color"
+                            className="w-3.5 h-3.5 rounded-sm border border-white/30 overflow-hidden cursor-pointer flex items-center justify-center bg-zinc-900"
+                          >
+                            <input
+                              type="color"
+                              value={drawColor}
+                              onChange={(e) => setDrawColor(e.target.value)}
+                              className="w-6 h-6 -m-1 cursor-pointer border-0 p-0 bg-transparent"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="flex items-center gap-0.5 border-l border-white/10 pl-1">
+                          {PREVIEW_TELESTRATOR_WIDTHS.map((w) => (
+                            <button
+                              key={w.label}
+                              type="button"
+                              onClick={() => setDrawWidth(w.value)}
+                              title={`Stroke width ${w.label}`}
+                              className={`px-1 py-0.5 text-[8.5px] font-mono-tabular rounded border ${
+                                drawWidth === w.value
+                                  ? 'bg-studio-sec text-white border-studio-pri/70'
+                                  : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                              }`}
+                            >
+                              {w.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setDrawGlow((g) => !g)}
+                          title="Toggle Broadcast Neon Glow"
+                          className={`px-1.5 py-0.5 text-[8.5px] rounded border ${
+                            drawGlow
+                              ? 'bg-amber-500/25 text-amber-200 border-amber-400/50'
+                              : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                          }`}
+                        >
+                          Glow
+                        </button>
+
+                        <div className="flex items-center gap-0.5 border-l border-white/10 pl-1">
+                          {PREVIEW_TELESTRATOR_FADES.map((f) => (
+                            <button
+                              key={f.label}
+                              type="button"
+                              onClick={() => setDrawFadeMs(f.ms)}
+                              title={f.ms ? `Auto-fade after ${f.label}` : 'Keep strokes on screen'}
+                              className={`px-1 py-0.5 text-[8.5px] font-mono-tabular rounded border ${
+                                drawFadeMs === f.ms
+                                  ? 'bg-studio-sec text-white border-studio-pri/70'
+                                  : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                              }`}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        {onCopyTelestratorUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onCopyTelestratorUrl();
+                              setCopiedTelestratorLink(true);
+                              window.setTimeout(() => setCopiedTelestratorLink(false), 1800);
+                            }}
+                            title="Copy Browser Control View link (/telestrator) for other users"
+                            className="px-1.5 py-0.5 text-[9px] rounded border bg-zinc-900 hover:bg-studio-sec/80 text-zinc-100 border-white/15 hover:border-studio-pri/60 flex items-center gap-1 transition-colors"
+                          >
+                            {copiedTelestratorLink ? (
+                              <Check className="w-2.5 h-2.5 text-emerald-400" />
+                            ) : (
+                              <Globe className="w-2.5 h-2.5 text-sky-400" />
+                            )}
+                            <span>
+                              {copiedTelestratorLink
+                                ? 'Copied URL'
+                                : telestratorClientCount > 0
+                                ? `Browser (${telestratorClientCount})`
+                                : 'Browser Control'}
+                            </span>
+                          </button>
+                        )}
+                        {onAddTelestratorInput && (
+                          <button
+                            type="button"
+                            onClick={onAddTelestratorInput}
+                            title="Add Telestrator as an Input card in the Input Rack"
+                            className="px-1.5 py-0.5 text-[9px] rounded border bg-studio-sec/85 hover:bg-studio-sec-hover text-white border-studio-pri/60 flex items-center gap-1 transition-colors"
+                          >
+                            <PlusSquare className="w-2.5 h-2.5" />
+                            <span>{hasTelestratorInput ? 'Select Input' : 'Add as Input'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
             {previewInput?.chromaKey.enabled && (
               <div className="absolute top-2 left-2 px-1.5 py-0.5 text-[9px] font-mono-tabular bg-zinc-950/85 backdrop-blur-sm text-emerald-400 border border-emerald-500/40 rounded pointer-events-none">
                 CHROMA KEY ON
@@ -546,8 +1158,26 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           </button>
         </div>
 
+        {/* Recording Time (displayed between FTB and Production Time while recording) */}
+        {isRecording && (
+          <div
+            title="Recording Time"
+            className="my-auto px-2 py-1 bg-red-950/55 border border-red-500/45 rounded-md shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] flex items-center justify-center gap-1.5 font-mono-tabular"
+          >
+            <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0 shadow-[0_0_8px_rgba(239,68,68,0.85)]" />
+            <span className="text-[11px] leading-tight tracking-wider text-red-400">REC</span>
+            <span className="text-[12.5px] leading-tight tracking-wider text-red-200">
+              {formatTimer(recordingSeconds)}
+            </span>
+          </div>
+        )}
+
         {/* Centered Production & System Clocks (Production Timer -> System Time -> Compact START button below System Time) */}
-        <div className="mt-auto px-2 py-1.5 bg-studio-bg/95 border border-white/[0.07] rounded-md shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)] flex flex-col items-center justify-center text-center gap-0.5 font-mono-tabular">
+        <div
+          className={`${
+            isRecording ? '' : 'mt-auto'
+          } px-2 py-1.5 bg-studio-bg/95 border border-white/[0.07] rounded-md shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)] flex flex-col items-center justify-center text-center gap-0.5 font-mono-tabular`}
+        >
           <button
             type="button"
             onClick={onResetProductionTime}
@@ -651,6 +1281,15 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                 height={540}
                 className="w-full h-full block"
               />
+              {programBrowserUrl && (
+                <iframe
+                  src={programBrowserUrl}
+                  title={programInput?.name || 'Browser Program'}
+                  sandbox="allow-scripts allow-same-origin"
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full border-0 bg-white pointer-events-none"
+                />
+              )}
             </div>
           </div>
 
@@ -699,7 +1338,10 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
               <span className="text-amber-400">CONNECTING...</span>
             )}
             {isStreaming && mainStreamState !== 'connecting' && (
-              <span className="text-red-400">ON AIR · LIVE {formatTimer(streamSeconds)}</span>
+              <span className="text-red-400">
+                ON AIR{activeStreamCount > 1 ? ` (${activeStreamCount} DEST)` : ''} · LIVE{' '}
+                {formatTimer(streamSeconds)}
+              </span>
             )}
             {mainStreamState === 'error' && !isStreaming && (
               <span className="text-rose-400">STREAM ERROR</span>

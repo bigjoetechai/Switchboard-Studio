@@ -29,6 +29,8 @@ import {
   Copy,
   Check,
   Wifi,
+  Download,
+  Monitor,
 } from 'lucide-react';
 import {
   AudioBusId,
@@ -36,6 +38,10 @@ import {
   AudioBusState,
   AudioMasterSettings,
   BroadcastInput,
+  DesktopCaptureSource,
+  DesktopDisplayInfo,
+  MidiActionType,
+  MidiMapping,
   RecordConfig,
   RecordingFormat,
   RecordingResolution,
@@ -56,6 +62,7 @@ import {
   VerticalPlatform,
   VideoResolution,
 } from '../types/broadcast';
+import { studioMidiEngine } from '../engine/midiEngine';
 import {
   DEFAULT_AUDIO_BUSES,
   INITIAL_STUDIO_PREFERENCES,
@@ -763,6 +770,11 @@ interface StudioSettingsModalProps {
   onResetStudio: () => void;
   remoteClientsCount?: number;
   ndiSrtStatus?: NdiSrtRuntimeStatus;
+  onExportShowFile?: () => void;
+  onImportShowFile?: (jsonText: string) => void;
+  desktopDisplays?: DesktopDisplayInfo[];
+  audioOutputDevices?: Array<{ deviceId: string; label: string }>;
+  onRefreshAudioDevices?: () => void;
 }
 
 export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
@@ -811,6 +823,11 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   onResetStudio,
   remoteClientsCount = 0,
   ndiSrtStatus = INITIAL_NDI_SRT_STATUS,
+  onExportShowFile,
+  onImportShowFile,
+  desktopDisplays = [],
+  audioOutputDevices = [],
+  onRefreshAudioDevices,
 }) => {
   const [tab, setTab] = useState<StudioSettingsTab>(initialTab);
   const [presetName, setPresetName] = useState('Main Show Layout');
@@ -818,11 +835,36 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   const [copiedRemoteUrl, setCopiedRemoteUrl] = useState(false);
   const [copiedNdiUrl, setCopiedNdiUrl] = useState(false);
   const [copiedSrtUrl, setCopiedSrtUrl] = useState(false);
+  const [midiLearningAction, setMidiLearningAction] = useState<MidiActionType | null>(null);
+  const [midiDeviceNames, setMidiDeviceNames] = useState<string[]>([]);
+  const [lanInfo, setLanInfo] = useState<{
+    lanEnabled: boolean;
+    lanUrl: string;
+    restartRequired: boolean;
+  } | null>(null);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const importShowInputRef = useRef<HTMLInputElement | null>(null);
 
   const patchPrefs = (patch: Partial<StudioPreferences>) => {
     onUpdatePreferences?.(patch);
   };
+
+  useEffect(() => {
+    if (!open) return;
+    setMidiDeviceNames(studioMidiEngine.getDevices().map((d) => d.name));
+    if (typeof window !== 'undefined' && window.switchboardDesktop?.getLanConfig) {
+      void window.switchboardDesktop
+        .getLanConfig()
+        .then((cfg) =>
+          setLanInfo({
+            lanEnabled: Boolean(cfg.enabled),
+            lanUrl: cfg.lanUrl || window.location.origin,
+            restartRequired: false,
+          })
+        )
+        .catch(() => {});
+    }
+  }, [open, tab]);
 
   useEffect(() => {
     if (open) {
@@ -1090,9 +1132,23 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       onChange={(e) => patchPrefs({ fullscreenDisplay: e.target.value })}
                       className={selectClass}
                     >
-                      <option value="Display 1">1 (Primary Monitor)</option>
-                      <option value="Display 2">2 (Secondary Output)</option>
-                      <option value="Display 3">3 (Stage / Projector)</option>
+                      {desktopDisplays.length > 0 ? (
+                        desktopDisplays.map((d, idx) => {
+                          const displayNum = (d.index ?? idx) + 1;
+                          return (
+                            <option key={d.id} value={`Display ${displayNum}`}>
+                              {displayNum} · {d.label} ({d.bounds.width}×{d.bounds.height}
+                              {d.primary ? ', Primary' : ''})
+                            </option>
+                          );
+                        })
+                      ) : (
+                        <>
+                          <option value="Display 1">1 (Primary Monitor)</option>
+                          <option value="Display 2">2 (Secondary Output)</option>
+                          <option value="Display 3">3 (Stage / Projector)</option>
+                        </>
+                      )}
                     </select>
                   </div>
 
@@ -1182,6 +1238,102 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                     <option value="320x180">320x180</option>
                     <option value="160x90">160x90</option>
                   </select>
+                </div>
+
+                {/* Global Broadcast Video Subtitle Styling (Shadow-Only, No Box) */}
+                <div className="pt-2 border-t border-white/[0.07] space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
+                    <span className="sm:text-right font-semibold text-zinc-200">Video Subtitles:</span>
+                    <span className="text-[11px] text-zinc-400">
+                      Shadow-only Inter Bold captions (identical on web &amp; desktop apps)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
+                    <label className="sm:text-right text-zinc-300">Size / Margin / Shadow:</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      <label className="space-y-0.5">
+                        <div className="flex justify-between text-[10px] text-zinc-400">
+                          <span>Size</span>
+                          <span className="font-mono-tabular text-studio-pri-hi">
+                            {Math.round((preferences.subtitleSizeScale ?? 1) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.7}
+                          max={1.5}
+                          step={0.05}
+                          value={preferences.subtitleSizeScale ?? 1}
+                          onChange={(e) =>
+                            patchPrefs({ subtitleSizeScale: parseFloat(e.target.value) })
+                          }
+                          className="studio-slider w-full"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <div className="flex justify-between text-[10px] text-zinc-400">
+                          <span>Bottom</span>
+                          <span className="font-mono-tabular text-studio-pri-hi">
+                            {(preferences.subtitleBottomOffset ?? 5.5).toFixed(1)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={2}
+                          max={20}
+                          step={0.5}
+                          value={preferences.subtitleBottomOffset ?? 5.5}
+                          onChange={(e) =>
+                            patchPrefs({ subtitleBottomOffset: parseFloat(e.target.value) })
+                          }
+                          className="studio-slider w-full"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <div className="flex justify-between text-[10px] text-zinc-400">
+                          <span>Shadow</span>
+                          <span className="font-mono-tabular text-studio-pri-hi">
+                            {Math.round((preferences.subtitleShadowStrength ?? 1) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.3}
+                          max={2.0}
+                          step={0.1}
+                          value={preferences.subtitleShadowStrength ?? 1}
+                          onChange={(e) =>
+                            patchPrefs({ subtitleShadowStrength: parseFloat(e.target.value) })
+                          }
+                          className="studio-slider w-full"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
+                    <label className="sm:text-right text-zinc-300">Caption Color:</label>
+                    <div className="flex items-center gap-2">
+                      {['#FFFFFF', '#FDE047', '#38BDF8', '#A7F3D0'].map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => patchPrefs({ subtitleColor: hex })}
+                          style={{ backgroundColor: hex }}
+                          className={`w-5 h-5 rounded border ${
+                            (preferences.subtitleColor || '#FFFFFF') === hex
+                              ? 'border-white ring-2 ring-studio-pri'
+                              : 'border-white/25'
+                          }`}
+                        />
+                      ))}
+                      <input
+                        type="color"
+                        value={preferences.subtitleColor || '#FFFFFF'}
+                        onChange={(e) => patchPrefs({ subtitleColor: e.target.value })}
+                        className="w-7 h-6 bg-transparent border-0 cursor-pointer"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 {preferences.showAdvancedSettings && (
@@ -1902,6 +2054,59 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       ))
                     )}
                   </div>
+
+                  {/* Portable Full Show Export / Import (.switchboard.json) */}
+                  {(onExportShowFile || onImportShowFile) && (
+                    <div className="pt-2.5 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-white">Portable Show File (.switchboard.json)</div>
+                        <div className="text-[10.5px] text-zinc-400">
+                          Save or restore all inputs, audio mixer DSP, overlays, streams, and preferences.
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {onExportShowFile && (
+                          <button
+                            type="button"
+                            onClick={onExportShowFile}
+                            className="px-2.5 py-1.5 text-[11px] rounded border bg-studio-sec/80 hover:bg-studio-sec-hover text-white border-studio-pri/55 flex items-center gap-1"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Export Show</span>
+                          </button>
+                        )}
+                        {onImportShowFile && (
+                          <>
+                            <input
+                              ref={importShowInputRef}
+                              type="file"
+                              accept=".json,.switchboard.json"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (!file) return;
+                                try {
+                                  const txt = await file.text();
+                                  onImportShowFile(txt);
+                                } catch {
+                                  // ignore
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => importShowInputRef.current?.click()}
+                              className="px-2.5 py-1.5 text-[11px] rounded border bg-zinc-900 hover:bg-studio-sec/70 text-zinc-200 hover:text-white border-white/15 flex items-center gap-1"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>Import Show</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -2363,21 +2568,45 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
                     <label className="sm:text-right text-zinc-300">Master Output Device:</label>
-                    <input
-                      type="text"
-                      value={preferences.audioOutputDevice}
-                      onChange={(e) => patchPrefs({ audioOutputDevice: e.target.value })}
-                      className={inputClass}
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={preferences.audioOutputDevice}
+                        onChange={(e) => patchPrefs({ audioOutputDevice: e.target.value })}
+                        className={selectClass}
+                      >
+                        <option value="Default System Output">Default System Output</option>
+                        {audioOutputDevices.map((dev) => (
+                          <option key={dev.deviceId} value={dev.deviceId}>
+                            {dev.label}
+                          </option>
+                        ))}
+                      </select>
+                      {onRefreshAudioDevices && (
+                        <button
+                          type="button"
+                          onClick={onRefreshAudioDevices}
+                          title="Scan Physical Audio Output Devices"
+                          className="px-2 py-1.5 rounded border border-white/15 bg-zinc-900 hover:bg-studio-sec/70 text-zinc-200 hover:text-white text-[10.5px] shrink-0"
+                        >
+                          Scan
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
                     <label className="sm:text-right text-zinc-300">Headphone Cue Device:</label>
-                    <input
-                      type="text"
+                    <select
                       value={preferences.headphoneDevice}
                       onChange={(e) => patchPrefs({ headphoneDevice: e.target.value })}
-                      className={inputClass}
-                    />
+                      className={selectClass}
+                    >
+                      <option value="Default Headphones (PFL)">Default Headphones (PFL)</option>
+                      {audioOutputDevices.map((dev) => (
+                        <option key={dev.deviceId} value={dev.deviceId}>
+                          {dev.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
                     <span />
@@ -2661,6 +2890,39 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   </label>
                 </div>
 
+                {lanInfo && (
+                  <div className="p-3 bg-studio-bg border border-studio-pri/35 rounded-lg space-y-2">
+                    <label className="flex items-center gap-2 text-zinc-100 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={lanInfo.lanEnabled}
+                        onChange={async (e) => {
+                          const enabled = e.target.checked;
+                          patchPrefs({ desktopLanEnabled: enabled });
+                          if (window.switchboardDesktop?.setLanAccess) {
+                            const updated = await window.switchboardDesktop.setLanAccess(enabled);
+                            setLanInfo({
+                              lanEnabled: enabled,
+                              lanUrl: updated.lanUrl || window.location.origin,
+                              restartRequired: Boolean(updated.requiresRestart),
+                            });
+                          }
+                        }}
+                        className={checkboxClass}
+                      />
+                      <span>Allow LAN Network Access (0.0.0.0) for Phones, Tablets &amp; NDI Receivers</span>
+                    </label>
+                    <div className="text-[10.5px] font-mono-tabular text-studio-pri-hi">
+                      LAN Address: {lanInfo.lanUrl}/remote
+                    </div>
+                    {lanInfo.restartRequired && (
+                      <div className="text-[10.5px] text-amber-300">
+                        Restart Switchboard desktop app to apply network bind change.
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <p className="text-[11px] text-zinc-400 leading-relaxed pt-1">
                   Open the Mobile Remote URL on any phone, tablet, or second browser tab to trigger
                   Cut, Auto, FTB, Master Mute, Input switching, and Bible/Songs slides in real time.
@@ -2709,6 +2971,123 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       </div>
                     );
                   })}
+                </div>
+
+                {/* Hardware Web MIDI Controller Support & MIDI Learn */}
+                <div className="pt-3 mt-3 border-t border-white/[0.08] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 text-zinc-100 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(preferences.midiEnabled)}
+                        onChange={(e) => patchPrefs({ midiEnabled: e.target.checked })}
+                        className={checkboxClass}
+                      />
+                      <span>Enable Hardware MIDI Controller (Web MIDI API)</span>
+                    </label>
+                    <span className="text-[10.5px] font-mono-tabular text-studio-pri-hi">
+                      {!studioMidiEngine.isSupported()
+                        ? 'Web MIDI Unavailable'
+                        : midiDeviceNames.length > 0
+                        ? `${midiDeviceNames.length} Device${midiDeviceNames.length === 1 ? '' : 's'}`
+                        : 'No MIDI Devices'}
+                    </span>
+                  </div>
+
+                  {preferences.midiEnabled && (
+                    <div className="p-3 bg-studio-bg border border-white/[0.08] rounded-lg space-y-2.5">
+                      {midiDeviceNames.length > 0 && (
+                        <div className="text-[10.5px] text-emerald-300 font-mono-tabular">
+                          Connected: {midiDeviceNames.join(' · ')}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            ['tbar', 'Learn T-Bar Fader'],
+                            ['cut', 'Learn CUT'],
+                            ['auto', 'Learn AUTO'],
+                            ['ftb', 'Learn FTB'],
+                            ['master-volume', 'Learn Master Vol'],
+                            ['master-mute', 'Learn Master Mute'],
+                          ] as [MidiActionType, string][]
+                        ).map(([action, label]) => {
+                          const isLearning = midiLearningAction === action;
+                          return (
+                            <button
+                              key={action}
+                              type="button"
+                              onClick={() => {
+                                if (isLearning) {
+                                  studioMidiEngine.cancelLearn();
+                                  setMidiLearningAction(null);
+                                  return;
+                                }
+                                setMidiLearningAction(action);
+                                studioMidiEngine.startLearn((msg) => {
+                                  const mapping: MidiMapping = {
+                                    id: `midi-${Date.now()}-${msg.channel}-${msg.ccOrNote}`,
+                                    label,
+                                    action,
+                                    channel: msg.channel,
+                                    messageType: msg.messageType,
+                                    ccOrNote: msg.ccOrNote,
+                                  };
+                                  const existing = (preferences.midiMappings || []).filter(
+                                    (m) =>
+                                      !(
+                                        m.channel === mapping.channel &&
+                                        m.messageType === mapping.messageType &&
+                                        m.ccOrNote === mapping.ccOrNote
+                                      )
+                                  );
+                                  patchPrefs({ midiMappings: [...existing, mapping] });
+                                  setMidiLearningAction(null);
+                                });
+                              }}
+                              className={`px-2 py-1 text-[10.5px] rounded border transition-all ${
+                                isLearning
+                                  ? 'bg-amber-600/85 text-white border-amber-400 animate-pulse'
+                                  : 'bg-zinc-900 hover:bg-studio-sec/70 text-zinc-200 border-white/10'
+                              }`}
+                            >
+                              {isLearning ? 'Move MIDI control…' : label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {(preferences.midiMappings || []).length > 0 && (
+                        <div className="space-y-1">
+                          {(preferences.midiMappings || []).map((m: MidiMapping) => (
+                            <div
+                              key={m.id}
+                              className="flex items-center justify-between px-2.5 py-1 bg-studio-card border border-white/[0.06] rounded text-[10.5px]"
+                            >
+                              <span className="font-mono-tabular text-studio-pri-hi">
+                                CH {m.channel} · {m.messageType.toUpperCase()} #{m.ccOrNote}
+                              </span>
+                              <span className="text-zinc-200 uppercase">{m.action}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  patchPrefs({
+                                    midiMappings: (preferences.midiMappings || []).filter(
+                                      (item) => item.id !== m.id
+                                    ),
+                                  })
+                                }
+                                className="p-0.5 text-zinc-400 hover:text-rose-400"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -3381,6 +3760,7 @@ interface StreamSettingsModalProps {
   isStreaming: boolean;
   mainStreamState?: StreamConnectionState;
   mainStreamMessage?: string;
+  slotStreamStates?: Record<string, StreamConnectionState>;
   onToggleStreaming: () => void;
 }
 
@@ -3395,6 +3775,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
   isStreaming,
   mainStreamState = 'idle',
   mainStreamMessage = '',
+  slotStreamStates,
   onToggleStreaming,
 }) => {
   if (!open) return null;
@@ -3457,6 +3838,7 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
               {streamSlots.map((slot) => {
                 const isSelected = slot.id === activeSlot.id;
                 const displayName = slot.destinationName.trim() || `Stream ${slot.slotNumber}`;
+                const st = slotStreamStates?.[slot.id];
                 return (
                   <button
                     key={slot.id}
@@ -3468,14 +3850,32 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
                         : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/55 hover:text-white'
                     }`}
                   >
-                    <div className="text-[10px] font-mono-tabular text-studio-pri-hi">
-                      Channel {slot.slotNumber}
+                    <div className="flex items-center justify-between text-[10px] font-mono-tabular text-studio-pri-hi">
+                      <span>Channel {slot.slotNumber}</span>
+                      {st === 'live' ? (
+                        <span className="px-1 rounded bg-red-600 text-white text-[8.5px]">LIVE</span>
+                      ) : slot.enabled ? (
+                        <span className="px-1 rounded bg-emerald-600/35 text-emerald-300 text-[8.5px]">ON</span>
+                      ) : null}
                     </div>
                     <div className="text-[11px] font-semibold truncate">{displayName}</div>
                   </button>
                 );
               })}
             </div>
+            <label className="mt-2 flex items-center gap-2 text-[11px] text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(activeSlot.enabled)}
+                onChange={(e) =>
+                  onUpdateSlot(activeSlot.id, { ...activeSlot, enabled: e.target.checked })
+                }
+                className="w-3.5 h-3.5 rounded accent-[var(--t-pri)]"
+              />
+              <span>
+                Include Channel {activeSlot.slotNumber} in simultaneous multi-streaming (broadcast to all checked channels at once)
+              </span>
+            </label>
           </div>
 
           {/* Destination Platform Dropdown (Auto-populates Server URL + Slot Name) & Profile */}
@@ -3722,6 +4122,7 @@ interface RecordingSettingsModalProps {
   isRecording: boolean;
   onToggleRecording: () => void;
   onBrowseStorageLocation: () => Promise<void>;
+  freeDiskBytes?: number | null;
 }
 
 export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
@@ -3733,8 +4134,14 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
   isRecording,
   onToggleRecording,
   onBrowseStorageLocation,
+  freeDiskBytes,
 }) => {
   if (!open) return null;
+
+  const freeGbLabel =
+    typeof freeDiskBytes === 'number' && Number.isFinite(freeDiskBytes)
+      ? `${(freeDiskBytes / (1024 * 1024 * 1024)).toFixed(1)} GB free`
+      : null;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -3878,9 +4285,14 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
                 <span>Browse</span>
               </button>
             </div>
-            <p className="text-[10px] text-zinc-500 mt-1">
-              Select a local folder to save recordings directly, or leave default to download via your browser.
-            </p>
+            <div className="flex items-center justify-between gap-2 text-[10px] text-zinc-400 mt-1">
+              <span>
+                MP4 / MKV / MOV / AVI / FLV / MPG stream straight to disk via bundled FFmpeg.
+              </span>
+              {freeGbLabel && (
+                <span className="font-mono-tabular text-emerald-400 shrink-0">{freeGbLabel}</span>
+              )}
+            </div>
           </div>
 
           {/* Footer: Start/Stop Recording + Cancel + Save */}
@@ -3919,6 +4331,97 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   DESKTOP SCREEN / WINDOW CAPTURE PICKER MODAL (Electron Native Capturer)
+   ============================================================================ */
+interface DesktopCapturePickerModalProps {
+  open: boolean;
+  sources: DesktopCaptureSource[];
+  onSelect: (source: DesktopCaptureSource) => void;
+  onRefresh: () => void;
+  onClose: () => void;
+}
+
+export const DesktopCapturePickerModal: React.FC<DesktopCapturePickerModalProps> = ({
+  open,
+  sources,
+  onSelect,
+  onRefresh,
+  onClose,
+}) => {
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="w-full max-w-3xl bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+        <div className="flex items-center justify-between px-4 py-3 bg-studio-elev border-b border-white/[0.08]">
+          <div className="flex items-center gap-2">
+            <Monitor className="w-4 h-4 text-studio-pri-hi" />
+            <h2 className="text-sm font-display font-semibold text-white">
+              Select Screen or Application Window
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="px-2.5 py-1 text-xs rounded bg-zinc-800 hover:bg-studio-sec/70 text-zinc-200 hover:text-white border border-white/10"
+            >
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1 text-zinc-400 hover:text-white rounded-lg hover:bg-studio-sec/70"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4 max-h-[70vh] overflow-y-auto studio-scroll">
+          {sources.length === 0 ? (
+            <div className="py-12 text-center text-xs text-zinc-400">
+              No screens or application windows found. Click Refresh to rescan.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {sources.map((src) => (
+                <button
+                  key={src.id}
+                  type="button"
+                  onClick={() => onSelect(src)}
+                  className="group bg-studio-bg hover:bg-studio-sec/40 border border-white/10 hover:border-studio-pri/60 rounded-lg overflow-hidden text-left transition-all"
+                >
+                  <div className="aspect-video bg-black overflow-hidden">
+                    {src.thumbnailDataUrl ? (
+                      <img
+                        src={src.thumbnailDataUrl}
+                        alt={src.name}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-zinc-500 text-xs">
+                        {src.kind.toUpperCase()}
+                      </div>
+                    )}
+                  </div>
+                  <div className="p-2 flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] text-white truncate">{src.name}</span>
+                    <span className="px-1 py-0.5 text-[9px] font-mono-tabular uppercase rounded bg-zinc-900 text-studio-pri-hi border border-white/10 shrink-0">
+                      {src.kind}
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

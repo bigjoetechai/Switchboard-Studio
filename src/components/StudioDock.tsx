@@ -13,6 +13,15 @@ import {
   Headphones,
   Pipette,
   X,
+  Undo2,
+  Trash2,
+  RefreshCw,
+  Pencil,
+  Highlighter,
+  Globe,
+  Network,
+  Clock,
+  Captions,
 } from 'lucide-react';
 import {
   AudioBusId,
@@ -25,8 +34,10 @@ import {
   OverlayChannelNumber,
   OverlayChannelState,
   OverlayPlacement,
+  TelestratorStroke,
 } from '../types/broadcast';
 import { DEFAULT_AUDIO_BUSES, inputHasAudio } from '../data/initialStudio';
+import { ndiInputReceiver } from '../engine/ndiInputReceiver';
 
 export type DockTab = 'mixer' | 'color' | 'overlays' | 'layers';
 
@@ -285,6 +296,17 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   const [colorSubTab, setColorSubTab] = useState<'color' | 'chroma' | 'ptz'>('chroma');
   const [showMasterDsp, setShowMasterDsp] = useState<boolean>(false);
   const [settingsInputId, setSettingsInputId] = useState<string | null>(null);
+  const [teleColor, setTeleColor] = useState<string>('#FACC15');
+  const [teleWidth, setTeleWidth] = useState<number>(5);
+  const [teleTool, setTeleTool] = useState<'pen' | 'highlighter'>('pen');
+  const [browserUrlDraft, setBrowserUrlDraft] = useState<string>('');
+  const teleDrawingRef = React.useRef<boolean>(false);
+
+  React.useEffect(() => {
+    if (selectedInput?.type === 'browser') {
+      setBrowserUrlDraft(selectedInput.sourceUrl || 'https://');
+    }
+  }, [selectedInput?.id, selectedInput?.type, selectedInput?.sourceUrl]);
 
   const resolvedBuses: Record<AudioBusId, AudioBusState> =
     audioMasterSettings.buses ?? DEFAULT_AUDIO_BUSES();
@@ -657,7 +679,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                         DUCK: {duckRole === 'trigger' ? 'TRIG' : duckRole === 'target' ? 'BED' : 'NONE'}
                       </button>
                     </div>
-                    <div className="grid grid-cols-3 gap-2 pt-1 border-t border-white/[0.07]">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-white/[0.07]">
                       <label className="space-y-0.5">
                         <div className="flex justify-between text-[9.5px] text-zinc-400">
                           <span>PAN</span>
@@ -711,6 +733,30 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                       </label>
                       <label className="space-y-0.5">
                         <div className="flex justify-between text-[9.5px] text-zinc-400">
+                          <span>MID</span>
+                          <span className="font-mono-tabular text-studio-pri-hi">
+                            {(cfgInp.audio.eqMid ?? 0) > 0 ? '+' : ''}
+                            {cfgInp.audio.eqMid ?? 0}dB
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-12}
+                          max={12}
+                          step={1}
+                          value={cfgInp.audio.eqMid ?? 0}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            onUpdateInput(cfgInp.id, (c) => ({
+                              ...c,
+                              audio: { ...c.audio, eqMid: val },
+                            }));
+                          }}
+                          className="studio-slider w-full"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <div className="flex justify-between text-[9.5px] text-zinc-400">
                           <span>HIGH</span>
                           <span className="font-mono-tabular text-studio-pri-hi">
                             {cfgInp.audio.eqHigh > 0 ? '+' : ''}
@@ -733,6 +779,104 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                           className="studio-slider w-full"
                         />
                       </label>
+                    </div>
+
+                    {/* Pro Audio DSP: Lip-Sync Delay, Noise Gate & Dynamics Compressor */}
+                    <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-white/[0.07]">
+                      <label className="space-y-0.5">
+                        <div className="flex justify-between text-[9.5px] text-zinc-400">
+                          <span>DELAY</span>
+                          <span className="font-mono-tabular text-studio-pri-hi">
+                            {cfgInp.audio.delayMs ?? 0}ms
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={500}
+                          step={5}
+                          value={cfgInp.audio.delayMs ?? 0}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            onUpdateInput(cfgInp.id, (c) => ({
+                              ...c,
+                              audio: { ...c.audio, delayMs: val },
+                            }));
+                          }}
+                          className="studio-slider w-full"
+                        />
+                      </label>
+
+                      <label className="space-y-0.5">
+                        <div className="flex justify-between text-[9.5px] text-zinc-400">
+                          <span>GATE</span>
+                          <span className="font-mono-tabular text-studio-pri-hi">
+                            {(cfgInp.audio.gateThresholdDb ?? -80) <= -79
+                              ? 'OFF'
+                              : `${cfgInp.audio.gateThresholdDb}dB`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-80}
+                          max={-10}
+                          step={1}
+                          value={cfgInp.audio.gateThresholdDb ?? -80}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            onUpdateInput(cfgInp.id, (c) => ({
+                              ...c,
+                              audio: { ...c.audio, gateThresholdDb: val },
+                            }));
+                          }}
+                          className="studio-slider w-full"
+                        />
+                      </label>
+
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between text-[9.5px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateInput(cfgInp.id, (c) => ({
+                                ...c,
+                                audio: {
+                                  ...c.audio,
+                                  compressorEnabled: !c.audio.compressorEnabled,
+                                },
+                              }))
+                            }
+                            className={`px-1 py-0 rounded border font-mono-tabular transition-colors ${
+                              cfgInp.audio.compressorEnabled
+                                ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                                : 'bg-zinc-900 text-zinc-400 border-white/10 hover:text-white'
+                            }`}
+                          >
+                            COMP
+                          </button>
+                          <span className="font-mono-tabular text-studio-pri-hi">
+                            {cfgInp.audio.compressorEnabled
+                              ? `${cfgInp.audio.compressorThresholdDb ?? -18}dB`
+                              : 'OFF'}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-40}
+                          max={0}
+                          step={1}
+                          disabled={!cfgInp.audio.compressorEnabled}
+                          value={cfgInp.audio.compressorThresholdDb ?? -18}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            onUpdateInput(cfgInp.id, (c) => ({
+                              ...c,
+                              audio: { ...c.audio, compressorThresholdDb: val },
+                            }));
+                          }}
+                          className="studio-slider w-full disabled:opacity-40"
+                        />
+                      </div>
                     </div>
                   </div>
                 );
@@ -765,7 +909,11 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                         inp.audio.afv ||
                         (inp.audio.duckRole && inp.audio.duckRole !== 'none') ||
                         inp.audio.eqLow !== 0 ||
+                        (inp.audio.eqMid ?? 0) !== 0 ||
                         inp.audio.eqHigh !== 0 ||
+                        (inp.audio.delayMs ?? 0) > 0 ||
+                        (inp.audio.gateThresholdDb ?? -80) > -79 ||
+                        Boolean(inp.audio.compressorEnabled) ||
                         inp.audio.pan !== 0;
 
                       return (
@@ -1108,6 +1256,382 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Contextual Live Source Controls for Telestrator, Browser, NDI, Delay, and Video Subtitles */}
+            {selectedInput.type === 'telestrator' && (
+              <div className="p-2.5 bg-zinc-950/85 border border-studio-pri/35 rounded-lg space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-studio-pri-hi flex items-center gap-1">
+                    <Pencil className="w-3 h-3" /> Telestrator Brush Pad
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateInput(selectedInput.id, (c) => ({
+                          ...c,
+                          telestratorStrokes: (c.telestratorStrokes || []).slice(0, -1),
+                        }))
+                      }
+                      title="Undo Last Stroke"
+                      className="px-1.5 py-0.5 text-[10px] rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-white/10 flex items-center gap-1"
+                    >
+                      <Undo2 className="w-3 h-3" /> Undo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateInput(selectedInput.id, (c) => ({
+                          ...c,
+                          telestratorStrokes: [],
+                        }))
+                      }
+                      title="Clear All Drawings"
+                      className="px-1.5 py-0.5 text-[10px] rounded bg-rose-950/80 hover:bg-rose-900 text-rose-200 border border-rose-500/40 flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" /> Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setTeleTool('pen')}
+                      className={`px-2 py-0.5 text-[10px] rounded border flex items-center gap-1 ${
+                        teleTool === 'pen'
+                          ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                          : 'bg-zinc-900 text-zinc-400 border-white/10'
+                      }`}
+                    >
+                      <Pencil className="w-2.5 h-2.5" /> Pen
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTeleTool('highlighter')}
+                      className={`px-2 py-0.5 text-[10px] rounded border flex items-center gap-1 ${
+                        teleTool === 'highlighter'
+                          ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                          : 'bg-zinc-900 text-zinc-400 border-white/10'
+                      }`}
+                    >
+                      <Highlighter className="w-2.5 h-2.5" /> Highlight
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {['#FACC15', '#EF4444', '#38BDF8', '#22C55E', '#FFFFFF'].map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => setTeleColor(hex)}
+                        style={{ backgroundColor: hex }}
+                        className={`w-4 h-4 rounded-full border transition-transform ${
+                          teleColor === hex ? 'border-white scale-115 ring-1 ring-studio-pri' : 'border-white/30'
+                        }`}
+                        title={`Brush color ${hex}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 text-[10px] text-zinc-400">
+                  <span>Size</span>
+                  <input
+                    type="range"
+                    min={2}
+                    max={16}
+                    value={teleWidth}
+                    onChange={(e) => setTeleWidth(parseInt(e.target.value, 10))}
+                    className="studio-slider flex-1"
+                  />
+                  <span className="font-mono-tabular text-studio-pri-hi">{teleWidth}px</span>
+                </div>
+
+                {/* Interactive Mini Drawing Pad */}
+                <div
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    teleDrawingRef.current = true;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                    const stroke: TelestratorStroke = {
+                      id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                      color: teleColor,
+                      width: teleWidth,
+                      tool: teleTool,
+                      points: [{ x: nx, y: ny }],
+                    };
+                    onUpdateInput(selectedInput.id, (c) => ({
+                      ...c,
+                      telestratorStrokes: [...(c.telestratorStrokes || []), stroke],
+                    }));
+                  }}
+                  onPointerMove={(e) => {
+                    if (!teleDrawingRef.current) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                    onUpdateInput(selectedInput.id, (c) => {
+                      const arr = c.telestratorStrokes || [];
+                      if (arr.length === 0) return c;
+                      const last = arr[arr.length - 1];
+                      return {
+                        ...c,
+                        telestratorStrokes: [
+                          ...arr.slice(0, -1),
+                          { ...last, points: [...last.points, { x: nx, y: ny }] },
+                        ],
+                      };
+                    });
+                  }}
+                  onPointerUp={() => {
+                    teleDrawingRef.current = false;
+                  }}
+                  onPointerCancel={() => {
+                    teleDrawingRef.current = false;
+                  }}
+                  className="relative w-full aspect-video bg-[#080C15] border border-white/15 rounded-md cursor-crosshair select-none touch-none overflow-hidden flex items-center justify-center"
+                >
+                  <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="w-full h-full">
+                    {(selectedInput.telestratorStrokes || []).map((st) => (
+                      <polyline
+                        key={st.id}
+                        fill="none"
+                        stroke={st.color}
+                        strokeOpacity={st.tool === 'highlighter' ? 0.42 : 0.96}
+                        strokeWidth={Math.max(0.8, st.width * 0.28)}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={st.points.map((p) => `${(p.x * 100).toFixed(2)},${(p.y * 100).toFixed(2)}`).join(' ')}
+                      />
+                    ))}
+                  </svg>
+                  {(selectedInput.telestratorStrokes || []).length === 0 && (
+                    <span className="pointer-events-none absolute text-[10px] text-zinc-500">
+                      Draw here or directly on Preview monitor
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {selectedInput.type === 'browser' && (
+              <div className="p-2.5 bg-zinc-950/85 border border-studio-pri/35 rounded-lg space-y-2">
+                <div className="text-[11px] text-studio-pri-hi flex items-center gap-1">
+                  <Globe className="w-3 h-3" /> Live Web Browser Source
+                </div>
+                <div className="flex gap-1.5">
+                  <input
+                    type="url"
+                    value={browserUrlDraft}
+                    onChange={(e) => setBrowserUrlDraft(e.target.value)}
+                    placeholder="https://example.com"
+                    className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        const parsed = new URL(browserUrlDraft.trim());
+                        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                          onUpdateInput(selectedInput.id, (c) => ({
+                            ...c,
+                            sourceUrl: parsed.href,
+                          }));
+                        }
+                      } catch {
+                        // ignore invalid URL
+                      }
+                    }}
+                    className="px-2 py-1 text-[10.5px] rounded bg-studio-sec/85 hover:bg-studio-sec-hover text-white border border-studio-pri/50 flex items-center gap-1 shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" /> Load
+                  </button>
+                </div>
+                <p className="text-[9.5px] text-zinc-400">
+                  Only http:// and https:// URLs are permitted. Sites that block embedding via X-Frame-Options display a fallback card.
+                </p>
+              </div>
+            )}
+
+            {selectedInput.type === 'ndi_sim' && (
+              <div className="p-2.5 bg-zinc-950/85 border border-studio-pri/35 rounded-lg space-y-2">
+                <div className="text-[11px] text-studio-pri-hi flex items-center gap-1">
+                  <Network className="w-3 h-3" /> Live NDI / LAN Stream Channel
+                </div>
+                <select
+                  value={selectedInput.ndiChannelName || ''}
+                  onChange={(e) =>
+                    onUpdateInput(selectedInput.id, (c) => ({
+                      ...c,
+                      ndiChannelName: e.target.value || undefined,
+                    }))
+                  }
+                  className="w-full px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/15 rounded text-zinc-100 focus:outline-none focus:border-studio-pri"
+                >
+                  <option value="">Auto-detect first active NDI channel</option>
+                  {ndiInputReceiver.getDiscoveredChannels().map((ch) => (
+                    <option key={ch.channelId} value={ch.name || ch.channelId}>
+                      {ch.name || ch.channelId} ({ch.width}x{ch.height}@{ch.fps})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={selectedInput.ndiChannelName || ''}
+                  onChange={(e) =>
+                    onUpdateInput(selectedInput.id, (c) => ({
+                      ...c,
+                      ndiChannelName: e.target.value,
+                    }))
+                  }
+                  placeholder="Or type exact NDI channel name..."
+                  className="w-full px-2 py-1 text-[11px] bg-zinc-900 border border-white/10 rounded text-white focus:outline-none focus:border-studio-pri"
+                />
+              </div>
+            )}
+
+            {selectedInput.type === 'delay' && (
+              <div className="p-2.5 bg-zinc-950/85 border border-studio-pri/35 rounded-lg space-y-2">
+                <div className="text-[11px] text-studio-pri-hi flex items-center gap-1">
+                  <Clock className="w-3 h-3" /> Rolling Frame Buffer Delay
+                </div>
+                <select
+                  value={selectedInput.delaySourceId || ''}
+                  onChange={(e) =>
+                    onUpdateInput(selectedInput.id, (c) => ({
+                      ...c,
+                      delaySourceId: e.target.value || undefined,
+                    }))
+                  }
+                  className="w-full px-2 py-1.5 text-[11px] bg-zinc-900 border border-white/15 rounded text-zinc-100 focus:outline-none focus:border-studio-pri"
+                >
+                  <option value="">-- Select Source Input --</option>
+                  {inputs
+                    .filter((other) => other.id !== selectedInput.id && other.type !== 'delay')
+                    .map((other) => (
+                      <option key={other.id} value={other.id}>
+                        {other.number}. {other.name}
+                      </option>
+                    ))}
+                </select>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-zinc-300">Delay Time</span>
+                    <span className="font-mono-tabular text-studio-pri-hi">
+                      {selectedInput.delaySeconds ?? 3}s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={15}
+                    step={1}
+                    value={selectedInput.delaySeconds ?? 3}
+                    onChange={(e) => {
+                      const sec = parseInt(e.target.value, 10);
+                      onUpdateInput(selectedInput.id, (c) => ({ ...c, delaySeconds: sec }));
+                    }}
+                    className="studio-slider w-full"
+                  />
+                </div>
+              </div>
+            )}
+
+            {selectedInput.type === 'video' && (
+              <div className="p-2.5 bg-zinc-950/85 border border-white/[0.08] rounded-lg space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-studio-pri-hi flex items-center gap-1">
+                    <Captions className="w-3 h-3" /> Subtitle Style (Shadow-Only)
+                  </span>
+                  <input
+                    type="color"
+                    value={selectedInput.subtitleStyle?.textColor || '#FFFFFF'}
+                    onChange={(e) =>
+                      onUpdateInput(selectedInput.id, (c) => ({
+                        ...c,
+                        subtitleStyle: { ...(c.subtitleStyle || {}), textColor: e.target.value },
+                      }))
+                    }
+                    title="Subtitle Text Color"
+                    className="w-6 h-5 bg-transparent border-0 cursor-pointer"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="space-y-0.5">
+                    <div className="flex justify-between text-[9.5px] text-zinc-400">
+                      <span>Size</span>
+                      <span className="font-mono-tabular text-studio-pri-hi">
+                        {Math.round((selectedInput.subtitleStyle?.sizeScale ?? 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.7}
+                      max={1.5}
+                      step={0.05}
+                      value={selectedInput.subtitleStyle?.sizeScale ?? 1}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        onUpdateInput(selectedInput.id, (c) => ({
+                          ...c,
+                          subtitleStyle: { ...(c.subtitleStyle || {}), sizeScale: v },
+                        }));
+                      }}
+                      className="studio-slider w-full"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <div className="flex justify-between text-[9.5px] text-zinc-400">
+                      <span>Margin</span>
+                      <span className="font-mono-tabular text-studio-pri-hi">
+                        {(selectedInput.subtitleStyle?.bottomOffsetPct ?? 5.5).toFixed(1)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={2}
+                      max={20}
+                      step={0.5}
+                      value={selectedInput.subtitleStyle?.bottomOffsetPct ?? 5.5}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        onUpdateInput(selectedInput.id, (c) => ({
+                          ...c,
+                          subtitleStyle: { ...(c.subtitleStyle || {}), bottomOffsetPct: v },
+                        }));
+                      }}
+                      className="studio-slider w-full"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <div className="flex justify-between text-[9.5px] text-zinc-400">
+                      <span>Shadow</span>
+                      <span className="font-mono-tabular text-studio-pri-hi">
+                        {Math.round((selectedInput.subtitleStyle?.shadowStrength ?? 1) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={2.0}
+                      step={0.1}
+                      value={selectedInput.subtitleStyle?.shadowStrength ?? 1}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        onUpdateInput(selectedInput.id, (c) => ({
+                          ...c,
+                          subtitleStyle: { ...(c.subtitleStyle || {}), shadowStrength: v },
+                        }));
+                      }}
+                      className="studio-slider w-full"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
 
             {colorSubTab === 'chroma' && (
               <div className="space-y-3">

@@ -16,7 +16,7 @@ on:
         required: false
         type: string
       build_desktop:
-        description: 'Build desktop installers (Windows, macOS, Linux)'
+        description: 'Build Windows desktop installer (.exe)'
         required: false
         default: true
         type: boolean
@@ -143,26 +143,10 @@ jobs:
           retention-days: 14
 
   build-desktop:
-    name: Build Desktop (${{ matrix.label }})
+    name: Build Windows Installer
     needs: [check-version, build-web-and-server]
     if: needs.check-version.outputs.should_release == 'true' && needs.check-version.outputs.build_desktop == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Linux
-            os: ubuntu-latest
-            platform_flag: --linux
-            native_dirs: linux-x64
-          - label: Windows
-            os: windows-latest
-            platform_flag: --win
-            native_dirs: win-x64
-          - label: macOS
-            os: macos-latest
-            platform_flag: --mac
-            native_dirs: "mac-arm64 mac-x64"
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
 
     steps:
       - name: Checkout release tag
@@ -181,32 +165,23 @@ jobs:
       - name: Generate desktop icons
         run: node scripts/generate-desktop-icons.mjs
 
-      - name: Ensure native resource directories exist
+      - name: Ensure native resource directory exists
         shell: bash
-        run: |
-          for dir in ${{ matrix.native_dirs }}; do
-            mkdir -p "native/${dir}"
-          done
+        run: mkdir -p native/win-x64
 
       - name: Build web app & desktop server
         run: npm run build:desktop
 
-      - name: Package desktop installer
+      - name: Package Windows installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npx electron-builder ${{ matrix.platform_flag }} --publish never
+        run: npx electron-builder --win --publish never
 
-      - name: Upload desktop installers
+      - name: Upload Windows installers
         uses: actions/upload-artifact@v4
         with:
-          name: release-desktop-${{ matrix.label }}
-          path: |
-            release/*.exe
-            release/*.dmg
-            release/*.AppImage
-            release/*.deb
-            release/*-mac.zip
-            release/*-arm64-mac.zip
+          name: release-desktop-windows
+          path: release/*.exe
           if-no-files-found: warn
           retention-days: 14
 
@@ -252,7 +227,7 @@ jobs:
             echo ""
             echo "### Build Artifacts"
             echo "- \`switchboard-web-server-${TAG}.tar.gz\` — Compiled web app, bundled server, and Electron shell"
-            echo "- Desktop installers attached when platform builds succeed (Windows, macOS, Linux)"
+            echo "- Windows desktop installers (\`.exe\` — NSIS setup & portable)"
             echo ""
           } > release-notes.md
 
@@ -269,7 +244,3 @@ jobs:
           files: |
             release-assets/*.tar.gz
             release-assets/*.exe
-            release-assets/*.dmg
-            release-assets/*.AppImage
-            release-assets/*.deb
-            release-assets/*.zip

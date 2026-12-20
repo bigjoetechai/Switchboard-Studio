@@ -25,7 +25,8 @@ export type InputType =
   | 'telestrator'
   | 'bible'
   | 'songs'
-  | 'teleprompter';
+  | 'teleprompter'
+  | 'omt';
 
 export type InputCategory = 'all' | 'cameras' | 'media' | 'titles' | 'virtual';
 
@@ -92,7 +93,151 @@ export type TitleTemplate =
   | 'ticker'
   | 'countdown'
   | 'social-card'
-  | 'station-bug';
+  | 'station-bug'
+  | 'gt-custom';
+
+export type GTLayerType =
+  | 'text'
+  | 'ticker'
+  | 'rectangle'
+  | 'ellipse'
+  | 'polygon'
+  | 'line'
+  | 'image'
+  | 'clock'
+  | 'counter'
+  | 'qrcode'
+  | 'badge';
+
+export type GTTransitionEffect =
+  | 'none'
+  | 'fade'
+  | 'fly-left'
+  | 'fly-right'
+  | 'fly-up'
+  | 'fly-down'
+  | 'reveal-left'
+  | 'reveal-right'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'flip-x'
+  | 'flip-y'
+  | 'bounce-in'
+  | 'rotate-in';
+
+export type GTEasingType = 'ease-out' | 'ease-in-out' | 'back-out' | 'bounce' | 'linear';
+
+export type GTLoopEffect = 'none' | 'shimmer' | 'pulse' | 'float' | 'glow';
+
+export type GTClockMode = 'clock-12' | 'clock-24' | 'date' | 'countdown' | 'stopwatch';
+
+export type GTPolygonShape = 'triangle' | 'chevron' | 'arrow' | 'diamond' | 'star' | 'ribbon' | 'slant';
+
+export interface GTLayerAnimation {
+  transitionIn: GTTransitionEffect;
+  inDurationMs: number;
+  inDelayMs: number;
+  inEasing: GTEasingType;
+  transitionOut: GTTransitionEffect;
+  outDurationMs: number;
+  outDelayMs: number;
+  loopEffect: GTLoopEffect;
+}
+
+export interface GTLayer {
+  id: string;
+  name: string;
+  type: GTLayerType;
+  visible: boolean;
+  locked: boolean;
+  // Normalized 1920x1080 virtual coordinates
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number; // degrees
+  skewX?: number; // degrees (broadcast slant)
+  opacity: number; // 0..1
+  blendMode?: 'source-over' | 'screen' | 'multiply' | 'overlay';
+
+  // Fill & Stroke
+  fillType?: 'solid' | 'gradient' | 'none';
+  fillColor: string;
+  gradientColor2?: string;
+  gradientAngle?: number; // degrees
+  strokeColor?: string;
+  strokeWidth?: number;
+  borderRadius?: number;
+  dashPattern?: 'solid' | 'dashed' | 'dotted';
+
+  // Shadow
+  shadowEnabled?: boolean;
+  shadowColor?: string;
+  shadowBlur?: number;
+  shadowOffsetX?: number;
+  shadowOffsetY?: number;
+
+  // Typography & Text / Ticker / Counter / Clock / Badge
+  text?: string;
+  dataFieldKey?: string; // vMix Data Source column binding
+  fontFamily?: string;
+  fontSize?: number; // virtual 1080p px
+  fontWeight?: number; // 400..900
+  fontItalic?: boolean;
+  textUnderline?: boolean;
+  textTransform?: 'none' | 'uppercase' | 'lowercase' | 'capitalize';
+  textAlign?: 'left' | 'center' | 'right';
+  verticalAlign?: 'top' | 'middle' | 'bottom';
+  letterSpacing?: number;
+  lineHeight?: number;
+  autoFit?: boolean; // vMix GT auto-shrink text to box
+  textStrokeColor?: string;
+  textStrokeWidth?: number;
+
+  // Ticker specific
+  tickerSpeed?: number; // px/sec in 1920p space
+  tickerDirection?: 'left' | 'right';
+  tickerSeparator?: string;
+  tickerBgColor?: string;
+
+  // Polygon specific
+  polygonShape?: GTPolygonShape;
+
+  // Image specific
+  imageDataUrl?: string;
+  imageFit?: 'contain' | 'cover' | 'fill';
+
+  // Clock / Countdown / Stopwatch specific
+  clockMode?: GTClockMode;
+  clockPrefix?: string;
+  clockSuffix?: string;
+  countdownDurationSec?: number;
+  clockRunning?: boolean;
+  clockStartedAtMs?: number;
+  clockElapsedOffsetSec?: number;
+
+  // Counter / Scoreboard specific
+  counterValue?: number;
+  counterMinDigits?: number;
+  counterBgColor?: string;
+
+  // QR Code specific
+  qrValue?: string;
+  qrBgColor?: string;
+
+  // Badge specific
+  badgeDotColor?: string;
+  badgePulse?: boolean;
+
+  // Per-layer Animation & Storyboard
+  animation: GTLayerAnimation;
+}
+
+export interface GTDataRow {
+  id: string;
+  label: string;
+  values: Record<string, string>;
+}
 
 export interface TitleConfig {
   template: TitleTemplate;
@@ -106,6 +251,15 @@ export interface TitleConfig {
   awayTeam?: string;
   awayScore?: number;
   countdownSeconds?: number;
+  // vMix GT Title Designer fields (when present, renders full multi-layer GT composition)
+  gtMode?: boolean;
+  gtLayers?: GTLayer[];
+  gtAnimationState?: 'in' | 'out';
+  gtAnimationTriggerMs?: number;
+  gtDataRows?: GTDataRow[];
+  gtActiveRowIndex?: number;
+  gtStageWidth?: number;
+  gtStageHeight?: number;
 }
 
 export interface MultiViewLayer {
@@ -293,6 +447,26 @@ export interface BroadcastInput {
   alphaChannel?: boolean;
   interlaced?: boolean;
   callLabel?: string;
+  callRoomId?: string;
+  callGuestName?: string;
+  callState?: 'waiting' | 'connecting' | 'live' | 'error';
+  callReturnFeed?: boolean;
+  callGuestCamOn?: boolean;
+  callGuestMicOn?: boolean;
+  callPasswordEnabled?: boolean;
+  callPassword?: string;
+  callMode?: 'host' | 'remote';
+  callRemoteUrl?: string;
+  callReturnVideoSource?: string;
+  callReturnBandwidth?: string;
+  callReturnAudioSource?: string;
+  omtSourceAddress?: string;
+  omtSourceName?: string;
+  omtDiscoveryServer?: string;
+  omtStatus?: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+  omtFps?: number;
+  omtDroppedFrames?: number;
+  omtError?: string;
   bibleDisplay?: BibleDisplayState;
   songsDisplay?: SongsDisplayState;
   teleprompterDisplay?: TeleprompterDisplayState;
@@ -362,6 +536,7 @@ export interface ReplayClip {
 
 export type StreamTransportMode = 'auto' | 'whip' | 'rtmp';
 export type StreamConnectionState = 'idle' | 'connecting' | 'live' | 'error';
+export type StreamHealthState = 'idle' | 'strong' | 'weak' | 'error';
 
 export type VideoResolution =
   | '426x240'
@@ -466,23 +641,7 @@ export interface StudioPreset {
   skippedLiveCount?: number;
 }
 
-export type BuiltinBibleVersionCode =
-  | 'KJV'
-  | 'NKJV'
-  | 'ESV'
-  | 'NLT'
-  | 'NASB'
-  | 'AMP'
-  | 'MSG'
-  | 'BSB'
-  | 'NET'
-  | 'WEB'
-  | 'ASV'
-  | 'RSV'
-  | 'GNT'
-  | 'CJB'
-  | 'YLT'
-  | 'RV1960';
+export type BuiltinBibleVersionCode = 'KJV' | 'ESV' | 'NASB';
 
 export type BibleVersionCode = BuiltinBibleVersionCode | (string & {});
 
@@ -492,8 +651,15 @@ export interface ImportedBibleVersion {
   sourceFile: string;
   importedAt: string;
   verseCount: number;
+  copyright?: string;
+  /** Optional localized book names & abbreviations from the imported Bible file (1..66) */
+  bookNames?: Record<number, string>;
+  bookAbbreviations?: Record<number, string>;
   /** bookId (1..66) -> chapter (1..150) -> ordered verses */
-  books: Record<number, Record<number, { verse: number; text: string }[]>>;
+  books: Record<
+    number,
+    Record<number, { verse: number; text: string; html?: string; footnote?: string }[]>
+  >;
 }
 
 export type BibleLayoutMode = 'lower-third' | 'full-screen' | 'upper-third' | 'side-card';
@@ -509,7 +675,27 @@ export interface BibleScriptureItem {
   version: BibleVersionCode;
   text: string;
   reference: string;
+  /** Optional sanitized HTML from bibImporter.ts for red-letter (.woj) rendering */
+  html?: string;
+  copyright?: string;
+  footnote?: string;
+  /** Individual verses in the selection so verse-number visibility toggles live without re-selecting */
+  rawVerses?: { verse: number; text: string; html?: string }[];
+  slideIndex?: number;
+  totalSlides?: number;
 }
+
+export type BibleFxType =
+  | 'none'
+  | 'fade'
+  | 'zoom-typewriter'
+  | 'typewriter'
+  | 'type-on'
+  | 'zoom-type-on'
+  | 'slide-up'
+  | 'slide-left'
+  | 'zoom-in'
+  | 'blur-reveal';
 
 export interface BibleDisplayState {
   active: boolean;
@@ -520,6 +706,21 @@ export interface BibleDisplayState {
   accentColor: string;
   showVersionBadge: boolean;
   scripture: BibleScriptureItem | null;
+  fontFamily?: string;
+  textColor?: string;
+  bgColor?: string;
+  showCopyright?: boolean;
+  fadeMs?: number;
+  fx?: BibleFxType;
+  fxDurationMs?: number;
+  fxTriggerMs?: number;
+  customTitlePresetId?: string | null;
+  customTitleConfig?: TitleConfig | null;
+  showFullscreenAccentLine?: boolean;
+  showVerseNumber?: boolean;
+  verseFontScale?: BibleFontScale;
+  verseFontSizeCustom?: number;
+  scriptureFontSizeCustom?: number;
 }
 
 export type SongsLayoutMode = 'lower-third' | 'full-screen' | 'upper-third' | 'center-band';
@@ -609,6 +810,19 @@ export interface StudioPreferences {
   srtPort: number;
   srtLatencyMs?: number;
   srtBitrateKbps?: number;
+  // Open Media Transport (OMT/1.0)
+  omtEnabled?: boolean;
+  omtOutput1Enabled?: boolean;
+  omtOutput2Enabled?: boolean;
+  omtOutput1Source?: 'Output' | 'Preview' | 'MultiView';
+  omtOutput2Source?: 'Output' | 'Preview' | 'MultiView';
+  omtOutput1Name?: string;
+  omtOutput2Name?: string;
+  omtDiscoveryPort?: number;
+  omtStreamPortBase?: number;
+  omtQuality?: 'Low' | 'Medium' | 'High' | 'Best';
+  omtAlphaChannel?: boolean;
+  omtAudioFormat?: 'float32' | 'pcm16' | 'off';
   // Options
   confirmOnClose: boolean;
   startMaximised: boolean;

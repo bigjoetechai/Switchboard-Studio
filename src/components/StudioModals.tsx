@@ -33,6 +33,12 @@ import {
   Monitor,
 } from 'lucide-react';
 import {
+  CallMasterControls,
+  CallReturnFeedSettings,
+  VideoCallManagerPanel,
+} from './VideoCallManagerWindow';
+import { FloatingStudioWindow } from './FloatingStudioWindow';
+import {
   AudioBusId,
   AudioBusRouting,
   AudioBusState,
@@ -71,7 +77,13 @@ import {
   VIDEO_RESOLUTIONS,
   inputHasAudio,
 } from '../data/initialStudio';
-import { INITIAL_NDI_SRT_STATUS, NdiSrtRuntimeStatus } from '../engine/ndiOutputEngine';
+import { INITIAL_NDI_SRT_STATUS, NdiSrtRuntimeStatus, OutputSourceChoice } from '../engine/ndiOutputEngine';
+import {
+  INITIAL_OMT_STATUS,
+  OmtAudioFormat,
+  OmtQualityPreset,
+  OmtRuntimeStatus,
+} from '../engine/omtOutputEngine';
 import { drawTitleGraphic } from '../engine/videoCompositor';
 
 /* ============================================================================
@@ -208,8 +220,13 @@ export const ReplayModal: React.FC<ReplayModalProps> = ({
   const bufferedSec = (bufferFrameCount / bufferFps).toFixed(1);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-transparent flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-2xl bg-studio-card border-2 border-studio-pri/60 rounded-xl overflow-hidden shadow-[0_28px_84px_rgba(0,0,0,0.94),0_0_0_1px_rgba(255,255,255,0.12)]">
         <div className="flex items-center justify-between px-4 py-3 bg-studio-elev border-b border-white/[0.08]">
           <div className="flex items-center gap-2">
             <RotateCcw className="w-4 h-4 text-studio-pri-hi" />
@@ -417,13 +434,18 @@ export const TitleDesignerModal: React.FC<TitleDesignerModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-transparent flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-3xl bg-studio-card border-2 border-studio-pri/60 rounded-xl overflow-hidden shadow-[0_28px_84px_rgba(0,0,0,0.94),0_0_0_1px_rgba(255,255,255,0.12)]">
         <div className="flex items-center justify-between px-5 py-3.5 bg-studio-elev border-b border-white/[0.08]">
           <div className="flex items-center gap-2">
             <Type className="w-4 h-4 text-studio-pri-hi" />
             <h2 className="text-base font-display font-semibold text-white">
-              GT Title & Lower-Third Designer
+              Title Studio
             </h2>
           </div>
           <button type="button" onClick={onClose} className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-studio-sec/70 transition-colors">
@@ -696,13 +718,14 @@ export type StudioSettingsTab =
   | 'audio'
   | 'audio-outputs'
   | 'web-controller'
+  | 'video-calls'
   | 'shortcuts'
   | 'alerts'
   | 'about';
 
 const SETTINGS_MENU_ITEMS: { id: StudioSettingsTab; label: string }[] = [
   { id: 'display', label: 'Display' },
-  { id: 'outputs', label: 'Outputs / NDI / SRT' },
+  { id: 'outputs', label: 'Outputs / NDI / SRT / OMT' },
   { id: 'options', label: 'Options' },
   { id: 'performance', label: 'Performance' },
   { id: 'decoders', label: 'Decoders' },
@@ -711,6 +734,7 @@ const SETTINGS_MENU_ITEMS: { id: StudioSettingsTab; label: string }[] = [
   { id: 'audio', label: 'Audio' },
   { id: 'audio-outputs', label: 'Audio Outputs' },
   { id: 'web-controller', label: 'Web Controller' },
+  { id: 'video-calls', label: 'Video Calls' },
   { id: 'shortcuts', label: 'Shortcuts' },
   { id: 'alerts', label: 'Alerts' },
   { id: 'about', label: 'About' },
@@ -726,6 +750,11 @@ function formatBusGainDb(v: number): string {
 
 interface StudioSettingsModalProps {
   open: boolean;
+  minimized?: boolean;
+  onMinimize?: () => void;
+  onFocus?: () => void;
+  zIndex?: number;
+  isFocused?: boolean;
   initialTab: StudioSettingsTab;
   onClose: () => void;
   onSaveSettings: () => void;
@@ -770,15 +799,37 @@ interface StudioSettingsModalProps {
   onResetStudio: () => void;
   remoteClientsCount?: number;
   ndiSrtStatus?: NdiSrtRuntimeStatus;
+  omtStatus?: OmtRuntimeStatus;
   onExportShowFile?: () => void;
   onImportShowFile?: (jsonText: string) => void;
   desktopDisplays?: DesktopDisplayInfo[];
   audioOutputDevices?: Array<{ deviceId: string; label: string }>;
   onRefreshAudioDevices?: () => void;
+  onAddVideoCall?: (name: string, options?: { passwordEnabled?: boolean; password?: string }) => void;
+  onConnectToCall?: (payload: { name: string; targetUrl: string; password?: string }) => void;
+  onUpdateCallPassword?: (inputId: string, enabled: boolean, password?: string) => void;
+  onRenameCall?: (inputId: string, nextName: string) => void;
+  onCopyCallInvite?: (inputId: string) => void;
+  onReconnectCallGuest?: (inputId: string) => void;
+  onDeleteCallLink?: (inputId: string) => void;
+  onCopyAllCallLinks?: () => void;
+  onToggleCallReturnFeed?: (inputId: string) => void;
+  callReturnFeedSettings?: CallReturnFeedSettings;
+  onUpdateCallReturnFeedSettings?: (patch: Partial<CallReturnFeedSettings>) => void;
+  callMasterControls?: CallMasterControls;
+  onUpdateCallMasterControls?: (patch: Partial<CallMasterControls>) => void;
+  onReconnectAllCallGuests?: () => void;
+  onDisconnectAllCallGuests?: () => void;
+  onPopOutVideoCalls?: () => void;
 }
 
 export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   open,
+  minimized = false,
+  onMinimize,
+  onFocus,
+  zIndex = 50,
+  isFocused = true,
   initialTab,
   onClose,
   onSaveSettings,
@@ -823,18 +874,37 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   onResetStudio,
   remoteClientsCount = 0,
   ndiSrtStatus = INITIAL_NDI_SRT_STATUS,
+  omtStatus = INITIAL_OMT_STATUS,
   onExportShowFile,
   onImportShowFile,
   desktopDisplays = [],
   audioOutputDevices = [],
   onRefreshAudioDevices,
+  onAddVideoCall,
+  onConnectToCall,
+  onUpdateCallPassword,
+  onRenameCall,
+  onCopyCallInvite,
+  onReconnectCallGuest,
+  onDeleteCallLink,
+  onCopyAllCallLinks,
+  onToggleCallReturnFeed,
+  callReturnFeedSettings,
+  onUpdateCallReturnFeedSettings,
+  callMasterControls,
+  onUpdateCallMasterControls,
+  onReconnectAllCallGuests,
+  onDisconnectAllCallGuests,
+  onPopOutVideoCalls,
 }) => {
   const [tab, setTab] = useState<StudioSettingsTab>(initialTab);
+  const [outputsSubTab, setOutputsSubTab] = useState<'outputs' | 'ndi' | 'srt' | 'omt'>('outputs');
   const [presetName, setPresetName] = useState('Main Show Layout');
   const [rebindingId, setRebindingId] = useState<string | null>(null);
   const [copiedRemoteUrl, setCopiedRemoteUrl] = useState(false);
   const [copiedNdiUrl, setCopiedNdiUrl] = useState(false);
   const [copiedSrtUrl, setCopiedSrtUrl] = useState(false);
+  const [copiedOmtUrl, setCopiedOmtUrl] = useState(false);
   const [midiLearningAction, setMidiLearningAction] = useState<MidiActionType | null>(null);
   const [midiDeviceNames, setMidiDeviceNames] = useState<string[]>([]);
   const [lanInfo, setLanInfo] = useState<{
@@ -952,29 +1022,26 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   const checkboxClass = 'w-3.5 h-3.5 accent-studio-pri rounded cursor-pointer';
 
   return (
-    <div
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-50 bg-transparent flex items-center justify-center p-4"
+    <FloatingStudioWindow
+      open={open}
+      minimized={minimized}
+      onMinimize={() => onMinimize?.()}
+      onClose={onClose}
+      onFocus={() => onFocus?.()}
+      zIndex={zIndex}
+      isFocused={isFocused}
+      title="Settings"
+      subtitle="Studio preferences, outputs, audio & video calls"
+      icon={<Settings className="w-4 h-4 text-studio-pri-hi" />}
+      initialWidth={1020}
+      initialHeight={660}
+      initialOffsetX={24}
+      initialOffsetY={12}
+      minWidth={680}
+      minHeight={440}
+      standout
     >
-      <div className="w-full max-w-5xl h-[84vh] max-h-[680px] bg-studio-card border border-studio-pri/45 rounded-xl overflow-hidden shadow-[0_28px_80px_rgba(0,0,0,0.88),0_0_0_1px_var(--t-glow-2)] flex flex-col">
-        {/* Modal Header */}
-        <div className="shrink-0 flex items-center justify-between px-4 py-2.5 bg-studio-elev border-b border-white/[0.08] gap-2">
-          <div className="flex items-center gap-2">
-            <Settings className="w-4 h-4 text-studio-pri-hi" />
-            <h2 className="text-sm font-display font-semibold text-white">Settings</h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Settings"
-            className="p-1 text-zinc-400 hover:text-white rounded border border-transparent hover:bg-studio-sec/70 hover:border-studio-pri/45 transition-all shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
+      <div className="w-full h-full bg-studio-card flex flex-col min-h-0">
         {/* Left Vertical Sidebar + Right Settings Panel */}
         <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
           <nav
@@ -983,18 +1050,36 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
           >
             {SETTINGS_MENU_ITEMS.map((item) => {
               const isActive = tab === item.id;
+              const videoCallCount =
+                item.id === 'video-calls'
+                  ? inputs.filter((i) => i.type === 'videocall').length
+                  : 0;
+              const hasLiveVideoCall =
+                item.id === 'video-calls' &&
+                inputs.some((i) => i.type === 'videocall' && i.callState === 'live');
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`px-4 py-[7px] text-[12px] text-left whitespace-nowrap transition-colors border-l-2 ${
+                  className={`px-4 py-[7px] text-[12px] text-left whitespace-nowrap transition-colors border-l-2 flex items-center justify-between gap-2 ${
                     isActive
                       ? 'bg-studio-sec text-white font-medium border-l-studio-pri-hi'
                       : 'border-l-transparent text-zinc-300 hover:bg-white/[0.05] hover:text-white'
                   }`}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {videoCallCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0 text-[9.5px] font-mono-tabular rounded ${
+                        hasLiveVideoCall
+                          ? 'bg-emerald-600/90 text-white'
+                          : 'bg-zinc-800 text-zinc-200'
+                      }`}
+                    >
+                      {videoCallCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1362,6 +1447,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             {tab === 'outputs' && (() => {
               const ndiReceiverUrl =
                 typeof window !== 'undefined' ? `${window.location.origin}/ndi` : '/ndi';
+              const omtReceiverUrl =
+                typeof window !== 'undefined' ? `${window.location.origin}/omt` : '/omt';
               const srtHostDisplay =
                 preferences.srtMode === 'caller'
                   ? preferences.srtHost || '127.0.0.1'
@@ -1374,7 +1461,45 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
 
               return (
                 <div className="space-y-4 text-xs">
+                  {/* Top Tabs: Outputs | NDI | SRT | OMT */}
+                  <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-zinc-950 border border-white/10">
+                    {(
+                      [
+                        { id: 'outputs', label: 'Outputs' },
+                        { id: 'ndi', label: 'NDI' },
+                        { id: 'srt', label: 'SRT' },
+                        { id: 'omt', label: 'OMT' },
+                      ] as const
+                    ).map((st) => {
+                      const active = outputsSubTab === st.id;
+                      const dotColor =
+                        st.id === 'ndi' && ndiSrtStatus.ndiState === 'live'
+                          ? 'bg-emerald-400'
+                          : st.id === 'srt' && ndiSrtStatus.srtState === 'live'
+                          ? 'bg-emerald-400'
+                          : st.id === 'omt' && omtStatus.state === 'live'
+                          ? 'bg-sky-400'
+                          : null;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setOutputsSubTab(st.id)}
+                          className={`px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                            active
+                              ? 'bg-studio-sec/90 text-white border-studio-pri/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                              : 'text-zinc-400 hover:text-white border-transparent hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          {dotColor && <span className={`w-1.5 h-1.5 rounded-full ${dotColor}`} />}
+                          <span>{st.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   {/* Output 1 & Output 2 NDI Routing */}
+                  {outputsSubTab === 'ndi' && (
                   <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -1521,8 +1646,10 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       </div>
                     </div>
                   </div>
+                  )}
 
                   {/* SRT Transport Output */}
+                  {outputsSubTab === 'srt' && (
                   <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
@@ -1662,8 +1789,275 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                       </button>
                     </div>
                   </div>
+                  )}
 
-                {/* Vertical 9:16 Simulcast Output */}
+                  {/* OMT (Open Media Transport) Output */}
+                  {outputsSubTab === 'omt' && (
+                  <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Wifi className="w-3.5 h-3.5 text-sky-400" />
+                        <span className="font-semibold text-white">OMT — Open Media Transport (OMT/1.0 LAN)</span>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 text-[10px] font-mono-tabular rounded border ${
+                          omtStatus.state === 'live'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                            : omtStatus.state === 'connecting'
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                            : omtStatus.state === 'error'
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                            : 'bg-zinc-900 text-zinc-400 border-white/10'
+                        }`}
+                      >
+                        {omtStatus.state === 'live'
+                          ? `OMT LIVE · ${omtStatus.receiverCount} RX · ${omtStatus.bitrateKbps} kbps`
+                          : omtStatus.message || 'OMT Standby'}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-2.5 rounded-md bg-zinc-950/75 border border-white/[0.07]">
+                      <label className="flex items-center gap-2 text-zinc-100 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(preferences.omtEnabled)}
+                          onChange={(e) => patchPrefs({ omtEnabled: e.target.checked })}
+                          className={checkboxClass}
+                        />
+                        <span>Enable OMT Output (Discovery &amp; Low-Latency LAN Relay)</span>
+                      </label>
+                      <span className="text-[10px] font-mono-tabular text-zinc-400">
+                        mDNS: _omt._tcp.local. · TCP {preferences.omtDiscoveryPort ?? 6399} / {preferences.omtStreamPortBase ?? 6400}–{(preferences.omtStreamPortBase ?? 6400) + 200}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="p-2.5 rounded bg-zinc-950/60 border border-white/[0.07] space-y-2">
+                        <label className="flex items-center gap-2 text-zinc-200 font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={preferences.omtOutput1Enabled ?? true}
+                            onChange={(e) => patchPrefs({ omtOutput1Enabled: e.target.checked })}
+                            className={checkboxClass}
+                          />
+                          <span>OMT Channel 1</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={preferences.omtOutput1Name ?? 'Switchboard - OMT 1 (PGM)'}
+                          onChange={(e) => patchPrefs({ omtOutput1Name: e.target.value })}
+                          placeholder="OMT 1 Stream Name"
+                          className="w-full px-2 py-1 text-[11px] bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                        />
+                        <select
+                          value={preferences.omtOutput1Source ?? 'Output'}
+                          onChange={(e) =>
+                            patchPrefs({ omtOutput1Source: e.target.value as OutputSourceChoice })
+                          }
+                          className={selectClass}
+                        >
+                          <option value="Output">Program (Output 1)</option>
+                          <option value="Preview">Preview</option>
+                          <option value="MultiView">MultiView</option>
+                        </select>
+                      </div>
+
+                      <div className="p-2.5 rounded bg-zinc-950/60 border border-white/[0.07] space-y-2">
+                        <label className="flex items-center gap-2 text-zinc-200 font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={preferences.omtOutput2Enabled ?? false}
+                            onChange={(e) => patchPrefs({ omtOutput2Enabled: e.target.checked })}
+                            className={checkboxClass}
+                          />
+                          <span>OMT Channel 2</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={preferences.omtOutput2Name ?? 'Switchboard - OMT 2 (PVW)'}
+                          onChange={(e) => patchPrefs({ omtOutput2Name: e.target.value })}
+                          placeholder="OMT 2 Stream Name"
+                          className="w-full px-2 py-1 text-[11px] bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                        />
+                        <select
+                          value={preferences.omtOutput2Source ?? 'Preview'}
+                          onChange={(e) =>
+                            patchPrefs({ omtOutput2Source: e.target.value as OutputSourceChoice })
+                          }
+                          className={selectClass}
+                        >
+                          <option value="Preview">Preview</option>
+                          <option value="Output">Program (Output 1)</option>
+                          <option value="MultiView">MultiView</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">Discovery Port</label>
+                        <input
+                          type="number"
+                          min={1024}
+                          max={65535}
+                          value={preferences.omtDiscoveryPort ?? 6399}
+                          onChange={(e) =>
+                            patchPrefs({
+                              omtDiscoveryPort: Math.max(
+                                1024,
+                                Math.min(65535, parseInt(e.target.value, 10) || 6399)
+                              ),
+                            })
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono-tabular bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">Stream Port Base</label>
+                        <input
+                          type="number"
+                          min={1024}
+                          max={65300}
+                          value={preferences.omtStreamPortBase ?? 6400}
+                          onChange={(e) =>
+                            patchPrefs({
+                              omtStreamPortBase: Math.max(
+                                1024,
+                                Math.min(65300, parseInt(e.target.value, 10) || 6400)
+                              ),
+                            })
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono-tabular bg-zinc-900 border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">Quality Preset</label>
+                        <select
+                          value={preferences.omtQuality ?? 'High'}
+                          onChange={(e) =>
+                            patchPrefs({ omtQuality: e.target.value as OmtQualityPreset })
+                          }
+                          className={selectClass}
+                        >
+                          <option value="Low">Low (50%)</option>
+                          <option value="Medium">Medium (67%)</option>
+                          <option value="High">High (85%)</option>
+                          <option value="Best">Best (100%)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-zinc-400 mb-1">Audio Format</label>
+                        <select
+                          value={preferences.omtAudioFormat ?? 'float32'}
+                          onChange={(e) =>
+                            patchPrefs({ omtAudioFormat: e.target.value as OmtAudioFormat })
+                          }
+                          className={selectClass}
+                        >
+                          <option value="float32">PCM Float32 (48kHz)</option>
+                          <option value="pcm16">PCM Int16 (48kHz)</option>
+                          <option value="off">Video Only</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 text-zinc-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(preferences.omtAlphaChannel)}
+                          onChange={(e) => patchPrefs({ omtAlphaChannel: e.target.checked })}
+                          className={checkboxClass}
+                        />
+                        <span className="text-[11px]">Send Alpha Channel (BGRA / WebP transparency)</span>
+                      </label>
+                      <span
+                        className={`text-[10.5px] ${
+                          omtStatus.nativeLibOmtPresent ? 'text-emerald-400' : 'text-amber-300/90'
+                        }`}
+                      >
+                        {omtStatus.nativeLibOmtPresent
+                          ? 'Native libomt binary detected (LIBOMT_PATH)'
+                          : 'Web/LAN relay active (/ws/omt). For native vMix 29 / OBS OMT discovery, set LIBOMT_PATH on the host.'}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <div className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded bg-zinc-950 border border-white/10 font-mono-tabular text-[11px] text-sky-300 truncate">
+                        {omtReceiverUrl}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(omtReceiverUrl).catch(() => {});
+                          setCopiedOmtUrl(true);
+                          window.setTimeout(() => setCopiedOmtUrl(false), 1800);
+                        }}
+                        className="px-2.5 py-1.5 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-white/10 text-[11px] flex items-center gap-1 shrink-0 transition-colors"
+                      >
+                        {copiedOmtUrl ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedOmtUrl ? 'Copied' : 'Copy OMT URL'}</span>
+                      </button>
+                      <a
+                        href="/omt"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 rounded bg-sky-600/85 hover:bg-sky-500 text-white border border-sky-400/40 text-[11px] flex items-center gap-1 shrink-0 transition-colors"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open OMT Receiver</span>
+                      </a>
+                    </div>
+                  </div>
+                  )}
+
+                {/* Vertical 9:16 Simulcast Output & General Routing */}
+                {outputsSubTab === 'outputs' && (
+                <div className="space-y-4">
+                  <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
+                    <div className="flex items-center gap-2 font-semibold text-white">
+                      <Monitor className="w-3.5 h-3.5 text-studio-pri-hi" />
+                      <span>Primary Studio Outputs (Output 1 &amp; Output 2)</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-2.5 rounded-md bg-zinc-950/60 border border-white/[0.06] space-y-1.5">
+                        <div className="text-[11px] font-medium text-zinc-200">Output 1 Source</div>
+                        <select
+                          value={preferences.output1Source}
+                          onChange={(e) =>
+                            patchPrefs({
+                              output1Source: e.target.value as StudioPreferences['output1Source'],
+                            })
+                          }
+                          className={selectClass}
+                        >
+                          <option value="Output">Program Output</option>
+                          <option value="Preview">Preview</option>
+                          <option value="MultiView">MultiView</option>
+                        </select>
+                      </div>
+                      <div className="p-2.5 rounded-md bg-zinc-950/60 border border-white/[0.06] space-y-1.5">
+                        <div className="text-[11px] font-medium text-zinc-200">Output 2 Source</div>
+                        <select
+                          value={preferences.output2Source}
+                          onChange={(e) =>
+                            patchPrefs({
+                              output2Source: e.target.value as StudioPreferences['output2Source'],
+                            })
+                          }
+                          className={selectClass}
+                        >
+                          <option value="Preview">Preview</option>
+                          <option value="Output">Program Output</option>
+                          <option value="MultiView">MultiView</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
                 <div className="p-3.5 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3">
                   <div className="flex items-center gap-1.5 font-semibold text-white">
                     <Smartphone className="w-3.5 h-3.5 text-studio-pri-hi" />
@@ -1868,6 +2262,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                     </button>
                   </div>
                 </div>
+                </div>
+                )}
               </div>
               );
             })()}
@@ -2930,6 +3326,39 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
               </div>
             )}
 
+            {/* 11B. VIDEO CALLS */}
+            {tab === 'video-calls' && (
+              <div className="space-y-3 text-xs">
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  Create and name remote guest video call slots, copy individual or bulk invite
+                  links, reconnect guests after a browser refresh, or permanently delete any link
+                  that should no longer be reusable.
+                </p>
+                <VideoCallManagerPanel
+                  embedded
+                  inputs={inputs}
+                  onAddVideoCall={(name, options) => onAddVideoCall?.(name, options)}
+                  onConnectToCall={(payload) => onConnectToCall?.(payload)}
+                  onUpdateCallPassword={(inputId, enabled, password) =>
+                    onUpdateCallPassword?.(inputId, enabled, password)
+                  }
+                  onRenameCall={(inputId, nextName) => onRenameCall?.(inputId, nextName)}
+                  onCopyCallInvite={(inputId) => onCopyCallInvite?.(inputId)}
+                  onReconnectCallGuest={(inputId) => onReconnectCallGuest?.(inputId)}
+                  onDeleteCallLink={(inputId) => onDeleteCallLink?.(inputId)}
+                  onCopyAllLinks={() => onCopyAllCallLinks?.()}
+                  onToggleReturnFeed={(inputId) => onToggleCallReturnFeed?.(inputId)}
+                  returnFeedSettings={callReturnFeedSettings}
+                  onUpdateReturnFeedSettings={onUpdateCallReturnFeedSettings}
+                  masterControls={callMasterControls}
+                  onUpdateMasterControls={onUpdateCallMasterControls}
+                  onReconnectAllGuests={onReconnectAllCallGuests}
+                  onDisconnectAllGuests={onDisconnectAllCallGuests}
+                  onPopOut={onPopOutVideoCalls}
+                />
+              </div>
+            )}
+
             {/* 12. SHORTCUTS */}
             {tab === 'shortcuts' && (
               <div className="space-y-2.5 text-xs">
@@ -3274,7 +3703,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </FloatingStudioWindow>
   );
 };
 
@@ -3404,10 +3833,15 @@ export const ExternalOutputModal: React.FC<ExternalOutputModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
+      className="fixed inset-0 z-50 bg-transparent flex items-center justify-center p-4"
+    >
       <div
         ref={containerRef}
-        className="w-full max-w-4xl bg-zinc-950 border border-white/10 rounded-xl overflow-hidden shadow-2xl"
+        className="w-full max-w-4xl bg-zinc-950 border-2 border-studio-pri/60 rounded-xl overflow-hidden shadow-[0_28px_84px_rgba(0,0,0,0.94),0_0_0_1px_rgba(255,255,255,0.12)]"
       >
         <div className="flex items-center justify-between px-4 py-2.5 bg-zinc-900 border-b border-white/[0.08]">
           <span className="text-xs font-semibold text-white">
@@ -3507,8 +3941,13 @@ export const VerticalSettingsModal: React.FC<VerticalSettingsModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-transparent flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-lg bg-studio-card border-2 border-fuchsia-500/70 rounded-xl overflow-hidden shadow-[0_28px_84px_rgba(0,0,0,0.94),0_0_0_1px_rgba(255,255,255,0.12)]">
         <div className="flex items-center justify-between px-4 py-3 bg-fuchsia-950/90 border-b border-fuchsia-800/60">
           <div className="flex items-center gap-2">
             <Smartphone className="w-4 h-4 text-fuchsia-300" />
@@ -3810,8 +4249,13 @@ export const StreamSettingsModal: React.FC<StreamSettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-2xl bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-transparent flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-2xl bg-studio-card border-2 border-studio-pri/60 rounded-xl overflow-hidden shadow-[0_28px_84px_rgba(0,0,0,0.94),0_0_0_1px_rgba(255,255,255,0.12)]">
         <div className="flex items-center justify-between px-4 py-3 bg-studio-elev border-b border-white/[0.08] gap-2">
           <div className="flex items-center gap-2">
             <Radio className="w-4 h-4 text-studio-pri-hi" />
@@ -4144,8 +4588,13 @@ export const RecordingSettingsModal: React.FC<RecordingSettingsModalProps> = ({
       : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-transparent flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-lg bg-studio-card border-2 border-studio-pri/60 rounded-xl overflow-hidden shadow-[0_28px_84px_rgba(0,0,0,0.94),0_0_0_1px_rgba(255,255,255,0.12)]">
         <div className="flex items-center justify-between px-4 py-3 bg-studio-elev border-b border-white/[0.08]">
           <div className="flex items-center gap-2">
             <Disc className="w-4 h-4 text-studio-pri-hi" />
@@ -4358,8 +4807,13 @@ export const DesktopCapturePickerModal: React.FC<DesktopCapturePickerModalProps>
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.85)]">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-transparent flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-3xl bg-studio-card border-2 border-studio-pri/60 rounded-xl overflow-hidden shadow-[0_28px_84px_rgba(0,0,0,0.94),0_0_0_1px_rgba(255,255,255,0.12)]">
         <div className="flex items-center justify-between px-4 py-3 bg-studio-elev border-b border-white/[0.08]">
           <div className="flex items-center gap-2">
             <Monitor className="w-4 h-4 text-studio-pri-hi" />

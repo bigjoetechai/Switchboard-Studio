@@ -13,11 +13,13 @@ import { getActiveSubtitleCueText, SubtitleCue } from './videoSubtitleExtractor'
 import { webglChromaKeyer } from './webglChromaKey';
 import { ndiInputReceiver } from './ndiInputReceiver';
 import { renderTelestratorStrokes } from './telestratorRenderer';
+import { drawGTComposition } from './gtTitleEngine';
 
 export interface MediaSourceRegistry {
   images: Map<string, HTMLImageElement>;
   videos: Map<string, HTMLVideoElement>;
   streams: Map<string, MediaStream>;
+  omtCanvases?: Map<string, HTMLCanvasElement>;
   subtitles?: Map<string, SubtitleCue[]>;
   subtitleOverlays?: Map<string, HTMLVideoElement>;
   globalSubtitleStyle?: SubtitleStyleConfig;
@@ -432,6 +434,11 @@ export function drawTitleGraphic(
   cfg: TitleConfig,
   timeMs: number
 ) {
+  if (cfg.gtMode && Array.isArray(cfg.gtLayers)) {
+    drawGTComposition(ctx, w, h, cfg, timeMs);
+    return;
+  }
+
   const accent = cfg.accentColor || '#DC2626';
   const bg = cfg.bgColor || '#0F172A';
   const txt = cfg.textColor || '#F8FAFC';
@@ -756,13 +763,55 @@ function drawBaseInputSource(
     return;
   }
 
+  if (input.type === 'omt') {
+    const omtCanvas = registry.omtCanvases?.get(input.id);
+    if (omtCanvas && omtCanvas.width > 0 && omtCanvas.height > 0 && input.omtStatus === 'connected') {
+      drawMediaSource(ctx, omtCanvas, omtCanvas.width, omtCanvas.height, w, h, input, fitMode);
+      return;
+    }
+    const grad = ctx.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, '#07141f');
+    grad.addColorStop(1, '#0f1f30');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    const stroke =
+      input.omtStatus === 'error'
+        ? 'rgba(248, 113, 113, 0.7)'
+        : input.omtStatus === 'reconnecting' || input.omtStatus === 'connecting'
+        ? 'rgba(251, 191, 36, 0.65)'
+        : 'rgba(56, 189, 248, 0.5)';
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = Math.max(1.5, h * 0.004);
+    ctx.strokeRect(w * 0.06, h * 0.08, w * 0.88, h * 0.84);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = `700 ${Math.round(h * 0.048)}px "Inter", sans-serif`;
+    ctx.fillText(`OMT RECEIVER · ${input.omtSourceName || input.name}`.slice(0, 44), w / 2, h * 0.42);
+    ctx.fillStyle =
+      input.omtStatus === 'error'
+        ? '#FCA5A5'
+        : input.omtStatus === 'reconnecting' || input.omtStatus === 'connecting'
+        ? '#FCD34D'
+        : '#38BDF8';
+    ctx.font = `600 ${Math.round(h * 0.032)}px "Inter", sans-serif`;
+    const sub =
+      input.omtStatus === 'error'
+        ? input.omtError || 'OMT connection error — retrying'
+        : input.omtStatus === 'reconnecting'
+        ? 'Reconnecting to OMT sender...'
+        : input.omtSourceAddress || 'Waiting for omt:// video frames...';
+    ctx.fillText(sub.slice(0, 58), w / 2, h * 0.54);
+    return;
+  }
+
   if (input.type === 'title' && input.titleConfig) {
     drawTitleGraphic(ctx, w, h, input.titleConfig, timeMs);
     return;
   }
 
   if (input.type === 'bible' && input.bibleDisplay) {
-    renderBibleOverlayToContext(ctx, w, h, input.bibleDisplay, 1);
+    renderBibleOverlayToContext(ctx, w, h, input.bibleDisplay, 1, timeMs);
     return;
   }
 
@@ -881,10 +930,63 @@ function drawBaseInputSource(
     return;
   }
 
+  if (input.type === 'videocall') {
+    const vid = registry.videos.get(input.id);
+    if (
+      vid &&
+      vid.readyState >= 2 &&
+      vid.videoWidth > 0 &&
+      input.callGuestCamOn !== false
+    ) {
+      drawMediaSource(ctx, vid, vid.videoWidth, vid.videoHeight, w, h, input, fitMode);
+      return;
+    }
+
+    ctx.fillStyle = '#0B1220';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle =
+      input.callState === 'live'
+        ? 'rgba(16, 185, 129, 0.55)'
+        : input.callState === 'connecting'
+        ? 'rgba(245, 158, 11, 0.55)'
+        : 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = Math.max(1.5, h * 0.004);
+    ctx.strokeRect(w * 0.06, h * 0.08, w * 0.88, h * 0.84);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle =
+      input.callState === 'live'
+        ? '#34D399'
+        : input.callState === 'connecting'
+        ? '#FBBF24'
+        : '#38BDF8';
+    ctx.font = `700 ${Math.round(h * 0.046)}px "Inter", sans-serif`;
+    const statusHeadline =
+      input.callState === 'live'
+        ? input.callGuestCamOn === false
+          ? `${input.callGuestName || 'GUEST'} · CAMERA OFF`
+          : `LIVE GUEST · ${input.callGuestName || input.name}`
+        : input.callState === 'connecting'
+        ? `CONNECTING · ${input.callGuestName || 'GUEST'}`
+        : `REMOTE VIDEO CALL · ${input.name}`;
+    ctx.fillText(statusHeadline.slice(0, 44), w / 2, h * 0.42);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = `600 ${Math.round(h * 0.032)}px "Inter", sans-serif`;
+    const sub =
+      input.callState === 'live' && input.callGuestCamOn === false
+        ? 'Audio connected — waiting for guest camera'
+        : input.callRoomId
+        ? `Invite room: /call/${input.callRoomId}`
+        : input.callLabel || 'Open settings to copy guest invite link';
+    ctx.fillText(sub.slice(0, 56), w / 2, h * 0.54);
+    return;
+  }
+
   if (
     input.type === 'replay' ||
     input.type === 'browser' ||
-    input.type === 'videocall' ||
     input.type === 'zoom'
   ) {
     ctx.fillStyle = '#0F172A';
@@ -896,7 +998,6 @@ function drawBaseInputSource(
     const badgeMap: Record<string, string> = {
       replay: 'INSTANT REPLAY CHANNEL',
       browser: 'LIVE WEB BROWSER SOURCE',
-      videocall: 'VIDEO CALL GUEST',
       zoom: 'ZOOM PARTICIPANT',
     };
 
@@ -1563,35 +1664,381 @@ function wrapCanvasText(
   return lines;
 }
 
+interface StyledTextToken {
+  text: string;
+  woj: boolean;
+  italic: boolean;
+}
+
+function parseHexRgb(hex: string | undefined, fallback: [number, number, number]): [number, number, number] {
+  if (!hex) return fallback;
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (full.length !== 6) return fallback;
+  const num = parseInt(full, 16);
+  if (!Number.isFinite(num)) return fallback;
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function decodeBasicEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ');
+}
+
+function tokenizeSanitizedBibleHtml(html: string | undefined, fallbackText: string): StyledTextToken[] {
+  if (!html) return [{ text: fallbackText, woj: false, italic: false }];
+  const parts = html.match(/(<[^>]+>|[^<]+)/g) || [fallbackText];
+  const tokens: StyledTextToken[] = [];
+  let wojDepth = 0;
+  let italicDepth = 0;
+  const tagStack: Array<'woj' | 'italic' | 'other'> = [];
+
+  for (const part of parts) {
+    if (part.startsWith('<')) {
+      if (/^<br\b/i.test(part)) {
+        tokens.push({ text: ' ', woj: wojDepth > 0, italic: italicDepth > 0 });
+      } else if (part.startsWith('</')) {
+        const popped = tagStack.pop();
+        if (popped === 'woj') wojDepth = Math.max(0, wojDepth - 1);
+        else if (popped === 'italic') italicDepth = Math.max(0, italicDepth - 1);
+      } else if (/class\s*=\s*["']?woj\b/i.test(part)) {
+        tagStack.push('woj');
+        wojDepth += 1;
+      } else if (/^<(?:i|em)\b/i.test(part)) {
+        tagStack.push('italic');
+        italicDepth += 1;
+      } else {
+        tagStack.push('other');
+      }
+      continue;
+    }
+    const decoded = decodeBasicEntities(part);
+    if (decoded) {
+      tokens.push({ text: decoded, woj: wojDepth > 0, italic: italicDepth > 0 });
+    }
+  }
+  return tokens.length > 0 ? tokens : [{ text: fallbackText, woj: false, italic: false }];
+}
+
+function wrapStyledBibleTokens(
+  ctx: CanvasRenderingContext2D,
+  tokens: StyledTextToken[],
+  maxW: number
+): StyledTextToken[][] {
+  const words: StyledTextToken[] = [];
+  for (const tok of tokens) {
+    const pieces = tok.text.match(/\S+\s*|\s+/g) || [];
+    for (const p of pieces) words.push({ text: p, woj: tok.woj, italic: tok.italic });
+  }
+  const lines: StyledTextToken[][] = [];
+  let current: StyledTextToken[] = [];
+  let curW = 0;
+  for (const word of words) {
+    const wWidth = ctx.measureText(word.text).width;
+    if (current.length > 0 && curW + wWidth > maxW && word.text.trim().length > 0) {
+      lines.push(current);
+      current = [];
+      curW = 0;
+      if (!word.text.trim()) continue;
+    }
+    current.push(word);
+    curW += wWidth;
+  }
+  if (current.length > 0) lines.push(current);
+  return lines;
+}
+
+function countTokenChars(tokens: StyledTextToken[]): number {
+  let sum = 0;
+  for (const tok of tokens) {
+    sum += Array.from(tok.text).length;
+  }
+  return sum;
+}
+
+function truncateLineTokens(
+  lineTokens: StyledTextToken[],
+  maxChars: number
+): { tokens: StyledTextToken[]; used: number } {
+  if (maxChars <= 0) return { tokens: [], used: 0 };
+  const out: StyledTextToken[] = [];
+  let remaining = maxChars;
+  let used = 0;
+  for (const tok of lineTokens) {
+    if (remaining <= 0) break;
+    const chars = Array.from(tok.text);
+    if (chars.length <= remaining) {
+      out.push(tok);
+      remaining -= chars.length;
+      used += chars.length;
+    } else {
+      out.push({ ...tok, text: chars.slice(0, remaining).join('') });
+      used += remaining;
+      remaining = 0;
+    }
+  }
+  return { tokens: out, used };
+}
+
+function buildBibleTitleConfig(
+  base: TitleConfig,
+  scriptureText: string,
+  refLabel: string
+): TitleConfig {
+  const cloned: TitleConfig = {
+    ...base,
+    headline: refLabel,
+    subtitle: scriptureText,
+    gtAnimationTriggerMs: undefined,
+  };
+  if (base.gtMode && Array.isArray(base.gtLayers) && base.gtLayers.length > 0) {
+    const textIndices = base.gtLayers
+      .map((l, idx) => (l.type === 'text' ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    let scriptureIdx = base.gtLayers.findIndex(
+      (l) => l.type === 'text' && (l.dataFieldKey === 'scripture' || l.dataFieldKey === 'body')
+    );
+    let refIdx = base.gtLayers.findIndex(
+      (l) => l.type === 'text' && (l.dataFieldKey === 'reference' || l.dataFieldKey === 'ref')
+    );
+    if (scriptureIdx === -1 && refIdx === -1) {
+      const headIdx = base.gtLayers.findIndex((l) => l.type === 'text' && l.dataFieldKey === 'headline');
+      const subIdx = base.gtLayers.findIndex((l) => l.type === 'text' && l.dataFieldKey === 'subtitle');
+      if (subIdx >= 0 && headIdx >= 0) {
+        refIdx = headIdx;
+        scriptureIdx = subIdx;
+      } else if (textIndices.length >= 2) {
+        const sortedBySize = [...textIndices].sort(
+          (a, b) => (base.gtLayers![b].fontSize ?? 32) - (base.gtLayers![a].fontSize ?? 32)
+        );
+        scriptureIdx = sortedBySize[0];
+        refIdx = sortedBySize[1];
+      } else if (textIndices.length === 1) {
+        scriptureIdx = textIndices[0];
+      }
+    }
+
+    cloned.gtLayers = base.gtLayers.map((layer, idx) => {
+      if (idx === scriptureIdx) return { ...layer, text: scriptureText };
+      if (idx === refIdx) return { ...layer, text: refLabel };
+      return layer;
+    });
+  }
+  return cloned;
+}
+
 export function renderBibleOverlayToContext(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   bible: BibleDisplayState,
-  opacity = 1
+  opacity = 1,
+  timeMs?: number
 ) {
   if (!bible.scripture || opacity <= 0.01) return;
 
-  const { scripture, layout, fontScale, bgOpacity, accentColor, showVersionBadge } = bible;
+  const {
+    scripture,
+    layout,
+    fontScale,
+    bgOpacity,
+    accentColor,
+    showVersionBadge,
+    showVerseNumber = true,
+    verseFontScale = 'md',
+    verseFontSizeCustom,
+    scriptureFontSizeCustom,
+    fontFamily,
+    textColor,
+    bgColor,
+    showCopyright,
+    fx,
+    fxDurationMs,
+    fxTriggerMs,
+    customTitleConfig,
+  } = bible;
+
+  const nowMs = timeMs ?? (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const fxMode = fx || 'none';
+  const fxDur = Math.max(200, Math.min(4000, fxDurationMs ?? 800));
+  const rawP =
+    fxMode !== 'none' && fxTriggerMs && fxTriggerMs > 0
+      ? Math.max(0, Math.min(1, (nowMs - fxTriggerMs) / fxDur))
+      : 1;
+  const eased = 1 - Math.pow(1 - rawP, 3);
+  const isTypeOnFx = fxMode === 'type-on' || fxMode === 'zoom-type-on';
+  const isTypeFx =
+    fxMode === 'typewriter' ||
+    fxMode === 'zoom-typewriter' ||
+    isTypeOnFx;
+  const isZoomFx =
+    fxMode === 'zoom-in' ||
+    fxMode === 'zoom-typewriter' ||
+    fxMode === 'zoom-type-on';
+
+  let fxAlpha = opacity;
+  let fxDx = 0;
+  let fxDy = 0;
+  let fxScale = 1;
+  let fxBlur = 0;
+
+  if (rawP < 1) {
+    if (fxMode === 'fade') fxAlpha *= eased;
+    else if (fxMode === 'slide-up') {
+      fxAlpha *= eased;
+      fxDy = (1 - eased) * h * 0.08;
+    } else if (fxMode === 'slide-left') {
+      fxAlpha *= eased;
+      fxDx = (1 - eased) * w * 0.09;
+    } else if (fxMode === 'zoom-in') {
+      fxAlpha *= eased;
+      fxScale = 0.85 + 0.15 * eased;
+    } else if (fxMode === 'zoom-typewriter' || fxMode === 'zoom-type-on') {
+      fxAlpha *= Math.min(1, rawP * 2.4);
+      fxScale = 0.84 + 0.16 * eased;
+    } else if (fxMode === 'blur-reveal') {
+      fxAlpha *= eased;
+      fxBlur = (1 - eased) * 10;
+    }
+  }
+
+  const slideTag =
+    scripture.totalSlides && scripture.totalSlides > 1
+      ? ` (${(scripture.slideIndex ?? 0) + 1}/${scripture.totalSlides})`
+      : '';
+  const refLabel = `${scripture.reference.toUpperCase()}${slideTag}`;
+  const verCode = scripture.version.toUpperCase();
+
+  // Compute display text/html respecting showVerseNumber toggle
+  const displayScriptureText = (() => {
+    if (scripture.rawVerses && scripture.rawVerses.length > 0) {
+      return scripture.rawVerses
+        .map((v) => (showVerseNumber ? `${v.verse} ${v.text}` : v.text))
+        .join(' ');
+    }
+    const raw = scripture.text;
+    if (showVerseNumber) {
+      if (
+        scripture.startVerse === scripture.endVerse &&
+        !/^\d+\s+/.test(raw.trimStart())
+      ) {
+        return `${scripture.startVerse} ${raw}`;
+      }
+      return raw;
+    }
+    // Hide leading verse number if single verse prefix matches startVerse
+    if (scripture.startVerse === scripture.endVerse) {
+      const leadRe = new RegExp(`^${scripture.startVerse}\\s+`);
+      return raw.replace(leadRe, '');
+    }
+    return raw;
+  })();
+
+  const displayScriptureHtml = (() => {
+    if (scripture.rawVerses && scripture.rawVerses.length > 0) {
+      if (!scripture.rawVerses.some((v) => Boolean(v.html))) return undefined;
+      return scripture.rawVerses
+        .map((v) => {
+          const content = v.html || v.text;
+          return showVerseNumber ? `${v.verse} ${content}` : content;
+        })
+        .join(' ');
+    }
+    if (!scripture.html) return undefined;
+    if (showVerseNumber) {
+      if (
+        scripture.startVerse === scripture.endVerse &&
+        !/^(?:<[^>]+>)*\d+\s+/.test(scripture.html.trimStart())
+      ) {
+        return `${scripture.startVerse} ${scripture.html}`;
+      }
+      return scripture.html;
+    }
+    if (scripture.startVerse === scripture.endVerse) {
+      const leadRe = new RegExp(`^((?:<[^>]+>)*)${scripture.startVerse}\\s+`);
+      return scripture.html.replace(leadRe, '$1');
+    }
+    return scripture.html;
+  })();
+
+  // If a Title Studio layout is attached, render via drawTitleGraphic with FX transform
+  if (customTitleConfig) {
+    const textChars = Array.from(displayScriptureText);
+    const typedCount =
+      isTypeFx && rawP < 1 ? Math.max(0, Math.floor(textChars.length * rawP)) : textChars.length;
+    const cursorChar =
+      isTypeOnFx && rawP < 1 && Math.floor(nowMs / 240) % 2 === 0 ? '|' : '';
+    const visibleText =
+      isTypeFx && rawP < 1 ? textChars.slice(0, typedCount).join('') + cursorChar : displayScriptureText;
+    const mappedCfg = buildBibleTitleConfig(
+      customTitleConfig,
+      visibleText,
+      showVersionBadge ? `${refLabel} · ${verCode}` : refLabel
+    );
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, fxAlpha));
+    if (fxBlur > 0.2) ctx.filter = `blur(${fxBlur.toFixed(1)}px)`;
+    if (fxDx !== 0 || fxDy !== 0) ctx.translate(fxDx, fxDy);
+    if (isZoomFx && fxScale !== 1) {
+      ctx.translate(w / 2, h / 2);
+      ctx.scale(fxScale, fxScale);
+      ctx.translate(-w / 2, -h / 2);
+    }
+    drawTitleGraphic(ctx, w, h, mappedCfg, nowMs);
+    ctx.filter = 'none';
+    ctx.restore();
+    return;
+  }
+
   const accent = accentColor || '#8B5CF6';
+  const bodyColor = textColor || '#F8FAFC';
+  const [bgR, bgG, bgB] = parseHexRgb(bgColor, [9, 12, 19]);
   const alpha = Math.max(0, Math.min(1, bgOpacity));
   const isVertical = h > w;
+  // UTF-8 fallback stack ensures Twi characters (ɔ, ɛ, Ɔ, Ɛ) render crisply on canvas
+  const fontStack = fontFamily
+    ? `"${fontFamily}", "Noto Sans", "Inter", "Segoe UI", "DejaVu Sans", sans-serif`
+    : '"Inter", "Noto Sans", "Segoe UI", "DejaVu Sans", sans-serif';
+  const fullRichTokens = tokenizeSanitizedBibleHtml(displayScriptureHtml, displayScriptureText);
+  const copyrightText = showCopyright && scripture.copyright ? scripture.copyright.trim() : '';
+  // Pre-compute character budget for smooth character-by-character typing (never wraps mid-animation)
+  const typingActive = isTypeFx && rawP < 1;
+  const showTypingCursor = isTypeOnFx && rawP < 1 && Math.floor(nowMs / 220) % 2 === 0;
 
   const scaleFactor =
     fontScale === 'sm' ? 0.84 : fontScale === 'lg' ? 1.16 : fontScale === 'xl' ? 1.32 : 1.0;
+  const verseScaleFactor =
+    verseFontScale === 'sm'
+      ? 0.82
+      : verseFontScale === 'lg'
+      ? 1.2
+      : verseFontScale === 'xl'
+      ? 1.4
+      : 1.0;
+  const hScale = h / 1080;
 
   ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, opacity));
-
-  const refLabel = scripture.reference.toUpperCase();
-  const verCode = scripture.version.toUpperCase();
+  ctx.globalAlpha = Math.max(0, Math.min(1, fxAlpha));
+  if (fxBlur > 0.2) ctx.filter = `blur(${fxBlur.toFixed(1)}px)`;
+  if (fxDx !== 0 || fxDy !== 0) ctx.translate(fxDx, fxDy);
+  if (isZoomFx && fxScale !== 1) {
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(fxScale, fxScale);
+    ctx.translate(-w / 2, -h / 2);
+  }
 
   if (layout === 'full-screen') {
     // Full-screen broadcast scripture slide
     const grad = ctx.createLinearGradient(0, 0, w, h);
-    grad.addColorStop(0, `rgba(6, 10, 20, ${Math.max(0.25, alpha)})`);
-    grad.addColorStop(0.5, `rgba(11, 18, 34, ${Math.max(0.25, alpha)})`);
-    grad.addColorStop(1, `rgba(6, 9, 16, ${Math.max(0.25, alpha)})`);
+    grad.addColorStop(0, `rgba(${bgR}, ${bgG}, ${bgB}, ${Math.max(0.25, alpha)})`);
+    grad.addColorStop(0.5, `rgba(${Math.min(255, bgR + 4)}, ${Math.min(255, bgG + 6)}, ${Math.min(255, bgB + 12)}, ${Math.max(0.25, alpha)})`);
+    grad.addColorStop(1, `rgba(${bgR}, ${bgG}, ${bgB}, ${Math.max(0.25, alpha)})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
@@ -1604,105 +2051,169 @@ export function renderBibleOverlayToContext(
 
     const padX = w * 0.1;
     const maxTextW = w - padX * 2;
-    const maxBodyH = h * 0.58;
-    let bodyFontPx = Math.round((isVertical ? w * 0.056 : h * 0.058) * scaleFactor);
-    let lines: string[] = [];
+    const maxBodyH = scriptureFontSizeCustom ? h * 0.72 : h * 0.58;
+    let bodyFontPx = scriptureFontSizeCustom
+      ? Math.max(14, Math.round(scriptureFontSizeCustom * hScale))
+      : Math.round((isVertical ? w * 0.056 : h * 0.058) * scaleFactor);
+    let styledLines: StyledTextToken[][] = [];
 
     while (bodyFontPx >= 14) {
-      ctx.font = `700 ${bodyFontPx}px "Inter", sans-serif`;
-      lines = wrapCanvasText(ctx, `“${scripture.text}”`, maxTextW);
-      if (lines.length * bodyFontPx * 1.38 <= maxBodyH) break;
+      ctx.font = `700 ${bodyFontPx}px ${fontStack}`;
+      styledLines = wrapStyledBibleTokens(ctx, fullRichTokens, maxTextW);
+      if (styledLines.length * bodyFontPx * 1.38 <= maxBodyH) break;
       bodyFontPx -= 2;
     }
 
+    const totalWrappedChars = styledLines.reduce((sum, ln) => sum + countTokenChars(ln), 0);
+    let charsRemaining = typingActive
+      ? Math.max(0, Math.floor(totalWrappedChars * rawP))
+      : totalWrappedChars;
+
     const lineH = bodyFontPx * 1.38;
-    const bodyBlockH = lines.length * lineH;
-    const refFontPx = Math.max(13, Math.round(bodyFontPx * 0.56));
+    const bodyBlockH = styledLines.length * lineH;
+    const refFontPx = verseFontSizeCustom
+      ? Math.max(10, Math.round(verseFontSizeCustom * hScale))
+      : Math.max(13, Math.round(bodyFontPx * 0.56 * verseScaleFactor));
     const totalH = bodyBlockH + refFontPx * 2.4;
     const startY = (h - totalH) / 2;
 
-    // Accent bar above scripture
-    const ruleW = Math.min(w * 0.14, 120);
-    ctx.fillStyle = accent;
-    drawRoundedRectPath(ctx, (w - ruleW) / 2, startY - refFontPx * 0.9, ruleW, Math.max(3, h * 0.006), 3);
-    ctx.fill();
+    // Accent bar above scripture (toggleable in Bible Studio)
+    if (bible.showFullscreenAccentLine !== false) {
+      const ruleW = Math.min(w * 0.14, 120);
+      ctx.fillStyle = accent;
+      drawRoundedRectPath(ctx, (w - ruleW) / 2, startY - refFontPx * 0.9, ruleW, Math.max(3, h * 0.006), 3);
+      ctx.fill();
+    }
 
-    // Scripture lines
-    ctx.fillStyle = '#F8FAFC';
-    ctx.textAlign = 'center';
+    // Scripture lines (supporting red .woj words of Jesus & smooth non-jumping typing)
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
     ctx.shadowBlur = 12;
-    ctx.font = `700 ${bodyFontPx}px "Inter", sans-serif`;
-    lines.forEach((line, idx) => {
-      ctx.fillText(line, w / 2, startY + idx * lineH);
+    let cursorDrawn = false;
+    styledLines.forEach((lineTokens, idx) => {
+      const fullLineWidth = lineTokens.reduce((sum, tok) => {
+        ctx.font = `${tok.italic ? 'italic ' : ''}700 ${bodyFontPx}px ${fontStack}`;
+        return sum + ctx.measureText(tok.text).width;
+      }, 0);
+      let cursorX = (w - fullLineWidth) / 2;
+      const y = startY + idx * lineH;
+      const { tokens: visibleLineTokens, used } = typingActive
+        ? truncateLineTokens(lineTokens, charsRemaining)
+        : { tokens: lineTokens, used: countTokenChars(lineTokens) };
+      charsRemaining -= used;
+      for (const tok of visibleLineTokens) {
+        ctx.font = `${tok.italic ? 'italic ' : ''}700 ${bodyFontPx}px ${fontStack}`;
+        ctx.fillStyle = tok.woj ? '#F87171' : bodyColor;
+        ctx.fillText(tok.text, cursorX, y);
+        cursorX += ctx.measureText(tok.text).width;
+      }
+      if (showTypingCursor && !cursorDrawn && charsRemaining <= 0) {
+        cursorDrawn = true;
+        ctx.fillStyle = accent;
+        ctx.fillRect(cursorX + 2, y + bodyFontPx * 0.08, Math.max(2, bodyFontPx * 0.08), bodyFontPx * 0.92);
+      }
     });
     ctx.shadowBlur = 0;
 
-    // Reference + Version Pill below
+    // Reference + Version abbreviation label below
     const refY = startY + bodyBlockH + refFontPx * 0.9;
-    ctx.font = `700 ${refFontPx}px "Inter", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.font = `700 ${refFontPx}px ${fontStack}`;
     const refText = showVersionBadge ? `${refLabel}  ·  ${verCode}` : refLabel;
     ctx.fillStyle = accent;
     ctx.fillText(refText, w / 2, refY);
+
+    if (copyrightText) {
+      const cpPx = Math.max(10, Math.round(h * 0.017));
+      ctx.font = `500 ${cpPx}px ${fontStack}`;
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.65)';
+      ctx.fillText(copyrightText.slice(0, 120), w / 2, h - cpPx * 1.9);
+    }
 
     ctx.restore();
     return;
   }
 
-  // Lower Third, Upper Third, or Side Card
+  // Lower Third, Upper Third, or Side Card (sleek normal broadcast proportions)
   const isSide = layout === 'side-card';
-  const boxW = isSide ? (isVertical ? w * 0.88 : w * 0.38) : isVertical ? w * 0.92 : w * 0.86;
-  const padX = Math.max(14, boxW * 0.032);
-  const padY = Math.max(10, h * 0.022);
-  const maxTextW = boxW - padX * 2 - Math.max(8, w * 0.01);
-  const maxBodyH = isSide ? h * 0.56 : h * 0.2;
+  const boxW = isSide
+    ? isVertical
+      ? w * 0.88
+      : w * 0.34
+    : isVertical
+    ? w * 0.92
+    : w * 0.78;
+  const padX = Math.max(12, boxW * (isSide ? 0.03 : 0.024));
+  const padY = Math.max(8, h * (isSide ? 0.018 : 0.014));
+  const maxTextW = boxW - padX * 2 - Math.max(6, w * 0.008);
+  const maxBodyH = isSide
+    ? h * 0.48
+    : scriptureFontSizeCustom
+    ? h * 0.34
+    : h * 0.115;
 
-  let bodyFontPx = Math.round(
-    (isSide ? (isVertical ? w * 0.038 : h * 0.036) : isVertical ? w * 0.037 : h * 0.038) *
-      scaleFactor
-  );
-  let lines: string[] = [];
+  let bodyFontPx = scriptureFontSizeCustom
+    ? Math.max(12, Math.round(scriptureFontSizeCustom * hScale))
+    : Math.round(
+        (isSide
+          ? isVertical
+            ? w * 0.034
+            : h * 0.031
+          : isVertical
+          ? w * 0.031
+          : h * 0.027) * scaleFactor
+      );
+  let styledLines: StyledTextToken[][] = [];
 
-  while (bodyFontPx >= 12) {
-    ctx.font = `700 ${bodyFontPx}px "Inter", sans-serif`;
-    lines = wrapCanvasText(ctx, scripture.text, maxTextW);
-    if (lines.length * bodyFontPx * 1.32 <= maxBodyH) break;
-    bodyFontPx -= 1.5;
+  while (bodyFontPx >= 11) {
+    ctx.font = `600 ${bodyFontPx}px ${fontStack}`;
+    styledLines = wrapStyledBibleTokens(ctx, fullRichTokens, maxTextW);
+    if (styledLines.length * bodyFontPx * 1.24 <= maxBodyH) break;
+    bodyFontPx -= 1;
   }
 
-  const lineH = bodyFontPx * 1.32;
-  const headerFontPx = Math.max(11, Math.round(bodyFontPx * 0.66));
-  const headerRowH = headerFontPx * 1.55;
-  const boxH = Math.min(h * 0.82, padY * 2 + headerRowH + lines.length * lineH + 4);
+  const totalWrappedChars = styledLines.reduce((sum, ln) => sum + countTokenChars(ln), 0);
+  let charsRemaining = typingActive
+    ? Math.max(0, Math.floor(totalWrappedChars * rawP))
+    : totalWrappedChars;
+
+  const lineH = bodyFontPx * 1.24;
+  const headerFontPx = verseFontSizeCustom
+    ? Math.max(10, Math.round(verseFontSizeCustom * hScale))
+    : Math.max(10, Math.round(bodyFontPx * 0.62 * verseScaleFactor));
+  const headerRowH = headerFontPx * 1.32;
+  const cpFontPx = copyrightText ? Math.max(9, Math.round(bodyFontPx * 0.42)) : 0;
+  const cpRowH = copyrightText ? cpFontPx * 1.4 : 0;
+  const boxH = Math.min(h * 0.78, padY * 2 + headerRowH + styledLines.length * lineH + cpRowH + 2);
 
   let boxX = (w - boxW) / 2;
-  let boxY = h - boxH - h * 0.055;
+  let boxY = h - boxH - h * 0.042;
   if (layout === 'upper-third') {
-    boxY = h * 0.06;
+    boxY = h * 0.042;
   } else if (layout === 'side-card') {
-    boxX = isVertical ? (w - boxW) / 2 : w - boxW - w * 0.04;
+    boxX = isVertical ? (w - boxW) / 2 : w - boxW - w * 0.035;
     boxY = (h - boxH) / 2;
   }
 
   // Card container
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-  ctx.shadowBlur = 18;
-  ctx.fillStyle = `rgba(9, 12, 19, ${alpha})`;
-  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 10);
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
+  ctx.shadowBlur = 14;
+  ctx.fillStyle = `rgba(${bgR}, ${bgG}, ${bgB}, ${alpha})`;
+  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 8);
   ctx.fill();
   ctx.shadowBlur = 0;
 
   // Crisp subtle glass border
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-  ctx.lineWidth = Math.max(1, w * 0.0014);
-  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 10);
+  ctx.lineWidth = Math.max(1, w * 0.0011);
+  drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 8);
   ctx.stroke();
 
-  // Left cobalt/accent bar
-  const barW = Math.max(4, w * 0.006);
+  // Left accent bar
+  const barW = Math.max(3, w * 0.0042);
   ctx.fillStyle = accent;
-  drawRoundedRectPath(ctx, boxX, boxY, barW, boxH, 3);
+  drawRoundedRectPath(ctx, boxX, boxY, barW, boxH, 2);
   ctx.fill();
 
   const textStartX = boxX + barW + padX * 0.85;
@@ -1711,18 +2222,18 @@ export function renderBibleOverlayToContext(
   // Reference Header
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.font = `700 ${headerFontPx}px "Inter", sans-serif`;
+  ctx.font = `700 ${headerFontPx}px ${fontStack}`;
   ctx.fillStyle = accent;
   ctx.fillText(refLabel, textStartX, headerY + headerRowH * 0.42);
 
   if (showVersionBadge) {
     const refWidth = ctx.measureText(refLabel).width;
-    const badgeFontPx = Math.max(10, Math.round(headerFontPx * 0.82));
-    ctx.font = `700 ${badgeFontPx}px "Inter", sans-serif`;
-    const badgePadX = badgeFontPx * 0.55;
+    const badgeFontPx = Math.max(9, Math.round(headerFontPx * 0.82));
+    ctx.font = `700 ${badgeFontPx}px ${fontStack}`;
+    const badgePadX = badgeFontPx * 0.5;
     const badgeW = ctx.measureText(verCode).width + badgePadX * 2;
     const badgeH = headerFontPx * 1.12;
-    const badgeX = textStartX + refWidth + 10;
+    const badgeX = textStartX + refWidth + 8;
     const badgeY = headerY + headerRowH * 0.42 - badgeH / 2;
 
     ctx.fillStyle = 'rgba(49,46,129, 0.82)';
@@ -1738,16 +2249,38 @@ export function renderBibleOverlayToContext(
     ctx.fillText(verCode, badgeX + badgeW / 2, headerY + headerRowH * 0.43);
   }
 
-  // Scripture text lines
+  // Scripture text lines (supporting red .woj words of Jesus & smooth non-jumping typing)
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.font = `700 ${bodyFontPx}px "Inter", sans-serif`;
-  ctx.fillStyle = '#F8FAFC';
-  const bodyTop = headerY + headerRowH + 2;
-  lines.forEach((line, idx) => {
-    ctx.fillText(line, textStartX, bodyTop + idx * lineH);
+  const bodyTop = headerY + headerRowH + 1;
+  let cursorDrawn = false;
+  styledLines.forEach((lineTokens, idx) => {
+    let cursorX = textStartX;
+    const y = bodyTop + idx * lineH;
+    const { tokens: visibleLineTokens, used } = typingActive
+      ? truncateLineTokens(lineTokens, charsRemaining)
+      : { tokens: lineTokens, used: countTokenChars(lineTokens) };
+    charsRemaining -= used;
+    for (const tok of visibleLineTokens) {
+      ctx.font = `${tok.italic ? 'italic ' : ''}600 ${bodyFontPx}px ${fontStack}`;
+      ctx.fillStyle = tok.woj ? '#F87171' : bodyColor;
+      ctx.fillText(tok.text, cursorX, y);
+      cursorX += ctx.measureText(tok.text).width;
+    }
+    if (showTypingCursor && !cursorDrawn && charsRemaining <= 0) {
+      cursorDrawn = true;
+      ctx.fillStyle = accent;
+      ctx.fillRect(cursorX + 2, y + bodyFontPx * 0.08, Math.max(2, bodyFontPx * 0.08), bodyFontPx * 0.9);
+    }
   });
 
+  if (copyrightText) {
+    ctx.font = `500 ${cpFontPx}px ${fontStack}`;
+    ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
+    ctx.fillText(copyrightText.slice(0, 120), textStartX, bodyTop + styledLines.length * lineH + 2);
+  }
+
+  ctx.filter = 'none';
   ctx.restore();
 }
 

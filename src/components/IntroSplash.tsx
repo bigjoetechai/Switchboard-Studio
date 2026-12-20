@@ -18,7 +18,7 @@ export const IntroSplash: React.FC<IntroSplashProps> = ({ onComplete }) => {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       finish();
-    }, 7000);
+    }, 3500);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' || e.key === 'Enter' || e.code === 'Space') {
@@ -37,12 +37,13 @@ export const IntroSplash: React.FC<IntroSplashProps> = ({ onComplete }) => {
   return (
     <div
       role="presentation"
+      onClick={finish}
       onAnimationEnd={(e) => {
         if (e.target === e.currentTarget) {
           finish();
         }
       }}
-      className="fixed inset-0 z-[200] flex flex-col items-center justify-center overflow-hidden bg-studio-outer select-none animate-sb-intro-veil"
+      className="fixed inset-0 z-[200] flex flex-col items-center justify-center overflow-hidden bg-studio-outer select-none animate-sb-intro-veil cursor-pointer"
     >
       {/* Subtle Broadcast Safe-Area Grid Backdrop */}
       <div

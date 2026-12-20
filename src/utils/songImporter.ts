@@ -246,10 +246,13 @@ export async function importSongFiles(files: File[]): Promise<SongItem[]> {
       songs?: Array<{
         title: string;
         author?: string;
+        copyright?: string;
         ccli?: string;
         words: string;
+        slides?: Array<{ label?: string; lines: string[]; text?: string }>;
         source?: string;
       }>;
+      warnings?: string[];
       error?: string;
     };
     if (!res.ok || !Array.isArray(data.songs)) {
@@ -261,13 +264,24 @@ export async function importSongFiles(files: File[]): Promise<SongItem[]> {
       const plainWords = rawWords.trimStart().startsWith('{\\rtf')
         ? rtfToPlainText(rawWords)
         : rawWords;
+      const mappedSlides =
+        Array.isArray(row.slides) && row.slides.length > 0
+          ? row.slides.map((sl, si) => ({
+              id: `sl-${Date.now()}-${i}-${si}-${Math.random().toString(36).slice(2, 5)}`,
+              label: sl.label?.trim() || `Slide ${si + 1}`,
+              lines:
+                Array.isArray(sl.lines) && sl.lines.length > 0
+                  ? sl.lines
+                  : (sl.text || '').split('\n').filter((l) => l.length > 0),
+            }))
+          : splitLyricsIntoSlides(plainWords || row.title);
       importedSongs.push({
         id: `song-db-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
         title: row.title || `Imported Song ${i + 1}`,
         author: row.author || undefined,
         ccli: row.ccli || undefined,
         source: row.source || 'Songs.db',
-        slides: splitLyricsIntoSlides(plainWords || row.title),
+        slides: mappedSlides,
       });
     }
   }

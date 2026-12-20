@@ -17,14 +17,20 @@ import {
   PinOff,
   RotateCcw,
   X,
+  Grid,
+  Wand2,
+  Play,
 } from 'lucide-react';
 import {
   BibleDisplayState,
   BibleFontScale,
+  BibleFxType,
   BibleLayoutMode,
   BibleScriptureItem,
   BibleVersionCode,
+  BroadcastInput,
   ImportedBibleVersion,
+  SavedGraphicPreset,
 } from '../types/broadcast';
 import {
   BIBLE_BOOKS,
@@ -37,6 +43,13 @@ import {
 import { renderBibleOverlayToContext } from '../engine/videoCompositor';
 import { importBibleFile } from '../utils/bibleImporter';
 import { FloatingStudioWindow } from './FloatingStudioWindow';
+import {
+  importBibleFromFile,
+  listBibles,
+  loadBible,
+  removeBible as removeStoredBibBible,
+  type BibBible,
+} from '../renderer/bible/bibleClient';
 
 const PINNED_BIBLES_STORAGE_KEY = 'switchboard_bible_pinned_v1';
 const REMOVED_BIBLES_STORAGE_KEY = 'switchboard_bible_removed_v1';
@@ -44,6 +57,8 @@ const REMOVED_BIBLES_STORAGE_KEY = 'switchboard_bible_removed_v1';
 interface BibleVerseRow {
   verse: number;
   text: string;
+  html?: string;
+  footnote?: string;
 }
 
 interface BibleSearchResult {
@@ -70,6 +85,8 @@ interface BibleStudioModalProps {
   savedScriptures: BibleScriptureItem[];
   onSaveScripture: (item: BibleScriptureItem) => void;
   onRemoveSavedScripture: (id: string) => void;
+  graphicPresets?: SavedGraphicPreset[];
+  titleInputs?: BroadcastInput[];
   onShowToast?: (msg: string) => void;
 }
 
@@ -96,6 +113,77 @@ const FONT_SCALE_OPTIONS: { id: BibleFontScale; label: string }[] = [
   { id: 'xl', label: 'XL' },
 ];
 
+const FX_OPTIONS: { id: BibleFxType; label: string; desc: string }[] = [
+  { id: 'none', label: 'None', desc: 'Instant cut' },
+  { id: 'fade', label: 'Fade', desc: 'Smooth crossfade' },
+  { id: 'typewriter', label: 'Type', desc: 'Type letters smoothly' },
+  { id: 'zoom-typewriter', label: 'Zoom + Type', desc: 'Zoom in & type text' },
+  { id: 'type-on', label: 'Type On', desc: 'Type letters with cursor' },
+  { id: 'zoom-type-on', label: 'Zoom + Type On', desc: 'Zoom & type with cursor' },
+  { id: 'slide-up', label: 'Slide Up', desc: 'Rise from bottom' },
+  { id: 'slide-left', label: 'Slide Left', desc: 'Glide from right' },
+  { id: 'zoom-in', label: 'Zoom In', desc: 'Gentle scale pop' },
+  { id: 'blur-reveal', label: 'Blur Reveal', desc: 'Focus sharpen in' },
+];
+
+function getBookGridLabel(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length >= 2 && /^[123]$/.test(parts[0])) {
+    return `${parts[0]} ${parts[1].slice(0, 3)}`;
+  }
+  return name.slice(0, 4);
+}
+
+function bibBibleToImportedVersion(
+  bib: BibBible,
+  sourceFile: string
+): ImportedBibleVersion {
+  const rawCode = (bib.meta.shortName || bib.meta.name || 'BIB')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+  const code = rawCode || 'BIB';
+  const books: ImportedBibleVersion['books'] = {};
+  const bookNames: Record<number, string> = {};
+  const bookAbbreviations: Record<number, string> = {};
+  for (const bk of bib.books || []) {
+    const bn = Number(bk.number);
+    if (!Number.isFinite(bn) || bn <= 0) continue;
+    if (bk.title && bk.title.trim()) bookNames[bn] = bk.title.trim();
+    if (bk.abbreviation && bk.abbreviation.trim()) {
+      bookAbbreviations[bn] = bk.abbreviation.trim();
+    }
+  }
+  let verseCount = 0;
+  for (const [bKey, chMap] of Object.entries(bib.chapters || {})) {
+    const bNum = Number(bKey);
+    if (!Number.isFinite(bNum)) continue;
+    books[bNum] = {};
+    for (const [cKey, verses] of Object.entries(chMap || {})) {
+      const cNum = Number(cKey);
+      if (!Number.isFinite(cNum) || !Array.isArray(verses)) continue;
+      books[bNum][cNum] = verses.map((v) => ({
+        verse: v.verse,
+        text: v.text,
+        html: v.html,
+        footnote: v.footnote,
+      }));
+      verseCount += verses.length;
+    }
+  }
+  return {
+    code,
+    name: bib.meta.name || sourceFile.replace(/\.[^.]+$/, ''),
+    sourceFile,
+    importedAt: new Date().toISOString(),
+    verseCount,
+    copyright: bib.meta.copyright,
+    ...(Object.keys(bookNames).length > 0 ? { bookNames } : {}),
+    ...(Object.keys(bookAbbreviations).length > 0 ? { bookAbbreviations } : {}),
+    books,
+  };
+}
+
 export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
   open,
   minimized,
@@ -112,9 +200,13 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
   savedScriptures,
   onSaveScripture,
   onRemoveSavedScripture,
+  graphicPresets = [],
+  titleInputs = [],
   onShowToast,
 }) => {
-  const [leftTab, setLeftTab] = useState<'browse' | 'search' | 'queue'>('browse');
+  const [leftTab, setLeftTab] = useState<'books' | 'browse' | 'search' | 'queue'>('browse');
+  const [gridStage, setGridStage] = useState<'books' | 'chapters' | 'verses'>('books');
+  const [showFxMenu, setShowFxMenu] = useState<boolean>(false);
   const [testamentFilter, setTestamentFilter] = useState<'ALL' | 'OT' | 'NT'>('ALL');
   const [bookId, setBookId] = useState<number>(bibleState.scripture?.bookId || 43);
   const [chapter, setChapter] = useState<number>(bibleState.scripture?.chapter || 3);
@@ -169,10 +261,22 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeVerseElRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const syncedBibIdsRef = useRef<Set<string>>(new Set());
+  const bibIdByCodeRef = useRef<Map<string, string>>(new Map());
+  const importedBiblesRef = useRef<ImportedBibleVersion[]>(importedBibles);
+  importedBiblesRef.current = importedBibles;
+
+  const importedCodesSet = useMemo(
+    () => new Set(importedBibles.map((b) => b.code)),
+    [importedBibles]
+  );
 
   const visibleBuiltinVersions = useMemo(
-    () => BIBLE_VERSIONS.filter((v) => !removedBuiltinCodes.includes(v.code)),
-    [removedBuiltinCodes]
+    () =>
+      BIBLE_VERSIONS.filter(
+        (v) => !removedBuiltinCodes.includes(v.code) && !importedCodesSet.has(v.code)
+      ),
+    [removedBuiltinCodes, importedCodesSet]
   );
 
   const availableVersionCodes = useMemo<BibleVersionCode[]>(
@@ -182,6 +286,44 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
     ],
     [importedBibles, visibleBuiltinVersions]
   );
+
+  // Lazy-sync any persisted .bib / .ewb Bibles into the unified version list when Bible Studio opens
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    listBibles()
+      .then(async (summaries) => {
+        for (const summary of summaries) {
+          if (cancelled || syncedBibIdsRef.current.has(summary.id)) continue;
+          syncedBibIdsRef.current.add(summary.id);
+          const alreadyLoadedWithNames = importedBiblesRef.current.some(
+            (ib) =>
+              ib.name === summary.meta.name &&
+              ib.bookNames &&
+              Object.keys(ib.bookNames).length > 0
+          );
+          if (alreadyLoadedWithNames) continue;
+          try {
+            const loaded = await loadBible(summary.id);
+            if (cancelled) return;
+            const converted = bibBibleToImportedVersion(
+              loaded,
+              `${summary.meta.name}.bib`
+            );
+            bibIdByCodeRef.current.set(converted.code, summary.id);
+            onImportBible(converted);
+          } catch {
+            // ignore individual corrupted entries
+          }
+        }
+      })
+      .catch(() => {
+        // backend unavailable in offline mode
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, onImportBible]);
 
   // Persist removed built-in versions
   useEffect(() => {
@@ -194,7 +336,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
 
   // Ensure active version always points to an available version once the window is open
   useEffect(() => {
-    if (!open) return;
+    if (!open || bibleState.scripture?.html) return;
     if (
       availableVersionCodes.length > 0 &&
       !availableVersionCodes.includes(bibleState.version)
@@ -204,7 +346,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
         version: availableVersionCodes[0],
       }));
     }
-  }, [open, availableVersionCodes, bibleState.version, onChangeBibleState]);
+  }, [open, bibleState.scripture?.html, availableVersionCodes, bibleState.version, onChangeBibleState]);
 
   // Persist pinned versions & drop removed versions
   useEffect(() => {
@@ -232,6 +374,26 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
     () => BIBLE_BOOKS.find((b) => b.id === bookId) || BIBLE_BOOKS[42],
     [bookId]
   );
+
+  const getDisplayBookName = useCallback(
+    (bId: number, fallback?: string): string => {
+      const local = activeImportedBible?.bookNames?.[bId]?.trim();
+      if (local) return local;
+      return fallback || BIBLE_BOOKS.find((b) => b.id === bId)?.name || `Book ${bId}`;
+    },
+    [activeImportedBible]
+  );
+
+  const getDisplayBookGridLabel = useCallback(
+    (bId: number, fallbackName: string): string => {
+      const abbrev = activeImportedBible?.bookAbbreviations?.[bId]?.trim();
+      if (abbrev) return abbrev.slice(0, 6);
+      return getBookGridLabel(getDisplayBookName(bId, fallbackName));
+    },
+    [activeImportedBible, getDisplayBookName]
+  );
+
+  const currentBookDisplayName = getDisplayBookName(currentBook.id, currentBook.name);
 
   const filteredBooks = useMemo(() => {
     if (testamentFilter === 'ALL') return BIBLE_BOOKS;
@@ -265,13 +427,13 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
     return {
       ...parsed,
       label: formatBibleReference(
-        bookInfo.name,
+        getDisplayBookName(bookInfo.id, bookInfo.name),
         parsed.chapter,
         parsed.startVerse,
         parsed.endVerse
       ),
     };
-  }, [quickInput, bookId, chapter, availableVersionCodes]);
+  }, [quickInput, bookId, chapter, availableVersionCodes, getDisplayBookName]);
 
   const isCurrentVersionPinned = pinnedVersions.includes(bibleState.version);
 
@@ -301,6 +463,11 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
 
     const imported = importedBibles.find((b) => b.code === code);
     if (imported) {
+      const bibId = bibIdByCodeRef.current.get(imported.code);
+      if (bibId) {
+        bibIdByCodeRef.current.delete(imported.code);
+        void removeStoredBibBible(bibId).catch(() => {});
+      }
       onRemoveImportedBible(imported.code);
       onShowToast?.(`Removed imported Bible "${imported.name}"`);
     } else {
@@ -322,7 +489,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
 
   const getVersionTitle = (code: BibleVersionCode): string => {
     const imported = importedBibles.find((b) => b.code === code);
-    if (imported) return `${imported.code} — ${imported.name} (Imported)`;
+    if (imported) return `${imported.code} — ${imported.name}`;
     const builtin = BIBLE_VERSIONS.find((v) => v.code === code);
     return builtin ? `${builtin.code} — ${builtin.name}` : code;
   };
@@ -343,24 +510,34 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
       if (slice.length === 0) return null;
 
       const bookInfo = BIBLE_BOOKS.find((b) => b.id === bId) || currentBook;
+      const activeImp = importedBibles.find((b) => b.code === ver);
+      const localBookName = activeImp?.bookNames?.[bId]?.trim() || bookInfo.name;
       const joinedText =
         slice.length === 1
           ? slice[0].text
           : slice.map((v) => `${v.verse} ${v.text}`).join(' ');
+      const joinedHtml =
+        slice.some((v) => Boolean(v.html))
+          ? slice.map((v) => (slice.length === 1 ? v.html || v.text : `${v.verse} ${v.html || v.text}`)).join(' ')
+          : undefined;
 
       return {
         id: `${ver}-${bId}-${ch}-${clampedStart}-${clampedEnd}`,
         bookId: bId,
-        bookName: bookInfo.name,
+        bookName: localBookName,
         chapter: ch,
         startVerse: clampedStart,
         endVerse: clampedEnd,
         version: ver,
-        reference: formatBibleReference(bookInfo.name, ch, clampedStart, clampedEnd),
+        reference: formatBibleReference(localBookName, ch, clampedStart, clampedEnd),
         text: joinedText,
+        html: joinedHtml,
+        rawVerses: slice.map((v) => ({ verse: v.verse, text: v.text, html: v.html })),
+        copyright: activeImp?.copyright,
+        footnote: slice.length === 1 ? slice[0].footnote : undefined,
       };
     },
-    [currentBook]
+    [currentBook, importedBibles]
   );
 
   const applyLoadedVerses = useCallback(
@@ -401,7 +578,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
         setChapterVerses([]);
         setLoadingChapter(false);
         setChapterError(
-          `${currentBook.name} ${chapter} was not found in imported Bible "${activeImportedBible.name}".`
+          `${currentBookDisplayName} ${chapter} was not found in imported Bible "${activeImportedBible.name}".`
         );
       }
       return;
@@ -443,36 +620,58 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
     }
   }, [open, minimized, leftTab, selectedStartVerse, chapterVerses.length]);
 
-  // Live 16:9 broadcast output preview canvas
+  // Live 16:9 broadcast output preview canvas (animates smoothly while FX is playing)
   useEffect(() => {
     if (!open || minimized) return;
-    const canvas = previewCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    let raf = 0;
 
-    const w = canvas.width;
-    const h = canvas.height;
-    const grad = ctx.createLinearGradient(0, 0, w, h);
-    grad.addColorStop(0, '#161B33');
-    grad.addColorStop(0.55, '#1E1B4B');
-    grad.addColorStop(1, '#161B33');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+    const drawFrame = (nowMs: number) => {
+      const canvas = previewCanvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(w * 0.05, h * 0.05, w * 0.9, h * 0.9);
-    ctx.beginPath();
-    ctx.moveTo(w / 2, 0);
-    ctx.lineTo(w / 2, h);
-    ctx.moveTo(0, h / 2);
-    ctx.lineTo(w, h / 2);
-    ctx.stroke();
+      const w = canvas.width;
+      const h = canvas.height;
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#161B33');
+      grad.addColorStop(0.55, '#1E1B4B');
+      grad.addColorStop(1, '#161B33');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
 
-    if (bibleState.scripture) {
-      renderBibleOverlayToContext(ctx, w, h, bibleState, 1);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(w * 0.05, h * 0.05, w * 0.9, h * 0.9);
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 0);
+      ctx.lineTo(w / 2, h);
+      ctx.moveTo(0, h / 2);
+      ctx.lineTo(w, h / 2);
+      ctx.stroke();
+
+      if (bibleState.scripture) {
+        renderBibleOverlayToContext(ctx, w, h, bibleState, 1, nowMs);
+      }
+    };
+
+    const fxMode = bibleState.fx || 'none';
+    const fxDur = Math.max(200, Math.min(4000, bibleState.fxDurationMs ?? 800));
+    const trigger = bibleState.fxTriggerMs ?? 0;
+
+    if (fxMode !== 'none' && trigger > 0 && performance.now() - trigger < fxDur + 80) {
+      const tick = () => {
+        const now = performance.now();
+        drawFrame(now);
+        if (now - trigger < fxDur + 80) {
+          raf = requestAnimationFrame(tick);
+        }
+      };
+      raf = requestAnimationFrame(tick);
+      return () => cancelAnimationFrame(raf);
     }
+
+    drawFrame(performance.now());
   }, [open, minimized, bibleState]);
 
   const applyImportedBible = useCallback(
@@ -550,8 +749,22 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
 
     setImportingFile(true);
     try {
-      const imported = await importBibleFile(file);
-      applyImportedBible(imported);
+      const isBibOrEwb = /\.(bib|ewb)$/i.test(file.name);
+      if (isBibOrEwb) {
+        const res = await importBibleFromFile(file);
+        if (!res.bible) {
+          throw new Error(`Could not read Bible database from "${file.name}".`);
+        }
+        const converted = bibBibleToImportedVersion(res.bible, file.name);
+        if (res.id) {
+          syncedBibIdsRef.current.add(res.id);
+          bibIdByCodeRef.current.set(converted.code, res.id);
+        }
+        applyImportedBible(converted);
+      } else {
+        const imported = await importBibleFile(file);
+        applyImportedBible(imported);
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : `Failed to import "${file.name}"`;
       onShowToast?.(message);
@@ -583,6 +796,8 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
         ...prev,
         scripture: built,
         active: forceLive ? true : instantLiveOnClick ? true : prev.active,
+        fxTriggerMs:
+          prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
       }));
     }
   };
@@ -675,7 +890,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
       const tokenMatches: BibleSearchResult[] = [];
       for (const bKey of Object.keys(activeImportedBible.books)) {
         const bNum = Number(bKey);
-        const bName = BIBLE_BOOKS.find((b) => b.id === bNum)?.name || `Book ${bNum}`;
+        const bName = getDisplayBookName(bNum);
         const chMap = activeImportedBible.books[bNum];
         for (const cKey of Object.keys(chMap)) {
           const cNum = Number(cKey);
@@ -830,7 +1045,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
                 <optgroup label="Imported Bibles">
                   {importedBibles.map((ib) => (
                     <option key={ib.code} value={ib.code}>
-                      {ib.code} — {ib.name} (Imported)
+                      {ib.code} — {ib.name}
                     </option>
                   ))}
                 </optgroup>
@@ -914,7 +1129,9 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
             </span>
           </span>
 
-          {pinnedVersions.map((verCode) => {
+          {pinnedVersions
+            .filter((verCode) => availableVersionCodes.includes(verCode))
+            .map((verCode) => {
             const isActive = bibleState.version === verCode;
             return (
               <div
@@ -983,11 +1200,11 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
         </div>
       </div>
 
-      {/* Main 2-Column Responsive Body */}
+      {/* Main 2-Column Unified Bible Studio Body */}
       <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[1.12fr_1fr] divide-y md:divide-y-0 md:divide-x divide-white/[0.08] overflow-hidden">
-        {/* LEFT COLUMN: Browse / Search / Queue */}
+        {/* LEFT COLUMN: Books Grid / Chapter / Search / Queue */}
         <div className="flex flex-col min-h-0 overflow-hidden bg-studio-bg">
-          {/* Mode Tabs */}
+          {/* Mode Tabs + Books Grid Toggle */}
           <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-studio-card border-b border-white/[0.07]">
             <div className="flex items-center gap-1">
               {(
@@ -1004,15 +1221,43 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
                   key={t.id}
                   type="button"
                   onClick={() => setLeftTab(t.id)}
-                  className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-all whitespace-nowrap ${
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-all whitespace-nowrap flex items-center gap-1 ${
                     leftTab === t.id
                       ? 'bg-studio-sec/80 text-white border-studio-pri/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
                       : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/[0.06]'
                   }`}
                 >
-                  {t.label}
+                  <span>{t.label}</span>
                 </button>
               ))}
+
+              <div className="h-3.5 w-px bg-white/15 mx-0.5" aria-hidden="true" />
+
+              <button
+                type="button"
+                aria-pressed={leftTab === 'books'}
+                onClick={() => {
+                  if (leftTab === 'books') {
+                    setLeftTab('browse');
+                  } else {
+                    setGridStage('books');
+                    setLeftTab('books');
+                  }
+                }}
+                title={
+                  leftTab === 'books'
+                    ? 'Switch back to classic rows view'
+                    : 'Toggle Books grid navigator'
+                }
+                className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-all whitespace-nowrap flex items-center gap-1 ${
+                  leftTab === 'books'
+                    ? 'bg-studio-pri text-white border-studio-pri-hi shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                    : 'bg-studio-bg text-zinc-300 border-white/12 hover:text-white hover:border-studio-pri/55'
+                }`}
+              >
+                <Grid className="w-3 h-3" />
+                <span>Books</span>
+              </button>
             </div>
 
             <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none whitespace-nowrap">
@@ -1025,6 +1270,219 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
               <span>Live on click</span>
             </label>
           </div>
+
+          {leftTab === 'books' && (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              {/* Breadcrumb + Testament Filter */}
+              <div className="shrink-0 px-3 py-2 bg-studio-card border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setGridStage('books')}
+                    className={`px-2 py-0.5 rounded border transition-colors ${
+                      gridStage === 'books'
+                        ? 'bg-studio-sec text-white border-studio-pri/60'
+                        : 'bg-studio-bg text-zinc-300 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    Books
+                  </button>
+                  <ChevronRight className="w-3 h-3 text-zinc-500" />
+                  <button
+                    type="button"
+                    onClick={() => setGridStage('chapters')}
+                    className={`px-2 py-0.5 rounded border transition-colors ${
+                      gridStage === 'chapters'
+                        ? 'bg-studio-sec text-white border-studio-pri/60'
+                        : 'bg-studio-bg text-zinc-300 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    {currentBookDisplayName}
+                  </button>
+                  <ChevronRight className="w-3 h-3 text-zinc-500" />
+                  <button
+                    type="button"
+                    onClick={() => setGridStage('verses')}
+                    className={`px-2 py-0.5 rounded border transition-colors font-mono-tabular ${
+                      gridStage === 'verses'
+                        ? 'bg-studio-sec text-white border-studio-pri/60'
+                        : 'bg-studio-bg text-zinc-300 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    Ch {chapter}
+                  </button>
+                </div>
+
+                {gridStage === 'books' && (
+                  <div className="flex items-center rounded-md bg-studio-bg border border-white/[0.08] p-0.5 text-[10.5px]">
+                    {(['ALL', 'OT', 'NT'] as const).map((tf) => (
+                      <button
+                        key={tf}
+                        type="button"
+                        onClick={() => setTestamentFilter(tf)}
+                        className={`px-2 py-0.5 rounded transition-colors ${
+                          testamentFilter === tf
+                            ? 'bg-studio-sec text-white'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {tf}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 3-Step Visual Grid Navigator */}
+              <div className="flex-1 min-h-0 overflow-y-auto studio-scroll p-2.5">
+                {gridStage === 'books' && (
+                  <div className="grid grid-cols-4 sm:grid-cols-5 gap-1.5">
+                    {filteredBooks.map((b) => {
+                      const isActive = b.id === bookId;
+                      const displayName = getDisplayBookName(b.id, b.name);
+                      const gridLabel = getDisplayBookGridLabel(b.id, b.name);
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          title={`${displayName} (${b.chapters} ch)`}
+                          onClick={() => {
+                            setBookId(b.id);
+                            let nextCh = 1;
+                            if (activeImportedBible?.books[b.id]) {
+                              const avail = Object.keys(activeImportedBible.books[b.id])
+                                .map(Number)
+                                .filter(
+                                  (n) =>
+                                    Number.isFinite(n) &&
+                                    (activeImportedBible.books[b.id][n]?.length || 0) > 0
+                                )
+                                .sort((a, c) => a - c);
+                              if (avail.length > 0) nextCh = avail[0];
+                            }
+                            setChapter(nextCh);
+                            setSelectedStartVerse(1);
+                            setSelectedEndVerse(1);
+                            setGridStage('chapters');
+                          }}
+                          className={`px-1.5 py-2 rounded-md border text-center transition-all ${
+                            isActive
+                              ? 'bg-studio-pri text-white border-studio-pri-hi shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                              : b.testament === 'OT'
+                              ? 'bg-studio-card text-zinc-200 border-amber-500/20 hover:bg-studio-sec/55 hover:border-amber-400/60'
+                              : 'bg-studio-card text-zinc-200 border-sky-500/20 hover:bg-studio-sec/55 hover:border-sky-400/60'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold leading-tight truncate">
+                            {gridLabel}
+                          </div>
+                          <div className="text-[9px] text-zinc-400 truncate mt-0.5">{displayName}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {gridStage === 'chapters' && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] text-zinc-400 flex items-center justify-between">
+                      <span>Select a chapter in {currentBookDisplayName}</span>
+                      <span className="font-mono-tabular text-zinc-500">
+                        {availableChaptersForCurrentBook.length} chapters
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-6 sm:grid-cols-8 gap-1.5">
+                      {availableChaptersForCurrentBook.map((ch) => (
+                        <button
+                          key={ch}
+                          type="button"
+                          onClick={() => {
+                            setChapter(ch);
+                            setSelectedStartVerse(1);
+                            setSelectedEndVerse(1);
+                            setGridStage('verses');
+                          }}
+                          className={`py-2.5 rounded-md border text-xs font-mono-tabular font-semibold transition-all ${
+                            ch === chapter
+                              ? 'bg-studio-pri text-white border-studio-pri-hi'
+                              : 'bg-studio-card text-zinc-200 border-white/10 hover:bg-studio-sec/60 hover:border-studio-pri/60'
+                          }`}
+                        >
+                          {ch}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {gridStage === 'verses' && (
+                  <div className="space-y-2.5">
+                    <div className="text-[11px] text-zinc-400 flex items-center justify-between">
+                      <span>
+                        {currentBookDisplayName} {chapter} — Select Verse
+                      </span>
+                      <span className="font-mono-tabular text-zinc-500">
+                        {chapterVerses.length} verses
+                      </span>
+                    </div>
+                    {loadingChapter ? (
+                      <div className="py-10 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                        <Loader2 className="w-4 h-4 animate-spin text-studio-pri-hi" />
+                        <span>Loading verses...</span>
+                      </div>
+                    ) : chapterError ? (
+                      <div className="p-3 rounded-lg bg-rose-950/35 border border-rose-500/30 text-xs text-rose-200">
+                        {chapterError}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-6 sm:grid-cols-8 gap-1.5">
+                          {chapterVerses.map((row) => {
+                            const isSelected =
+                              row.verse >= selectedStartVerse && row.verse <= selectedEndVerse;
+                            return (
+                              <button
+                                key={row.verse}
+                                type="button"
+                                onClick={(e) => handleSelectVerse(row.verse, e.shiftKey)}
+                                onDoubleClick={() => handleSelectVerse(row.verse, false, true)}
+                                title={row.text}
+                                className={`py-2 rounded-md border text-xs font-mono-tabular font-semibold transition-all ${
+                                  isSelected
+                                    ? 'bg-studio-pri text-white border-studio-pri-hi'
+                                    : 'bg-studio-card text-zinc-200 border-white/10 hover:bg-studio-sec/60 hover:border-studio-pri/60'
+                                }`}
+                              >
+                                {row.verse}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {bibleState.scripture && (
+                          <div className="p-2.5 rounded-lg bg-studio-card border border-studio-pri/35 space-y-1">
+                            <div className="text-[11px] font-semibold text-studio-pri-hi">
+                              {bibleState.scripture.reference} · {bibleState.scripture.version}
+                            </div>
+                            <p className="text-xs text-zinc-200 leading-relaxed">
+                              {bibleState.scripture.rawVerses && bibleState.scripture.rawVerses.length > 0
+                                ? bibleState.scripture.rawVerses
+                                    .map((v) =>
+                                      bibleState.showVerseNumber !== false
+                                        ? `${v.verse} ${v.text}`
+                                        : v.text
+                                    )
+                                    .join(' ')
+                                : bibleState.scripture.text}
+                            </p>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {leftTab === 'browse' && (
             <>
@@ -1086,7 +1544,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
                 >
                   {filteredBooks.map((b) => (
                     <option key={b.id} value={b.id}>
-                      {b.name}
+                      {getDisplayBookName(b.id, b.name)}
                     </option>
                   ))}
                 </select>
@@ -1117,7 +1575,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
                   <div className="py-14 flex flex-col items-center justify-center gap-2 text-xs text-zinc-400">
                     <Loader2 className="w-5 h-5 animate-spin text-studio-pri-hi" />
                     <span>
-                      Loading {currentBook.name} {chapter} ({bibleState.version})...
+                      Loading {currentBookDisplayName} {chapter} ({bibleState.version})...
                     </span>
                   </div>
                 ) : chapterError ? (
@@ -1175,7 +1633,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
                 <div className="py-12 text-center text-xs text-zinc-400 px-4">
                   Type a keyword (e.g. &ldquo;shepherd&rdquo;, &ldquo;grace&rdquo;) or shorthand
                   reference (e.g. &ldquo;matt 2 3&rdquo;, &ldquo;joh 1 2&rdquo;,
-                  &ldquo;1:2-6&rdquo;) in the Bible Search bar below Accent.
+                  &ldquo;1:2-6&rdquo;) in the Bible Search bar below.
                 </div>
               ) : (
                 searchResults.map((resItem, idx) => (
@@ -1265,9 +1723,59 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
               )}
             </div>
           )}
+
+          {/* Bible Search & Quick Reference Bar (Under scriptures) */}
+          <div className="shrink-0 px-3 py-2.5 bg-studio-card border-t border-white/[0.08] space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-medium text-zinc-300">Bible Search</span>
+              {liveParsedPreview ? (
+                <button
+                  type="button"
+                  onClick={() => void runBibleSearchOrJump(quickInput)}
+                  className="font-mono-tabular text-[10.5px] text-studio-pri-hi hover:text-white transition-colors truncate"
+                >
+                  Jump to {liveParsedPreview.label}
+                  {liveParsedPreview.versionCode ? ` (${liveParsedPreview.versionCode})` : ''}
+                </button>
+              ) : (
+                <span className="text-[10px] text-zinc-500 truncate">
+                  e.g. matt 2 3 · joh 1 2 · 1:2-6 · keyword
+                </span>
+              )}
+            </div>
+
+            <form onSubmit={handleQuickLookupOrSearch} className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={quickInput}
+                  onChange={(e) => setQuickInput(e.target.value)}
+                  placeholder="matt 2 3, joh 1 2, 1:2-6, or search scripture..."
+                  className="w-full pl-8 pr-7 py-1.5 text-xs bg-studio-bg border border-white/15 rounded-md text-white placeholder:text-zinc-500 focus:outline-none focus:border-studio-pri"
+                />
+                {quickInput && (
+                  <button
+                    type="button"
+                    onClick={() => setQuickInput('')}
+                    aria-label="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                className="px-3 py-1.5 text-xs font-medium rounded-md border bg-studio-sec/85 hover:bg-studio-sec-hover text-white border-studio-pri/60 transition-colors shrink-0"
+              >
+                Go
+              </button>
+            </form>
+          </div>
         </div>
 
-        {/* RIGHT COLUMN: Live Graphic Preview + On-Air Controls + Broadcast Styling + Bible Search */}
+        {/* RIGHT COLUMN: Live Graphic Preview + On-Air Controls + Broadcast Styling */}
         <div className="flex flex-col min-h-0 overflow-y-auto studio-scroll p-3 space-y-2.5 bg-studio-card">
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px] gap-2">
@@ -1291,8 +1799,8 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
             </div>
           </div>
 
-          {/* Primary Live Transport Controls */}
-          <div className="grid grid-cols-[auto_1fr_auto_auto] gap-1.5">
+          {/* Primary Live Transport Controls + FX Popover */}
+          <div className="relative grid grid-cols-[auto_1fr_auto_auto_auto] gap-1.5">
             <button
               type="button"
               onClick={() => handleStepVerse(-1)}
@@ -1310,6 +1818,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
                 onChangeBibleState((prev) => ({
                   ...prev,
                   active: !prev.active,
+                  fxTriggerMs: !prev.active && prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
                 }))
               }
               className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-45 whitespace-nowrap ${
@@ -1343,6 +1852,20 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
 
             <button
               type="button"
+              onClick={() => setShowFxMenu((v) => !v)}
+              title="Animation Effects (FX)"
+              className={`px-2 py-1.5 rounded-md border flex items-center gap-1 text-xs font-medium transition-colors ${
+                showFxMenu || (bibleState.fx && bibleState.fx !== 'none')
+                  ? 'bg-studio-sec/85 text-white border-studio-pri/65'
+                  : 'bg-zinc-900 hover:bg-studio-sec/70 text-zinc-200 hover:text-white border-white/10 hover:border-studio-pri/45'
+              }`}
+            >
+              <Wand2 className="w-3.5 h-3.5 text-studio-pri-hi" />
+              <span>FX</span>
+            </button>
+
+            <button
+              type="button"
               disabled={!bibleState.scripture}
               onClick={handleQueueCurrent}
               title="Add current scripture to service queue"
@@ -1355,54 +1878,379 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
               )}
               <span>Queue</span>
             </button>
+
+            {showFxMenu && (
+              <div className="absolute right-0 top-full mt-1.5 z-30 w-72 rounded-xl bg-studio-elev border border-white/15 shadow-2xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-white flex items-center gap-1.5">
+                    <Wand2 className="w-3.5 h-3.5 text-studio-pri-hi" />
+                    <span>Transition FX</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowFxMenu(false)}
+                    className="p-0.5 text-zinc-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1">
+                  {FX_OPTIONS.map((opt) => {
+                    const active = (bibleState.fx || 'none') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onChangeBibleState((prev) => ({
+                            ...prev,
+                            fx: opt.id,
+                            fxTriggerMs: opt.id !== 'none' ? performance.now() : undefined,
+                          }))
+                        }
+                        className={`px-2 py-1.5 rounded-md border text-left transition-colors ${
+                          active
+                            ? 'bg-studio-pri text-white border-studio-pri-hi'
+                            : 'bg-studio-bg text-zinc-300 border-white/10 hover:text-white hover:border-studio-pri/50'
+                        }`}
+                      >
+                        <div className="text-[10.5px] font-semibold leading-tight">{opt.label}</div>
+                        <div className="text-[9px] opacity-75 truncate">{opt.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-[10.5px] text-zinc-400 mb-1">
+                    <span>Duration</span>
+                    <span className="font-mono-tabular text-zinc-200">
+                      {bibleState.fxDurationMs ?? 800} ms
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={300}
+                    max={4000}
+                    step={50}
+                    value={bibleState.fxDurationMs ?? 800}
+                    onChange={(e) =>
+                      onChangeBibleState((prev) => ({
+                        ...prev,
+                        fxDurationMs: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full accent-studio-pri cursor-pointer"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={!bibleState.scripture || (bibleState.fx || 'none') === 'none'}
+                  onClick={() =>
+                    onChangeBibleState((prev) => ({
+                      ...prev,
+                      fxTriggerMs: performance.now(),
+                    }))
+                  }
+                  className="w-full py-1.5 rounded-md bg-studio-sec hover:bg-studio-pri text-white border border-studio-pri/60 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40"
+                >
+                  <Play className="w-3 h-3" />
+                  <span>Preview FX</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Broadcast Styling Options + Bible Search directly below Accent */}
           <div className="p-2.5 rounded-lg bg-studio-bg border border-white/[0.08] space-y-2.5 text-xs">
-            <div>
-              <label className="block text-[11px] text-zinc-400 mb-1">Display Layout</label>
+            <div className="space-y-1.5">
+              <label className="block text-[11px] text-zinc-400">Display Layout</label>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
-                {LAYOUT_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() =>
-                      onChangeBibleState((prev) => ({ ...prev, layout: opt.id }))
-                    }
-                    className={`py-1 px-1.5 rounded-md border text-[10.5px] font-medium transition-all whitespace-nowrap ${
-                      bibleState.layout === opt.id
-                        ? 'bg-studio-sec/85 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
-                        : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Font Size</label>
-                <div className="grid grid-cols-4 gap-1">
-                  {FONT_SCALE_OPTIONS.map((opt) => (
+                {LAYOUT_OPTIONS.map((opt) => {
+                  const isActive = !bibleState.customTitlePresetId && bibleState.layout === opt.id;
+                  return (
                     <button
                       key={opt.id}
                       type="button"
                       onClick={() =>
-                        onChangeBibleState((prev) => ({ ...prev, fontScale: opt.id }))
+                        onChangeBibleState((prev) => ({
+                          ...prev,
+                          layout: opt.id,
+                          customTitlePresetId: null,
+                          customTitleConfig: null,
+                        }))
                       }
-                      className={`py-1 rounded-md border text-[11px] font-semibold transition-all ${
-                        bibleState.fontScale === opt.id
-                          ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                      className={`py-1 px-1.5 rounded-md border text-[10.5px] font-medium transition-all whitespace-nowrap ${
+                        isActive
+                          ? 'bg-studio-sec/85 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
                           : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
                       }`}
                     >
                       {opt.label}
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
+
+              <div className="pt-1">
+                <label className="block text-[10.5px] text-zinc-400 mb-0.5">
+                  Title Studio Layout
+                </label>
+                <select
+                  value={bibleState.customTitlePresetId || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) {
+                      onChangeBibleState((prev) => ({
+                        ...prev,
+                        customTitlePresetId: null,
+                        customTitleConfig: null,
+                      }));
+                      return;
+                    }
+                    if (val.startsWith('preset:')) {
+                      const id = val.slice(7);
+                      const preset = graphicPresets.find((p) => p.id === id);
+                      if (preset) {
+                        onChangeBibleState((prev) => ({
+                          ...prev,
+                          customTitlePresetId: val,
+                          customTitleConfig: preset.config,
+                          fxTriggerMs:
+                            prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
+                        }));
+                      }
+                    } else if (val.startsWith('input:')) {
+                      const id = val.slice(6);
+                      const ti = titleInputs.find((i) => i.id === id);
+                      if (ti?.titleConfig) {
+                        onChangeBibleState((prev) => ({
+                          ...prev,
+                          customTitlePresetId: val,
+                          customTitleConfig: ti.titleConfig!,
+                          fxTriggerMs:
+                            prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
+                        }));
+                      }
+                    }
+                  }}
+                  className="w-full px-2 py-1 text-[11px] bg-studio-card border border-white/15 rounded-md text-white focus:outline-none focus:border-studio-pri"
+                >
+                  <option value="">Built-in Bible Layout</option>
+                  {graphicPresets.length > 0 && (
+                    <optgroup label="Saved Title Studio Presets">
+                      {graphicPresets.map((p) => (
+                        <option key={p.id} value={`preset:${p.id}`}>
+                          Preset: {p.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {titleInputs.length > 0 && (
+                    <optgroup label="Title Inputs">
+                      {titleInputs.map((ti) => (
+                        <option key={ti.id} value={`input:${ti.id}`}>
+                          Input #{ti.number}: {ti.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                {graphicPresets.length === 0 && titleInputs.length === 0 && (
+                  <p className="text-[10px] text-zinc-500 mt-0.5">
+                    Save a preset or title in Title Studio to select it here.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Separate Scripture & Verse/Ref Font Size Controls (S/M/L/XL + Custom px) */}
+            <div className="space-y-2">
+              {(() => {
+                const isFS = bibleState.layout === 'full-screen';
+                const scrMult =
+                  bibleState.fontScale === 'sm'
+                    ? 0.84
+                    : bibleState.fontScale === 'lg'
+                    ? 1.16
+                    : bibleState.fontScale === 'xl'
+                    ? 1.32
+                    : 1.0;
+                const verScale = bibleState.verseFontScale ?? 'md';
+                const verMult =
+                  verScale === 'sm' ? 0.82 : verScale === 'lg' ? 1.2 : verScale === 'xl' ? 1.4 : 1.0;
+                const isSide = bibleState.layout === 'side-card';
+                const defaultScrPx = Math.round((isFS ? 63 : isSide ? 33 : 29) * scrMult);
+                const defaultVerPx = Math.round((isFS ? 35 : isSide ? 21 : 18) * verMult);
+                const activeScrPx = bibleState.scriptureFontSizeCustom ?? defaultScrPx;
+                const activeVerPx = bibleState.verseFontSizeCustom ?? defaultVerPx;
+
+                const updateCustomScr = (next: number) =>
+                  onChangeBibleState((prev) => ({
+                    ...prev,
+                    scriptureFontSizeCustom: Math.max(16, Math.min(140, Math.round(next))),
+                  }));
+                const updateCustomVer = (next: number) =>
+                  onChangeBibleState((prev) => ({
+                    ...prev,
+                    verseFontSizeCustom: Math.max(12, Math.min(96, Math.round(next))),
+                  }));
+
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {/* Scripture Body Font Size */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                        <span>Scripture Size</span>
+                        {bibleState.scriptureFontSizeCustom && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChangeBibleState((prev) => ({
+                                ...prev,
+                                scriptureFontSizeCustom: undefined,
+                              }))
+                            }
+                            className="text-[10px] text-studio-pri-hi hover:text-white"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {FONT_SCALE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              onChangeBibleState((prev) => ({
+                                ...prev,
+                                fontScale: opt.id,
+                                scriptureFontSizeCustom: undefined,
+                              }))
+                            }
+                            className={`py-1 rounded-md border text-[11px] font-semibold transition-all ${
+                              !bibleState.scriptureFontSizeCustom &&
+                              bibleState.fontScale === opt.id
+                                ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                                : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label="Decrease scripture font size"
+                          onClick={() => updateCustomScr(activeScrPx - 2)}
+                          className="w-7 h-6 rounded border border-white/15 bg-studio-bg hover:bg-studio-sec/50 text-zinc-200 text-xs font-bold"
+                        >
+                          −
+                        </button>
+                        <input
+                          type="number"
+                          aria-label="Custom scripture font size"
+                          min={16}
+                          max={140}
+                          value={activeScrPx}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            if (Number.isFinite(val)) updateCustomScr(val);
+                          }}
+                          className="flex-1 min-w-0 h-6 px-1.5 rounded border border-white/15 bg-studio-bg text-center text-[11px] font-mono-tabular text-zinc-100 focus:outline-none focus:border-studio-pri"
+                        />
+                        <span className="text-[10px] text-zinc-500">px</span>
+                        <button
+                          type="button"
+                          aria-label="Increase scripture font size"
+                          onClick={() => updateCustomScr(activeScrPx + 2)}
+                          className="w-7 h-6 rounded border border-white/15 bg-studio-bg hover:bg-studio-sec/50 text-zinc-200 text-xs font-bold"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Verse / Reference Font Size */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                        <span>Verse Size</span>
+                        {bibleState.verseFontSizeCustom && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChangeBibleState((prev) => ({
+                                ...prev,
+                                verseFontSizeCustom: undefined,
+                              }))
+                            }
+                            className="text-[10px] text-studio-pri-hi hover:text-white"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {FONT_SCALE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              onChangeBibleState((prev) => ({
+                                ...prev,
+                                verseFontScale: opt.id,
+                                verseFontSizeCustom: undefined,
+                              }))
+                            }
+                            className={`py-1 rounded-md border text-[11px] font-semibold transition-all ${
+                              !bibleState.verseFontSizeCustom && verScale === opt.id
+                                ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                                : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label="Decrease verse font size"
+                          onClick={() => updateCustomVer(activeVerPx - 2)}
+                          className="w-7 h-6 rounded border border-white/15 bg-studio-bg hover:bg-studio-sec/50 text-zinc-200 text-xs font-bold"
+                        >
+                          −
+                        </button>
+                        <input
+                          type="number"
+                          aria-label="Custom verse font size"
+                          min={12}
+                          max={96}
+                          value={activeVerPx}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            if (Number.isFinite(val)) updateCustomVer(val);
+                          }}
+                          className="flex-1 min-w-0 h-6 px-1.5 rounded border border-white/15 bg-studio-bg text-center text-[11px] font-mono-tabular text-zinc-100 focus:outline-none focus:border-studio-pri"
+                        />
+                        <span className="text-[10px] text-zinc-500">px</span>
+                        <button
+                          type="button"
+                          aria-label="Increase verse font size"
+                          onClick={() => updateCustomVer(activeVerPx + 2)}
+                          className="w-7 h-6 rounded border border-white/15 bg-studio-bg hover:bg-studio-sec/50 text-zinc-200 text-xs font-bold"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div>
                 <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-1">
@@ -1448,70 +2296,58 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
                 ))}
               </div>
 
-              <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={bibleState.showVersionBadge}
-                  onChange={(e) =>
-                    onChangeBibleState((prev) => ({
-                      ...prev,
-                      showVersionBadge: e.target.checked,
-                    }))
-                  }
-                  className="rounded border-white/20 bg-zinc-900 accent-studio-pri"
-                />
-                <span>Version ({bibleState.version})</span>
-              </label>
-            </div>
-
-            {/* Bible Search & Quick Reference Bar (Moved to Bottom of Accent) */}
-            <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-medium text-zinc-300">Bible Search</span>
-                {liveParsedPreview ? (
-                  <button
-                    type="button"
-                    onClick={() => void runBibleSearchOrJump(quickInput)}
-                    className="font-mono-tabular text-[10.5px] text-studio-pri-hi hover:text-white transition-colors truncate"
-                  >
-                    Jump to {liveParsedPreview.label}
-                    {liveParsedPreview.versionCode ? ` (${liveParsedPreview.versionCode})` : ''}
-                  </button>
-                ) : (
-                  <span className="text-[10px] text-zinc-500 truncate">
-                    e.g. matt 2 3 · joh 1 2 · 1:2-6 · keyword
-                  </span>
-                )}
-              </div>
-
-              <form onSubmit={handleQuickLookupOrSearch} className="flex items-center gap-1.5">
-                <div className="relative flex-1 min-w-0">
-                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={quickInput}
-                    onChange={(e) => setQuickInput(e.target.value)}
-                    placeholder="matt 2 3, joh 1 2, 1:2-6, or search scripture..."
-                    className="w-full pl-8 pr-7 py-1.5 text-xs bg-studio-bg border border-white/15 rounded-md text-white placeholder:text-zinc-500 focus:outline-none focus:border-studio-pri"
-                  />
-                  {quickInput && (
-                    <button
-                      type="button"
-                      onClick={() => setQuickInput('')}
-                      aria-label="Clear search"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-                <button
-                  type="submit"
-                  className="px-3 py-1.5 text-xs font-medium rounded-md border bg-studio-sec/85 hover:bg-studio-sec-hover text-white border-studio-pri/60 transition-colors shrink-0"
+              <div className="flex items-center gap-3 flex-wrap">
+                <label
+                  title="Show or hide verse numbers in the scripture display"
+                  className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none"
                 >
-                  Go
-                </button>
-              </form>
+                  <input
+                    type="checkbox"
+                    checked={bibleState.showVerseNumber !== false}
+                    onChange={(e) =>
+                      onChangeBibleState((prev) => ({
+                        ...prev,
+                        showVerseNumber: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-white/20 bg-zinc-900 accent-studio-pri"
+                  />
+                  <span>Verse #</span>
+                </label>
+
+                <label
+                  title="Show or hide the accent line above scripture in Full Screen mode"
+                  className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    checked={bibleState.showFullscreenAccentLine !== false}
+                    onChange={(e) =>
+                      onChangeBibleState((prev) => ({
+                        ...prev,
+                        showFullscreenAccentLine: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-white/20 bg-zinc-900 accent-studio-pri"
+                  />
+                  <span>Top Line (FS)</span>
+                </label>
+
+                <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={bibleState.showVersionBadge}
+                    onChange={(e) =>
+                      onChangeBibleState((prev) => ({
+                        ...prev,
+                        showVersionBadge: e.target.checked,
+                      }))
+                    }
+                    className="rounded border-white/20 bg-zinc-900 accent-studio-pri"
+                  />
+                  <span>Version ({bibleState.version})</span>
+                </label>
+              </div>
             </div>
           </div>
         </div>

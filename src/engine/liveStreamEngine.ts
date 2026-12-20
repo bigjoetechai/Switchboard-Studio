@@ -1,4 +1,8 @@
-import { StreamConnectionState, StreamTransportMode } from '../types/broadcast';
+import {
+  StreamConnectionState,
+  StreamHealthState,
+  StreamTransportMode,
+} from '../types/broadcast';
 
 export interface StartBroadcastStreamOptions {
   canvas: HTMLCanvasElement;
@@ -10,6 +14,7 @@ export interface StartBroadcastStreamOptions {
   fps: number;
   bitrateKbps: number;
   onStatus: (state: StreamConnectionState, message: string) => void;
+  onHealth?: (health: StreamHealthState, detail?: string) => void;
 }
 
 export interface BroadcastStreamController {
@@ -38,7 +43,18 @@ async function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 1500): Pro
 export async function startBroadcastStream(
   opts: StartBroadcastStreamOptions
 ): Promise<BroadcastStreamController> {
-  const { canvas, audioStream, rtmpUrl, whipUrl, transportMode = 'auto', streamKey, fps, bitrateKbps, onStatus } = opts;
+  const {
+    canvas,
+    audioStream,
+    rtmpUrl,
+    whipUrl,
+    transportMode = 'auto',
+    streamKey,
+    fps,
+    bitrateKbps,
+    onStatus,
+    onHealth,
+  } = opts;
 
   const targetWhip = (whipUrl || '').trim() || (rtmpUrl.trim().startsWith('http') ? rtmpUrl.trim() : '');
   const useWhip = transportMode === 'whip' || (transportMode === 'auto' && Boolean(targetWhip));
@@ -118,12 +134,58 @@ export async function startBroadcastStream(
 
     const answerSdp = await res.text();
     await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+    let lastPacketsLost = 0;
+    let lastPacketsSent = 0;
+    let lastFramesDropped = 0;
+    let statsTimer: number | null = window.setInterval(async () => {
+      if (stopped || pc.connectionState !== 'connected') return;
+      try {
+        const stats = await pc.getStats();
+        let packetsLost = 0;
+        let packetsSent = 0;
+        let framesDropped = 0;
+        let rttMs = 0;
+        stats.forEach((report) => {
+          if (report.type === 'outbound-rtp' && report.kind === 'video') {
+            packetsSent += Number(report.packetsSent || 0);
+            framesDropped += Number(report.qualityLimitationDurations?.bandwidth ? 1 : 0);
+          }
+          if (report.type === 'remote-inbound-rtp' && report.kind === 'video') {
+            packetsLost += Number(report.packetsLost || 0);
+            rttMs = Math.max(rttMs, Number(report.roundTripTime || 0) * 1000);
+          }
+          if (report.type === 'candidate-pair' && report.state === 'succeeded') {
+            rttMs = Math.max(rttMs, Number(report.currentRoundTripTime || 0) * 1000);
+          }
+        });
+        const deltaLost = Math.max(0, packetsLost - lastPacketsLost);
+        const deltaSent = Math.max(1, packetsSent - lastPacketsSent);
+        const deltaDropped = Math.max(0, framesDropped - lastFramesDropped);
+        lastPacketsLost = packetsLost;
+        lastPacketsSent = packetsSent;
+        lastFramesDropped = framesDropped;
+        const lossRatio = deltaLost / deltaSent;
+        if (lossRatio > 0.04 || rttMs > 350 || deltaDropped > 0) {
+          onHealth?.('weak', `Loss ${(lossRatio * 100).toFixed(1)}% · RTT ${Math.round(rttMs)}ms`);
+        } else {
+          onHealth?.('strong', `RTT ${Math.round(rttMs)}ms`);
+        }
+      } catch {
+        // ignore transient stats error
+      }
+    }, 2000);
+
     onStatus('live', 'WebRTC WHIP live');
+    onHealth?.('strong', 'Connected');
 
     return {
       transport: 'whip',
       stop: async () => {
         stopped = true;
+        if (statsTimer !== null) {
+          window.clearInterval(statsTimer);
+          statsTimer = null;
+        }
         pc.close();
         videoStream.getTracks().forEach((t) => t.stop());
         if (resourceUrl) {
@@ -133,6 +195,7 @@ export async function startBroadcastStream(
             // ignore teardown errors
           }
         }
+        onHealth?.('idle');
         onStatus('idle', 'WHIP stream stopped');
       },
     };
@@ -145,7 +208,16 @@ export async function startBroadcastStream(
   let recorder: MediaRecorder | null = null;
   let stopped = false;
 
+  let lastChunkTs = performance.now();
+  let bytesInWindow = 0;
+  let lastHealthTs = performance.now();
+  let healthTimer: number | null = null;
+
   const stopResources = () => {
+    if (healthTimer !== null) {
+      window.clearInterval(healthTimer);
+      healthTimer = null;
+    }
     if (recorder && recorder.state !== 'inactive') {
       try {
         recorder.stop();
@@ -170,6 +242,7 @@ export async function startBroadcastStream(
   await new Promise<void>((resolve, reject) => {
     const timeout = window.setTimeout(() => {
       stopResources();
+      onHealth?.('error', 'RTMP relay timed out');
       reject(new Error('Timed out connecting to RTMP relay.'));
     }, 5000);
 
@@ -197,33 +270,62 @@ export async function startBroadcastStream(
         });
         recorder.ondataavailable = async (ev) => {
           if (ev.data.size > 0 && ws.readyState === WebSocket.OPEN) {
+            lastChunkTs = performance.now();
+            bytesInWindow += ev.data.size;
             const buf = await ev.data.arrayBuffer();
             if (ws.readyState === WebSocket.OPEN) ws.send(buf);
           }
         };
         recorder.start(250);
+        healthTimer = window.setInterval(() => {
+          if (stopped || ws.readyState !== WebSocket.OPEN) return;
+          const now = performance.now();
+          const elapsedSec = Math.max(0.5, (now - lastHealthTs) / 1000);
+          const actualKbps = Math.round(((bytesInWindow * 8) / 1000) / elapsedSec);
+          bytesInWindow = 0;
+          lastHealthTs = now;
+          const stalled = now - lastChunkTs > 2000;
+          const highBackpressure = ws.bufferedAmount > 512 * 1024;
+          const lowBitrate = bitrateKbps > 0 && actualKbps > 0 && actualKbps < bitrateKbps * 0.45;
+          if (stalled || highBackpressure || lowBitrate) {
+            onHealth?.(
+              'weak',
+              highBackpressure
+                ? 'High upload congestion / dropping frames'
+                : stalled
+                ? 'Encoder stalled / dropping frames'
+                : `Low bitrate (${actualKbps} kbps)`
+            );
+          } else {
+            onHealth?.('strong', `${actualKbps || bitrateKbps} kbps`);
+          }
+        }, 1500);
       } catch (err) {
         window.clearTimeout(timeout);
         stopResources();
+        onHealth?.('error', 'MediaRecorder failed');
         reject(err instanceof Error ? err : new Error('MediaRecorder failed to start.'));
       }
     };
 
     ws.onmessage = (ev) => {
       try {
-        const msg = JSON.parse(String(ev.data)) as { type?: string; state?: string; message?: string };
+        const msg = JSON.parse(String(ev.data)) as { type?: string; state?: string; message?: string; health?: string };
         if (msg.type === 'status') {
           if (msg.state === 'live') {
             window.clearTimeout(timeout);
             onStatus('live', msg.message || 'RTMP stream live');
+            onHealth?.('strong', msg.message || 'Strong connection');
             resolve();
           } else if (msg.state === 'error') {
             window.clearTimeout(timeout);
             const errMsg = msg.message || 'RTMP relay error';
             onStatus('error', errMsg);
+            onHealth?.('error', errMsg);
             stopResources();
             reject(new Error(errMsg));
           } else if (msg.state === 'stopped' && !stopped) {
+            onHealth?.('idle');
             onStatus('idle', msg.message || 'Stream stopped');
           }
         }
@@ -236,6 +338,7 @@ export async function startBroadcastStream(
       window.clearTimeout(timeout);
       if (!stopped) {
         onStatus('error', 'RTMP WebSocket connection failed');
+        onHealth?.('error', 'WebSocket connection failed');
         stopResources();
         reject(new Error('RTMP WebSocket connection failed.'));
       }
@@ -244,6 +347,7 @@ export async function startBroadcastStream(
     ws.onclose = () => {
       window.clearTimeout(timeout);
       if (!stopped && recorder && recorder.state !== 'inactive') {
+        onHealth?.('error', 'Connection closed unexpectedly');
         stopResources();
       }
     };
@@ -254,6 +358,7 @@ export async function startBroadcastStream(
     stop: async () => {
       stopped = true;
       stopResources();
+      onHealth?.('idle');
       onStatus('idle', 'Stream ended');
     },
   };

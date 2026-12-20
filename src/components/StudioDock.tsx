@@ -22,6 +22,14 @@ import {
   Network,
   Clock,
   Captions,
+  PhoneCall,
+  Copy,
+  ExternalLink,
+  UserX,
+  Mic,
+  MicOff,
+  Video,
+  VideoOff,
 } from 'lucide-react';
 import {
   AudioBusId,
@@ -38,6 +46,7 @@ import {
 } from '../types/broadcast';
 import { DEFAULT_AUDIO_BUSES, inputHasAudio } from '../data/initialStudio';
 import { ndiInputReceiver } from '../engine/ndiInputReceiver';
+import { buildCallInviteUrl } from '../engine/videoCallEngine';
 
 export type DockTab = 'mixer' | 'color' | 'overlays' | 'layers';
 
@@ -70,6 +79,11 @@ interface StudioDockProps {
   onClearAllPfl?: () => void;
   eyedropperActive?: boolean;
   onToggleEyedropper?: () => void;
+  onCopyCallInvite?: (inputId: string) => void;
+  onReconnectCallGuest?: (inputId: string) => void;
+  onKickCallGuest?: (inputId: string) => void;
+  onToggleCallReturnFeed?: (inputId: string) => void;
+  onRegenerateCallLink?: (inputId: string) => void;
 }
 
 function gainToDb(v: number): string {
@@ -292,6 +306,11 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   onClearAllPfl,
   eyedropperActive = false,
   onToggleEyedropper,
+  onCopyCallInvite,
+  onReconnectCallGuest,
+  onKickCallGuest,
+  onToggleCallReturnFeed,
+  onRegenerateCallLink,
 }) => {
   const [colorSubTab, setColorSubTab] = useState<'color' | 'chroma' | 'ptz'>('chroma');
   const [showMasterDsp, setShowMasterDsp] = useState<boolean>(false);
@@ -1456,6 +1475,147 @@ export const StudioDock: React.FC<StudioDockProps> = ({
               </div>
             )}
 
+            {selectedInput.type === 'videocall' && (() => {
+              const roomId = selectedInput.callRoomId || '';
+              const inviteUrl = roomId ? buildCallInviteUrl(roomId) : '';
+              const callState = selectedInput.callState || 'waiting';
+              const guestName = selectedInput.callGuestName;
+              const returnFeedOn = selectedInput.callReturnFeed !== false;
+              const isLiveOrConn = callState === 'live' || callState === 'connecting';
+
+              return (
+                <div className="p-2.5 bg-zinc-950/85 border border-studio-pri/35 rounded-lg space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] text-studio-pri-hi flex items-center gap-1.5 font-medium">
+                      <PhoneCall className="w-3.5 h-3.5" />
+                      <span>Remote Guest Video Call</span>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 text-[9px] font-mono-tabular rounded border ${
+                        callState === 'live'
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
+                          : callState === 'connecting'
+                          ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                          : callState === 'error'
+                          ? 'bg-rose-500/20 text-rose-200 border-rose-400/50'
+                          : 'bg-zinc-900 text-zinc-400 border-white/10'
+                      }`}
+                    >
+                      {callState === 'live'
+                        ? 'LIVE'
+                        : callState === 'connecting'
+                        ? 'CONNECTING'
+                        : callState === 'error'
+                        ? 'ERROR'
+                        : 'WAITING'}
+                    </span>
+                  </div>
+
+                  {guestName && isLiveOrConn && (
+                    <div className="px-2 py-1.5 rounded bg-zinc-900/90 border border-white/[0.08] flex items-center justify-between gap-2 text-[11px]">
+                      <span className="truncate font-medium text-white">{guestName}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {selectedInput.callGuestMicOn === false ? (
+                          <MicOff className="w-3 h-3 text-rose-400" />
+                        ) : (
+                          <Mic className="w-3 h-3 text-emerald-400" />
+                        )}
+                        {selectedInput.callGuestCamOn === false ? (
+                          <VideoOff className="w-3 h-3 text-rose-400" />
+                        ) : (
+                          <Video className="w-3 h-3 text-emerald-400" />
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {inviteUrl ? (
+                    <div className="space-y-1.5">
+                      <label className="block text-[10px] text-zinc-400">
+                        Guest Invite Link
+                      </label>
+                      <div className="flex gap-1">
+                        <input
+                          type="text"
+                          readOnly
+                          value={inviteUrl}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="flex-1 min-w-0 px-2 py-1 text-[10.5px] font-mono-tabular bg-zinc-900 border border-white/15 rounded text-zinc-200"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => onCopyCallInvite?.(selectedInput.id)}
+                          title="Copy invite link"
+                          className="px-2 py-1 text-[10.5px] rounded bg-studio-sec/85 hover:bg-studio-sec-hover text-white border border-studio-pri/50 flex items-center gap-1 shrink-0"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <a
+                          href={inviteUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex-1 px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-200 hover:text-white border border-white/12 text-[10.5px] flex items-center justify-center gap-1 transition-colors"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Open Guest</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => onReconnectCallGuest?.(selectedInput.id)}
+                          title="Reconnect current guest using the same link"
+                          className="px-2 py-1 rounded bg-zinc-900 hover:bg-studio-sec/80 text-zinc-200 hover:text-white border border-white/12 text-[10.5px] flex items-center gap-1 transition-colors"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Reconnect</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRegenerateCallLink?.(selectedInput.id)}
+                          title="Generate a brand new invite link (disconnects current guest)"
+                          className="px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-white/12 text-[10.5px] flex items-center gap-1 transition-colors"
+                        >
+                          <span>New Link</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onRegenerateCallLink?.(selectedInput.id)}
+                      className="w-full py-1.5 px-2.5 rounded bg-studio-sec/85 hover:bg-studio-sec-hover text-white border border-studio-pri/50 text-[11px] font-medium"
+                    >
+                      Generate Guest Invite Link
+                    </button>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.08]">
+                    <label className="flex items-center gap-1.5 text-[10.5px] text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={returnFeedOn}
+                        onChange={() => onToggleCallReturnFeed?.(selectedInput.id)}
+                        className="accent-studio-pri w-3.5 h-3.5"
+                      />
+                      <span>Send Program Return Feed</span>
+                    </label>
+                    {isLiveOrConn && (
+                      <button
+                        type="button"
+                        onClick={() => onKickCallGuest?.(selectedInput.id)}
+                        className="px-2 py-0.5 rounded bg-rose-700/80 hover:bg-rose-600 text-white border border-rose-400/50 text-[10px] font-medium flex items-center gap-1"
+                      >
+                        <UserX className="w-3 h-3" />
+                        <span>Kick</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
             {selectedInput.type === 'ndi_sim' && (
               <div className="p-2.5 bg-zinc-950/85 border border-studio-pri/35 rounded-lg space-y-2">
                 <div className="text-[11px] text-studio-pri-hi flex items-center gap-1">
@@ -1937,28 +2097,59 @@ export const StudioDock: React.FC<StudioDockProps> = ({
                 <input
                   type="text"
                   value={selectedInput.titleConfig.headline}
-                  onChange={(e) =>
-                    onUpdateInput(selectedInput.id, (c) => ({
-                      ...c,
-                      titleConfig: c.titleConfig
-                        ? { ...c.titleConfig, headline: e.target.value }
-                        : undefined,
-                    }))
-                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onUpdateInput(selectedInput.id, (c) => {
+                      if (!c.titleConfig) return c;
+                      const layers = c.titleConfig.gtLayers;
+                      let updatedLayers = layers;
+                      if (c.titleConfig.gtMode && Array.isArray(layers)) {
+                        const targetId =
+                          layers.find((l) => l.dataFieldKey === 'headline')?.id ??
+                          layers.find((l) => l.type === 'text')?.id;
+                        if (targetId) {
+                          updatedLayers = layers.map((l) =>
+                            l.id === targetId ? { ...l, text: val } : l
+                          );
+                        }
+                      }
+                      return {
+                        ...c,
+                        titleConfig: { ...c.titleConfig, headline: val, gtLayers: updatedLayers },
+                      };
+                    });
+                  }}
                   placeholder="Headline"
                   className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
                 />
                 <input
                   type="text"
                   value={selectedInput.titleConfig.subtitle}
-                  onChange={(e) =>
-                    onUpdateInput(selectedInput.id, (c) => ({
-                      ...c,
-                      titleConfig: c.titleConfig
-                        ? { ...c.titleConfig, subtitle: e.target.value }
-                        : undefined,
-                    }))
-                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onUpdateInput(selectedInput.id, (c) => {
+                      if (!c.titleConfig) return c;
+                      const layers = c.titleConfig.gtLayers;
+                      let updatedLayers = layers;
+                      if (c.titleConfig.gtMode && Array.isArray(layers)) {
+                        const targetId =
+                          layers.find(
+                            (l) => l.dataFieldKey === 'subtitle' || l.dataFieldKey === 'ticker'
+                          )?.id ??
+                          layers.find((l) => l.type === 'ticker')?.id ??
+                          layers.filter((l) => l.type === 'text')[1]?.id;
+                        if (targetId) {
+                          updatedLayers = layers.map((l) =>
+                            l.id === targetId ? { ...l, text: val } : l
+                          );
+                        }
+                      }
+                      return {
+                        ...c,
+                        titleConfig: { ...c.titleConfig, subtitle: val, gtLayers: updatedLayers },
+                      };
+                    });
+                  }}
                   placeholder="Subtitle / Ticker text"
                   className="w-full px-2.5 py-1.5 text-xs bg-zinc-900 border border-white/10 rounded-md text-white focus:outline-none focus:border-studio-pri"
                 />

@@ -21,6 +21,7 @@ class NdiInputReceiverManager {
   private subscribedChannels = new Set<string>();
   private listeners = new Set<(channels: NdiAvailableChannel[]) => void>();
   private activeSubscribers = 0;
+  private reconnectAttempts = 0;
 
   public subscribe(listener?: (channels: NdiAvailableChannel[]) => void): () => void {
     this.activeSubscribers++;
@@ -78,6 +79,7 @@ class NdiInputReceiverManager {
       this.ws = ws;
 
       ws.onopen = () => {
+        this.reconnectAttempts = 0;
         ws.send(JSON.stringify({ type: 'list' }));
       };
 
@@ -123,7 +125,11 @@ class NdiInputReceiverManager {
         this.ws = null;
         this.subscribedChannels.clear();
         if (this.activeSubscribers > 0) {
-          this.reconnectTimer = window.setTimeout(() => this.ensureConnected(), 2500);
+          const delay = document.hidden
+            ? 20000
+            : Math.min(30000, 3000 * Math.pow(2, Math.min(4, this.reconnectAttempts)));
+          this.reconnectAttempts += 1;
+          this.reconnectTimer = window.setTimeout(() => this.ensureConnected(), delay);
         }
       };
 

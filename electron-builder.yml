@@ -9,6 +9,16 @@ asar: true
 asarUnpack:
   - node_modules/ffmpeg-static/**/*
   - node_modules/ffprobe-static/**/*
+  - node_modules/koffi/**/*
+  - native/**/*
+
+extraResources:
+  - from: native/${os}-${arch}
+    to: native/${os}-${arch}
+    filter:
+      - "**/*"
+  - from: native/README.md
+    to: native/README.md
 
 files:
   - dist/**/*

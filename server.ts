@@ -15,6 +15,18 @@ import {
   resolveFfmpegBinary,
   resolveFfprobeBinary,
 } from './server/ffmpegPaths';
+import { registerOmtHub } from './server/omtHub';
+import { importBib, type BibBible } from './src/main/bible/bibImporter';
+import { importEwb } from './src/main/bible/ewbImporter';
+import { importEwSongs } from './server/ewSongImporter';
+import {
+  buildBibleSummary,
+  countBibleVerses,
+  ewbToBibBible,
+  formatBibImportError,
+  formatEwbImportError,
+  sanitizeBibId,
+} from './src/main/bible/bibleManager';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -167,7 +179,19 @@ export async function startServer(
   const app = express();
   const server = http.createServer(app);
 
-  app.use(express.json({ limit: '64kb' }));
+  const defaultJsonParser = express.json({ limit: '64kb' });
+  const largeImportPaths = new Set([
+    '/api/import/songs-db',
+    '/api/import/bible-db',
+    '/api/import/bible-file',
+    '/api/import/song-doc',
+    '/api/bible/bib-import',
+    '/api/bible/ewb-import',
+  ]);
+  app.use((req, res, next) => {
+    if (largeImportPaths.has(req.path)) return next();
+    return defaultJsonParser(req, res, next);
+  });
 
   app.get('/api/health', (_req, res) => {
     const perf = getSystemPerformance();
@@ -242,29 +266,9 @@ export async function startServer(
   });
 
   // ---- Bible Version API Proxy (Cached + Validated) ----
-  const ALLOWED_BIBLE_VERSIONS = new Set([
-    'KJV',
-    'NKJV',
-    'ESV',
-    'NLT',
-    'NASB',
-    'AMP',
-    'MSG',
-    'BSB',
-    'NET',
-    'WEB',
-    'ASV',
-    'RSV',
-    'GNT',
-    'CJB',
-    'YLT',
-    'RV1960',
-  ]);
+  const ALLOWED_BIBLE_VERSIONS = new Set(['KJV', 'ESV', 'NASB']);
   const BIBLE_API_COM_MAP: Record<string, string> = {
     KJV: 'kjv',
-    WEB: 'web',
-    ASV: 'asv',
-    YLT: 'ylt',
   };
   const BIBLE_BOOK_NAMES = [
     '',
@@ -309,6 +313,13 @@ export async function startServer(
 
     if (!ALLOWED_BIBLE_VERSIONS.has(version)) {
       res.status(400).json({ error: 'Unsupported Bible version.' });
+      return;
+    }
+    if (version === 'TPT' || version === 'PTP') {
+      res.status(404).json({
+        error:
+          'The Passion Translation (TPT / PTP) is copyrighted and not available via free public APIs. Click Import in Bible Studio to load your licensed copy (XML, JSON, SQLite, or MySword/e-Sword).',
+      });
       return;
     }
     if (!Number.isInteger(book) || book < 1 || book > 66) {
@@ -409,6 +420,13 @@ export async function startServer(
       res.status(400).json({ error: 'Unsupported Bible version.' });
       return;
     }
+    if (version === 'TPT' || version === 'PTP') {
+      res.status(404).json({
+        error:
+          'Import a licensed local TPT / PTP Bible file in Bible Studio to search this translation.',
+      });
+      return;
+    }
     if (rawQuery.length < 2 || rawQuery.length > 100) {
       res.status(400).json({ error: 'Search query must be between 2 and 100 characters.' });
       return;
@@ -456,7 +474,7 @@ export async function startServer(
   });
 
   // ---- SQLite Database Importers (Songs.db / SongWords.db & SQLite .bib / .ewb) ----
-  const importJsonParser = express.json({ limit: '35mb' });
+  const importJsonParser = express.json({ limit: '210mb' });
 
   const quoteSqlId = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
 
@@ -509,6 +527,7 @@ export async function startServer(
     }
 
     const cleanups: Array<() => void> = [];
+    const tmpPaths: string[] = [];
     try {
       const opened: Array<{
         fileName: string;
@@ -516,12 +535,57 @@ export async function startServer(
         tables: string[];
       }> = [];
 
+      let hasEwSongTable = false;
+      let hasEwWordTable = false;
+
       for (const f of files) {
         if (typeof f.fileName !== 'string' || typeof f.dataBase64 !== 'string') continue;
+        const rawBuf = Buffer.from(f.dataBase64, 'base64');
+        if (
+          rawBuf.length < 16 ||
+          rawBuf.subarray(0, 15).toString('latin1') !== 'SQLite format 3'
+        ) {
+          throw new Error(
+            `${f.fileName}: not a SQLite file. EasyWorship 2009 (Paradox .DB/.MB) libraries are not supported.`
+          );
+        }
+        const tmpPath = path.join(
+          os.tmpdir(),
+          `sb-ewsong-${crypto.randomUUID()}.db`
+        );
+        await fs.promises.writeFile(tmpPath, rawBuf);
+        tmpPaths.push(tmpPath);
+        cleanups.push(() => {
+          fs.promises.unlink(tmpPath).catch(() => {});
+        });
+
         const handle = await openTempSqlite(f.dataBase64);
         cleanups.push(handle.cleanup);
         const tables = getSqliteTables(handle.db);
+        const lowerSet = new Set(tables.map((t) => t.toLowerCase()));
+        if (lowerSet.has('song')) hasEwSongTable = true;
+        if (lowerSet.has('word')) hasEwWordTable = true;
         opened.push({ fileName: f.fileName, db: handle.db, tables });
+      }
+
+      // Use dedicated sql.js EasyWorship 6/7 importer (Songs.db + SongWords.db) when EW tables are present
+      if (hasEwSongTable || hasEwWordTable) {
+        const ewLib = await importEwSongs(tmpPaths);
+        const songs = ewLib.songs.slice(0, 2500).map((s) => ({
+          title: s.title,
+          author: s.author || undefined,
+          copyright: s.copyright || undefined,
+          ccli: s.ccli || undefined,
+          words: s.lyrics,
+          slides: s.slides.map((sl) => ({
+            label: sl.label,
+            lines: sl.lines,
+            text: sl.text,
+          })),
+          source: 'EasyWorship (Songs.db + SongWords.db)',
+        }));
+        res.json({ songs, warnings: ewLib.warnings });
+        return;
       }
 
       // EasyWorship 6/7 pairing: song table (Songs.db) + word table (SongWords.db)
@@ -737,6 +801,154 @@ export async function startServer(
 
   app.post('/api/import/bible-db', importJsonParser, handleUniversalBibleImport);
   app.post('/api/import/bible-file', importJsonParser, handleUniversalBibleImport);
+
+  // ---- Bible Show (.bib Access/Jet DB) Web-Fallback Routes ----
+  // Reuses src/main/bible/bibImporter.ts verbatim via a short-lived temp file.
+  const webBiblesDir = path.resolve(process.cwd(), '.data', 'bibles');
+  const webBibIdRe = /^[a-zA-Z0-9_-]{1,64}$/;
+  const webBibCache = new Map<string, { id: string; importedAt: string; bible: BibBible }>();
+
+  const resolveWebBibPath = (id: string): string => {
+    if (!webBibIdRe.test(id)) throw new Error('Invalid Bible identifier.');
+    const resolved = path.resolve(webBiblesDir, `${id}.json`);
+    if (!resolved.startsWith(webBiblesDir + path.sep)) {
+      throw new Error('Invalid Bible storage path.');
+    }
+    return resolved;
+  };
+
+  app.get('/api/bible/bib-list', async (_req, res) => {
+    try {
+      await fs.promises.mkdir(webBiblesDir, { recursive: true });
+      const entries = await fs.promises.readdir(webBiblesDir, { withFileTypes: true });
+      const summaries = [];
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        const id = entry.name.slice(0, -5);
+        if (!webBibIdRe.test(id)) continue;
+        try {
+          const fp = resolveWebBibPath(id);
+          const stat = await fs.promises.stat(fp);
+          let payload = webBibCache.get(id);
+          if (!payload) {
+            const parsed = JSON.parse(await fs.promises.readFile(fp, 'utf8'));
+            if (!parsed?.bible?.meta || !Array.isArray(parsed.bible.books)) continue;
+            payload = {
+              id,
+              importedAt: typeof parsed.importedAt === 'string' ? parsed.importedAt : stat.mtime.toISOString(),
+              bible: parsed.bible as BibBible,
+            };
+            webBibCache.set(id, payload);
+          }
+          summaries.push(buildBibleSummary(id, payload.bible, stat.size, payload.importedAt));
+        } catch {
+          // skip unreadable entry
+        }
+      }
+      summaries.sort((a, b) => a.meta.name.localeCompare(b.meta.name));
+      res.json({ bibles: summaries });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list Bibles.' });
+    }
+  });
+
+  app.get('/api/bible/bib-load/:id', async (req, res) => {
+    const id = String(req.params.id || '');
+    if (!webBibIdRe.test(id)) {
+      res.status(400).json({ error: 'Invalid Bible identifier.' });
+      return;
+    }
+    try {
+      const cached = webBibCache.get(id);
+      if (cached) {
+        res.json({ bible: cached.bible });
+        return;
+      }
+      const fp = resolveWebBibPath(id);
+      const parsed = JSON.parse(await fs.promises.readFile(fp, 'utf8'));
+      if (!parsed?.bible?.meta || !Array.isArray(parsed.bible.books)) {
+        res.status(422).json({ error: 'Stored Bible file is corrupt.' });
+        return;
+      }
+      const payload = {
+        id,
+        importedAt: typeof parsed.importedAt === 'string' ? parsed.importedAt : new Date().toISOString(),
+        bible: parsed.bible as BibBible,
+      };
+      webBibCache.set(id, payload);
+      res.json({ bible: payload.bible });
+    } catch {
+      res.status(404).json({ error: `Bible "${id}" not found.` });
+    }
+  });
+
+  app.delete('/api/bible/bib-remove/:id', async (req, res) => {
+    const id = String(req.params.id || '');
+    if (!webBibIdRe.test(id)) {
+      res.status(400).json({ error: 'Invalid Bible identifier.' });
+      return;
+    }
+    try {
+      webBibCache.delete(id);
+      const fp = resolveWebBibPath(id);
+      await fs.promises.unlink(fp).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') throw err;
+      });
+      res.json({ removed: true });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to remove Bible.' });
+    }
+  });
+
+  const handleBibOrEwbImport: express.RequestHandler = async (req, res) => {
+    const defaultName = req.path === '/api/bible/ewb-import' ? 'bible.ewb' : 'bible.bib';
+    const fileName = path.basename(typeof req.body?.fileName === 'string' ? req.body.fileName : defaultName);
+    const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
+    const isEwb = /\.ewb$/i.test(fileName);
+    const isBib = /\.bib$/i.test(fileName);
+    if (!isBib && !isEwb) {
+      res.status(400).json({ error: `"${fileName}" is not a .bib or .ewb file.` });
+      return;
+    }
+    if (!dataBase64) {
+      res.status(400).json({ error: `Missing ${isEwb ? '.ewb' : '.bib'} file data.` });
+      return;
+    }
+    const buf = Buffer.from(dataBase64, 'base64');
+    if (buf.length > 150 * 1024 * 1024) {
+      res.status(413).json({ error: 'File too large (max 150 MB).' });
+      return;
+    }
+    const tmpPath = path.join(os.tmpdir(), `sb-bib-${crypto.randomUUID()}${isEwb ? '.ewb' : '.bib'}`);
+    try {
+      await fs.promises.writeFile(tmpPath, buf);
+      const bible = isEwb ? ewbToBibBible(await importEwb(tmpPath)) : await importBib(tmpPath);
+      if (bible.books.length === 0 || countBibleVerses(bible) === 0) {
+        res.status(422).json({ error: `"${fileName}" loaded, but contains no books or verses.` });
+        return;
+      }
+      await fs.promises.mkdir(webBiblesDir, { recursive: true });
+      const baseName = bible.meta.shortName || path.basename(fileName, path.extname(fileName));
+      const id = sanitizeBibId(baseName);
+      const destPath = resolveWebBibPath(id);
+      const importedAt = new Date().toISOString();
+      const payload = { id, importedAt, bible };
+      const jsonText = JSON.stringify(payload);
+      await fs.promises.writeFile(destPath, jsonText, 'utf8');
+      webBibCache.set(id, payload);
+      const summary = buildBibleSummary(id, bible, Buffer.byteLength(jsonText, 'utf8'), importedAt);
+      res.json({ id, summary, bible });
+    } catch (err: unknown) {
+      res.status(422).json({
+        error: isEwb ? formatEwbImportError(err, fileName) : formatBibImportError(err, fileName),
+      });
+    } finally {
+      await fs.promises.unlink(tmpPath).catch(() => {});
+    }
+  };
+
+  app.post('/api/bible/bib-import', importJsonParser, handleBibOrEwbImport);
+  app.post('/api/bible/ewb-import', importJsonParser, handleBibOrEwbImport);
 
   // ---- Word Document (.docx / .doc) Lyrics Extractor ----
   function decodeXmlEntities(str: string): string {
@@ -2828,6 +3040,7 @@ export async function startServer(
   const srtWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   const telestratorWss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
   const prompterWss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
+  const callWss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
 
   const ndiPublishers = new Set<WebSocket>();
   const ndiReceivers = new Map<WebSocket, 'output1' | 'output2'>();
@@ -2852,10 +3065,14 @@ export async function startServer(
     }
   };
 
+  const omtHub = registerOmtHub(app);
+
   app.get('/api/outputs/status', (_req, res) => {
     res.json({
       ok: true,
       ndiHubReady: true,
+      omtHubReady: true,
+      omt: omtHub.getStatus(),
       srtSupported: srtProtocolSupported,
       activeSrtRelays,
       receiverCount: ndiReceivers.size,
@@ -4054,6 +4271,558 @@ export async function startServer(
     });
   });
 
+  // ---- Real-Time Video Call Guest Signaling Hub (/ws/call) & ICE Config ----
+  app.get('/api/call/ice-servers', (_req, res) => {
+    const iceServers: Array<{
+      urls: string | string[];
+      username?: string;
+      credential?: string;
+    }> = [
+      {
+        urls: [
+          'stun:stun.l.google.com:19302',
+          'stun:stun1.l.google.com:19302',
+        ],
+      },
+    ];
+    const turnUrl = (process.env.TURN_URL || '').trim();
+    const turnUser = (process.env.TURN_USERNAME || '').trim();
+    const turnCred = (process.env.TURN_CREDENTIAL || '').trim();
+    if (turnUrl) {
+      const turnUrls = turnUrl
+        .split(',')
+        .map((u) => u.trim())
+        .filter((u) => /^(turns?:)/i.test(u));
+      if (turnUrls.length > 0) {
+        iceServers.push({
+          urls: turnUrls,
+          ...(turnUser ? { username: turnUser } : {}),
+          ...(turnCred ? { credential: turnCred } : {}),
+        });
+      }
+    }
+    res.json({ iceServers });
+  });
+
+  interface CallGuestState {
+    ws: WebSocket;
+    id: string;
+    clientId: string;
+    name: string;
+    camOn: boolean;
+    micOn: boolean;
+    joinedAt: number;
+  }
+
+  interface CallRoomState {
+    host: WebSocket | null;
+    guest: CallGuestState | null;
+  }
+
+  const callRooms = new Map<string, CallRoomState>();
+  const revokedCallRooms = new Set<string>();
+  const callRoomPasswords = new Map<string, { salt: string; hash: string }>();
+  let callMasterAllowNewGuests = true;
+  const CALL_ROOM_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+  const CALL_CLIENT_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+
+  app.get('/api/call/master-policy', (_req, res) => {
+    res.json({ ok: true, allowNewGuests: callMasterAllowNewGuests });
+  });
+
+  app.post('/api/call/master-policy', (req, res) => {
+    const body = (req.body || {}) as { allowNewGuests?: unknown };
+    if (typeof body.allowNewGuests === 'boolean') {
+      callMasterAllowNewGuests = body.allowNewGuests;
+    }
+    res.json({ ok: true, allowNewGuests: callMasterAllowNewGuests });
+  });
+
+  const setCallRoomPassword = (roomId: string, rawPassword: string | null | undefined): boolean => {
+    const cleaned = typeof rawPassword === 'string' ? rawPassword.trim() : '';
+    if (!cleaned) {
+      callRoomPasswords.delete(roomId);
+      return false;
+    }
+    const capped = cleaned.slice(0, 64);
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = crypto.scryptSync(capped, salt, 32).toString('hex');
+    callRoomPasswords.set(roomId, { salt, hash });
+    if (callRoomPasswords.size > 2000) {
+      const oldest = callRoomPasswords.keys().next().value;
+      if (oldest) callRoomPasswords.delete(oldest);
+    }
+    return true;
+  };
+
+  const verifyCallRoomPassword = (roomId: string, candidate: unknown): boolean => {
+    const entry = callRoomPasswords.get(roomId);
+    if (!entry) return true;
+    if (typeof candidate !== 'string') return false;
+    const cleaned = candidate.trim().slice(0, 64);
+    if (!cleaned) return false;
+    try {
+      const expected = Buffer.from(entry.hash, 'hex');
+      const actual = crypto.scryptSync(cleaned, entry.salt, 32);
+      return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+    } catch {
+      return false;
+    }
+  };
+
+  const markCallRoomRevoked = (roomId: string) => {
+    revokedCallRooms.add(roomId);
+    callRoomPasswords.delete(roomId);
+    // Bound memory if many links are created and deleted over a long session
+    if (revokedCallRooms.size > 2000) {
+      const oldest = revokedCallRooms.values().next().value;
+      if (oldest) revokedCallRooms.delete(oldest);
+    }
+    const existing = callRooms.get(roomId);
+    if (existing) {
+      if (existing.guest) {
+        safeSendCall(existing.guest.ws, {
+          type: 'link_deleted',
+          message: 'This invite link has been deleted and is no longer active.',
+        });
+        try {
+          existing.guest.ws.close(1008, 'Link deleted');
+        } catch {
+          // ignore
+        }
+      }
+      if (existing.host) {
+        safeSendCall(existing.host, {
+          type: 'link_deleted',
+          message: 'This invite link has been deleted.',
+        });
+        try {
+          existing.host.close(1000, 'Link deleted');
+        } catch {
+          // ignore
+        }
+      }
+      callRooms.delete(roomId);
+    }
+  };
+
+  app.get('/api/call/check/:roomId', (req, res) => {
+    const roomId = String(req.params.roomId || '').trim();
+    if (!CALL_ROOM_ID_RE.test(roomId)) {
+      res.json({ valid: false, revoked: false, requiresPassword: false, message: 'Invalid invite link.' });
+      return;
+    }
+    if (revokedCallRooms.has(roomId)) {
+      res.json({
+        valid: false,
+        revoked: true,
+        requiresPassword: false,
+        message: 'This invite link has been deleted and is no longer active.',
+      });
+      return;
+    }
+    res.json({
+      valid: true,
+      revoked: false,
+      requiresPassword: callRoomPasswords.has(roomId),
+    });
+  });
+
+  app.post('/api/call/password', (req, res) => {
+    const body = (req.body || {}) as { roomId?: unknown; password?: unknown };
+    const roomId = String(body.roomId || '').trim();
+    if (!CALL_ROOM_ID_RE.test(roomId)) {
+      res.status(400).json({ ok: false, error: 'Invalid roomId' });
+      return;
+    }
+    if (revokedCallRooms.has(roomId)) {
+      res.status(410).json({ ok: false, error: 'Room has been deleted' });
+      return;
+    }
+    if (body.password !== null && body.password !== undefined && typeof body.password !== 'string') {
+      res.status(400).json({ ok: false, error: 'Invalid password format' });
+      return;
+    }
+    const requiresPassword = setCallRoomPassword(roomId, body.password as string | null | undefined);
+    res.json({ ok: true, requiresPassword });
+  });
+
+  app.post('/api/call/revoke', (req, res) => {
+    const roomId = String((req.body as { roomId?: unknown } | undefined)?.roomId || '').trim();
+    if (!CALL_ROOM_ID_RE.test(roomId)) {
+      res.status(400).json({ ok: false, error: 'Invalid roomId' });
+      return;
+    }
+    markCallRoomRevoked(roomId);
+    res.json({ ok: true, revoked: true });
+  });
+
+  const getOrCreateCallRoom = (roomId: string): CallRoomState => {
+    let room = callRooms.get(roomId);
+    if (!room) {
+      room = { host: null, guest: null };
+      callRooms.set(roomId, room);
+    }
+    return room;
+  };
+
+  const cleanupCallRoomIfEmpty = (roomId: string) => {
+    const room = callRooms.get(roomId);
+    if (room && !room.host && !room.guest) {
+      callRooms.delete(roomId);
+    }
+  };
+
+  const safeSendCall = (ws: WebSocket | null | undefined, payload: Record<string, unknown>) => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch {
+        // ignore transient socket errors
+      }
+    }
+  };
+
+  const sanitizeGuestName = (raw: unknown): string => {
+    const cleaned = String(raw || '')
+      .replace(/[\u0000-\u001F\u007F]/g, '')
+      .trim()
+      .slice(0, 48);
+    return cleaned || 'Guest';
+  };
+
+  // Heartbeat keeps call rooms clean if a guest disconnects or refreshes abruptly
+  const callHeartbeatInterval = setInterval(() => {
+    for (const sock of callWss.clients) {
+      const ext = sock as WebSocket & { isCallAlive?: boolean };
+      if (ext.isCallAlive === false) {
+        try {
+          sock.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      ext.isCallAlive = false;
+      try {
+        sock.ping();
+      } catch {
+        // ignore
+      }
+    }
+  }, 15000);
+  callWss.on('close', () => clearInterval(callHeartbeatInterval));
+
+  callWss.on('connection', (ws: WebSocket, request: http.IncomingMessage) => {
+    const extWs = ws as WebSocket & { isCallAlive?: boolean };
+    extWs.isCallAlive = true;
+    ws.on('pong', () => {
+      extWs.isCallAlive = true;
+    });
+
+    const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+    const roomId = (reqUrl.searchParams.get('room') || '').trim();
+    const role = reqUrl.searchParams.get('role') === 'host' ? 'host' : 'guest';
+    const rawClientId = (reqUrl.searchParams.get('clientId') || '').trim();
+    const clientId = CALL_CLIENT_ID_RE.test(rawClientId) ? rawClientId : '';
+    const wantsReconnect = reqUrl.searchParams.get('reconnect') === '1';
+
+    if (!CALL_ROOM_ID_RE.test(roomId)) {
+      safeSendCall(ws, { type: 'error', message: 'Invalid call room code.' });
+      ws.close(1008, 'Invalid room');
+      return;
+    }
+
+    if (revokedCallRooms.has(roomId)) {
+      safeSendCall(ws, {
+        type: 'link_deleted',
+        message: 'This invite link has been deleted and is no longer active.',
+      });
+      ws.close(1008, 'Link deleted');
+      return;
+    }
+
+    const room = getOrCreateCallRoom(roomId);
+
+    if (role === 'host') {
+      // Replace any stale host socket for this room (e.g., after reload)
+      if (room.host && room.host !== ws && room.host.readyState === WebSocket.OPEN) {
+        safeSendCall(room.host, { type: 'host_replaced' });
+        try {
+          room.host.close(1000, 'Host reconnected');
+        } catch {
+          // ignore
+        }
+      }
+      room.host = ws;
+      safeSendCall(ws, {
+        type: 'ready',
+        role: 'host',
+        roomId,
+        guestPresent: Boolean(room.guest),
+        guest: room.guest
+          ? {
+              id: room.guest.id,
+              name: room.guest.name,
+              camOn: room.guest.camOn,
+              micOn: room.guest.micOn,
+            }
+          : null,
+      });
+      if (room.guest) {
+        safeSendCall(room.guest.ws, { type: 'host_presence', present: true });
+        safeSendCall(ws, {
+          type: 'guest_joined',
+          guest: {
+            id: room.guest.id,
+            name: room.guest.name,
+            camOn: room.guest.camOn,
+            micOn: room.guest.micOn,
+          },
+        });
+      }
+    }
+
+    let guestAuthenticated = role === 'host' || !callRoomPasswords.has(roomId);
+    let failedAuthAttempts = 0;
+
+    const admitGuest = (initialNameRaw?: unknown) => {
+      const sameTabReconnect = Boolean(
+        room.guest && clientId && room.guest.clientId && clientId === room.guest.clientId
+      );
+      if (!callMasterAllowNewGuests && !sameTabReconnect) {
+        safeSendCall(ws, {
+          type: 'error',
+          message: 'New guest connections are currently paused by studio master controls.',
+        });
+        ws.close(1008, 'New guests paused');
+        return false;
+      }
+      // Allow seamless reconnection when the same tab refreshes, the previous socket is stale, or reconnect=1
+      if (room.guest) {
+        const oldGuest = room.guest;
+        const oldOpen = oldGuest.ws.readyState === WebSocket.OPEN;
+        const sameTab = Boolean(clientId && oldGuest.clientId && clientId === oldGuest.clientId);
+        if (oldOpen && !sameTab && !wantsReconnect) {
+          safeSendCall(ws, {
+            type: 'room_full',
+            message: 'Another guest is already connected to this slot.',
+          });
+          ws.close(1008, 'Room full');
+          return false;
+        }
+        // Gracefully replace stale/refreshed guest socket
+        room.guest = null;
+        if (oldOpen) {
+          safeSendCall(oldGuest.ws, {
+            type: 'replaced',
+            message: 'Reconnected from a refreshed browser tab.',
+          });
+          try {
+            oldGuest.ws.close(1000, 'Replaced by reconnect');
+          } catch {
+            // ignore
+          }
+        }
+        safeSendCall(room.host, { type: 'guest_left', guestId: oldGuest.id });
+      }
+
+      const initialName = sanitizeGuestName(initialNameRaw ?? reqUrl.searchParams.get('name'));
+      const guestId = `gst-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const guestState: CallGuestState = {
+        ws,
+        id: guestId,
+        clientId: clientId || guestId,
+        name: initialName,
+        camOn: true,
+        micOn: true,
+        joinedAt: Date.now(),
+      };
+      room.guest = guestState;
+
+      safeSendCall(ws, {
+        type: 'ready',
+        role: 'guest',
+        roomId,
+        guestId,
+        hostPresent: Boolean(room.host && room.host.readyState === WebSocket.OPEN),
+      });
+
+      safeSendCall(room.host, {
+        type: 'guest_joined',
+        guest: {
+          id: guestState.id,
+          name: guestState.name,
+          camOn: guestState.camOn,
+          micOn: guestState.micOn,
+        },
+      });
+      return true;
+    };
+
+    if (role !== 'host') {
+      if (guestAuthenticated) {
+        admitGuest();
+      } else {
+        safeSendCall(ws, {
+          type: 'password_required',
+          message: 'This video call is password protected.',
+        });
+      }
+    }
+
+    let messageWindowStart = Date.now();
+    let messageCountInWindow = 0;
+
+    ws.on('message', (data, isBinary) => {
+      extWs.isCallAlive = true;
+      if (isBinary) return;
+      const now = Date.now();
+      if (now - messageWindowStart > 1000) {
+        messageWindowStart = now;
+        messageCountInWindow = 0;
+      }
+      messageCountInWindow += 1;
+      // Guard against flooding signaling channel (generous allowance for ICE trickle)
+      if (messageCountInWindow > 120) return;
+
+      try {
+        const rawText = data.toString();
+        if (rawText.length > 128 * 1024) return;
+        const msg = JSON.parse(rawText) as {
+          type?: string;
+          sdp?: unknown;
+          candidate?: unknown;
+          name?: unknown;
+          camOn?: unknown;
+          micOn?: unknown;
+          password?: unknown;
+        };
+        if (!msg || typeof msg.type !== 'string') return;
+
+        if (msg.type === 'ping') {
+          safeSendCall(ws, { type: 'pong', ts: now });
+          return;
+        }
+
+        if (role === 'guest' && !guestAuthenticated) {
+          if (msg.type === 'auth') {
+            if (verifyCallRoomPassword(roomId, msg.password)) {
+              guestAuthenticated = true;
+              admitGuest(msg.name);
+            } else {
+              failedAuthAttempts += 1;
+              if (failedAuthAttempts >= 5) {
+                safeSendCall(ws, {
+                  type: 'auth_failed',
+                  locked: true,
+                  message: 'Too many incorrect password attempts. Please reload to try again.',
+                });
+                try {
+                  ws.close(1008, 'Too many failed auth attempts');
+                } catch {
+                  // ignore
+                }
+              } else {
+                safeSendCall(ws, {
+                  type: 'auth_failed',
+                  locked: false,
+                  message: 'Incorrect call password. Please try again.',
+                });
+              }
+            }
+          }
+          return;
+        }
+
+        if (role === 'host') {
+          if (msg.type === 'offer' && msg.sdp && typeof msg.sdp === 'object') {
+            safeSendCall(room.guest?.ws, { type: 'offer', sdp: msg.sdp });
+          } else if (msg.type === 'ice' && msg.candidate && typeof msg.candidate === 'object') {
+            safeSendCall(room.guest?.ws, { type: 'ice', candidate: msg.candidate });
+          } else if (msg.type === 'set_password') {
+            const nextPass =
+              msg.password === null || msg.password === undefined
+                ? null
+                : typeof msg.password === 'string'
+                ? msg.password
+                : '';
+            const protectedNow = setCallRoomPassword(roomId, nextPass);
+            safeSendCall(ws, { type: 'password_updated', requiresPassword: protectedNow });
+          } else if (msg.type === 'reconnect') {
+            if (room.guest) {
+              safeSendCall(room.host, {
+                type: 'guest_joined',
+                guest: {
+                  id: room.guest.id,
+                  name: room.guest.name,
+                  camOn: room.guest.camOn,
+                  micOn: room.guest.micOn,
+                },
+              });
+            }
+          } else if (msg.type === 'kick') {
+            if (room.guest) {
+              safeSendCall(room.guest.ws, {
+                type: 'kicked',
+                message: 'The studio host disconnected you from the call.',
+              });
+              try {
+                room.guest.ws.close(1000, 'Kicked by host');
+              } catch {
+                // ignore
+              }
+              room.guest = null;
+            }
+          }
+        } else if (room.guest && room.guest.ws === ws) {
+          if (msg.type === 'answer' && msg.sdp && typeof msg.sdp === 'object') {
+            safeSendCall(room.host, { type: 'answer', sdp: msg.sdp });
+          } else if (msg.type === 'ice' && msg.candidate && typeof msg.candidate === 'object') {
+            safeSendCall(room.host, { type: 'ice', candidate: msg.candidate });
+          } else if (msg.type === 'state') {
+            if (typeof msg.name === 'string') {
+              room.guest.name = sanitizeGuestName(msg.name);
+            }
+            if (typeof msg.camOn === 'boolean') {
+              room.guest.camOn = msg.camOn;
+            }
+            if (typeof msg.micOn === 'boolean') {
+              room.guest.micOn = msg.micOn;
+            }
+            safeSendCall(room.host, {
+              type: 'guest_state',
+              guest: {
+                id: room.guest.id,
+                name: room.guest.name,
+                camOn: room.guest.camOn,
+                micOn: room.guest.micOn,
+              },
+            });
+          }
+        }
+      } catch {
+        // ignore malformed signaling payload
+      }
+    });
+
+    ws.on('close', () => {
+      const currentRoom = callRooms.get(roomId);
+      if (!currentRoom) return;
+      if (role === 'host' && currentRoom.host === ws) {
+        currentRoom.host = null;
+        if (currentRoom.guest) {
+          safeSendCall(currentRoom.guest.ws, { type: 'host_presence', present: false });
+        }
+      } else if (role === 'guest' && currentRoom.guest?.ws === ws) {
+        const leftId = currentRoom.guest.id;
+        currentRoom.guest = null;
+        safeSendCall(currentRoom.host, { type: 'guest_left', guestId: leftId });
+      }
+      cleanupCallRoomIfEmpty(roomId);
+    });
+  });
+
   server.on('upgrade', (request, socket, head) => {
     try {
       const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
@@ -4097,6 +4866,16 @@ export async function startServer(
         prompterWss.handleUpgrade(request, socket, head, (ws) => {
           prompterWss.emit('connection', ws, request);
         });
+        return;
+      }
+      if (reqUrl.pathname === '/ws/call') {
+        callWss.handleUpgrade(request, socket, head, (ws) => {
+          callWss.emit('connection', ws, request);
+        });
+        return;
+      }
+      if (reqUrl.pathname === '/ws/omt') {
+        omtHub.handleUpgrade(request, socket, head);
         return;
       }
     } catch {
@@ -4273,7 +5052,45 @@ export async function startServer(
     ws.on('error', cleanup);
   });
 
-  if (process.env.NODE_ENV !== 'production' && !isDesktopMode) {
+  app.use(
+    (
+      err: { status?: number; type?: string; message?: string } | undefined,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (!err) return next();
+      if (err.type === 'entity.too.large' || err.status === 413) {
+        if (req.path.startsWith('/api/')) {
+          return res.status(413).json({
+            error: largeImportPaths.has(req.path)
+              ? 'Uploaded file is too large (max 150 MB).'
+              : 'Request payload is too large.',
+          });
+        }
+        return res.status(413).send('Payload too large');
+      }
+      if (req.path.startsWith('/api/')) {
+        return res.status(err.status || 400).json({
+          error: err.message || 'Invalid request payload.',
+        });
+      }
+      return next(err);
+    }
+  );
+
+  const distDir = options.staticDir
+    ? path.resolve(options.staticDir)
+    : path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  const useBuiltBundle =
+    process.env.NODE_ENV === 'production' ||
+    isDesktopMode ||
+    (process.env.DISABLE_HMR === 'true' &&
+      process.env.SWITCHBOARD_USE_VITE_DEV !== '1' &&
+      fs.existsSync(distIndexPath));
+
+  if (!useBuiltBundle) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -4281,12 +5098,81 @@ export async function startServer(
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = options.staticDir
-      ? path.resolve(options.staticDir)
-      : path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    const gzipCache = new Map<string, { mtimeMs: number; gz: Buffer; contentType: string }>();
+    const mimeByExt: Record<string, string> = {
+      '.js': 'text/javascript; charset=utf-8',
+      '.mjs': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.json': 'application/json; charset=utf-8',
+    };
+    const isHashedAsset = (urlPath: string) =>
+      urlPath.startsWith('/assets/') && !urlPath.startsWith('/assets/aistudio/') && !urlPath.startsWith('/assets/samples/');
+
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      if (req.path.startsWith('/api/') || req.path.startsWith('/ws/')) return next();
+      const ext = path.extname(req.path).toLowerCase();
+      const contentType = mimeByExt[ext];
+      if (!contentType) return next();
+      const acceptEncoding = String(req.headers['accept-encoding'] || '');
+      if (!acceptEncoding.includes('gzip')) return next();
+
+      const resolved = path.resolve(distDir, `.${req.path}`);
+      if (!resolved.startsWith(distDir + path.sep)) return next();
+
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(resolved);
+        if (!stat.isFile()) return next();
+      } catch {
+        return next();
+      }
+
+      let cached = gzipCache.get(resolved);
+      if (!cached || cached.mtimeMs !== stat.mtimeMs) {
+        try {
+          const raw = fs.readFileSync(resolved);
+          cached = { mtimeMs: stat.mtimeMs, gz: zlib.gzipSync(raw), contentType };
+          gzipCache.set(resolved, cached);
+        } catch {
+          return next();
+        }
+      }
+
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader(
+        'Cache-Control',
+        isHashedAsset(req.path) ? 'public, max-age=31536000, immutable' : 'no-cache'
+      );
+      if (req.method === 'HEAD') {
+        res.setHeader('Content-Length', String(cached.gz.length));
+        return res.status(200).end();
+      }
+      return res.status(200).send(cached.gz);
+    });
+
+    app.use(
+      express.static(distDir, {
+        index: 'index.html',
+        setHeaders: (res, filePath) => {
+          const rel = '/' + path.relative(distDir, filePath).split(path.sep).join('/');
+          if (rel === '/index.html') {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else if (isHashedAsset(rel)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(distIndexPath);
     });
   }
 

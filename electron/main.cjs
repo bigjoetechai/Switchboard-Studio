@@ -10,14 +10,17 @@ const {
   desktopCapturer,
   dialog,
   ipcMain,
+  MessageChannelMain,
   screen,
   session,
   shell,
+  utilityProcess,
 } = require('electron');
 
 let mainWindow = null;
 let externalWindow = null;
 let studioServer = null;
+let omtManager = null;
 let localOrigin = '';
 let activeHost = '127.0.0.1';
 let confirmOnClose = false;
@@ -512,6 +515,40 @@ app.whenReady().then(async () => {
     const origin = await startBundledStudioServer();
     setupDesktopPermissions(origin);
     registerDesktopIpc();
+    try {
+      const omtManagerPath = path.join(app.getAppPath(), 'dist-server', 'omtManager.cjs');
+      if (fs.existsSync(omtManagerPath)) {
+        const omtMod = require(omtManagerPath);
+        if (typeof omtMod.registerElectronOmtManager === 'function') {
+          omtManager = omtMod.registerElectronOmtManager({
+            utilityProcess,
+            MessageChannelMain,
+            ipcMain,
+            assertLocalOriginSender,
+            workerPath: path.join(app.getAppPath(), 'dist-server', 'omtWorker.cjs'),
+          });
+        }
+      }
+    } catch (omtErr) {
+      console.warn('[OMT] Native OMT manager unavailable:', omtErr && omtErr.message ? omtErr.message : omtErr);
+    }
+    try {
+      const bibleManagerPath = path.join(app.getAppPath(), 'dist-server', 'bibleManager.cjs');
+      if (fs.existsSync(bibleManagerPath)) {
+        const bibleMod = require(bibleManagerPath);
+        if (typeof bibleMod.registerElectronBibleManager === 'function') {
+          bibleMod.registerElectronBibleManager({
+            app,
+            dialog,
+            ipcMain,
+            assertLocalOriginSender,
+            getMainWindow: () => mainWindow,
+          });
+        }
+      }
+    } catch (bibleErr) {
+      console.warn('[Bible] .bib manager unavailable:', bibleErr && bibleErr.message ? bibleErr.message : bibleErr);
+    }
     createMainWindow(origin);
   } catch (err) {
     console.error('Failed to launch Switchboard desktop:', err);
@@ -527,7 +564,7 @@ app.whenReady().then(async () => {
 
 let shuttingDown = false;
 app.on('before-quit', (event) => {
-  if (!studioServer || shuttingDown) return;
+  if ((!studioServer && !omtManager) || shuttingDown) return;
   event.preventDefault();
   shuttingDown = true;
   if (externalWindow && !externalWindow.isDestroyed()) {
@@ -536,11 +573,14 @@ app.on('before-quit', (event) => {
   }
   const srv = studioServer;
   studioServer = null;
-  Promise.resolve(srv.close())
-    .catch(() => {})
-    .finally(() => {
-      app.quit();
-    });
+  const omt = omtManager;
+  omtManager = null;
+  Promise.allSettled([
+    omt ? Promise.resolve(omt.shutdown()) : Promise.resolve(),
+    srv ? Promise.resolve(srv.close()) : Promise.resolve(),
+  ]).finally(() => {
+    app.quit();
+  });
 });
 
 app.on('window-all-closed', () => {

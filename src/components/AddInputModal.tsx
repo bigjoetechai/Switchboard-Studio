@@ -24,8 +24,13 @@ import {
   PenTool,
   Upload,
   Pencil,
+  Play,
+  Square,
+  Trash2,
+  RefreshCw,
+  Network,
 } from 'lucide-react';
-import { BroadcastInput, InputType, TitleTemplate } from '../types/broadcast';
+import { BroadcastInput, InputType, ReplayClip, TitleTemplate } from '../types/broadcast';
 import {
   AUDIO_FILE_ACCEPT,
   DVD_FILE_ACCEPT,
@@ -33,6 +38,13 @@ import {
   LIST_FILE_ACCEPT,
   VIDEO_FILE_ACCEPT,
 } from '../data/initialStudio';
+import {
+  CallMasterControls,
+  CallReturnFeedSettings,
+  VideoCallManagerPanel,
+} from './VideoCallManagerWindow';
+import { FloatingStudioWindow } from './FloatingStudioWindow';
+import { omtClient, OmtSourceInfo } from '../renderer/omt/omtClient';
 
 export type AddInputKind =
   | 'video'
@@ -40,6 +52,7 @@ export type AddInputKind =
   | 'list'
   | 'camera'
   | 'ndi_desktop'
+  | 'omt'
   | 'stream'
   | 'replay'
   | 'stinger'
@@ -101,9 +114,44 @@ interface AddInputModalProps {
       delaySourceId?: string;
       delaySeconds?: number;
       callLabel?: string;
+      callRoomId?: string;
+      callMode?: 'host' | 'remote';
+      callRemoteUrl?: string;
+      callPasswordEnabled?: boolean;
+      callPassword?: string;
+      callReturnFeed?: boolean;
+      omtSourceAddress?: string;
+      omtSourceName?: string;
+      omtDiscoveryServer?: string;
       inputNumber?: number;
     }
   ) => void;
+  onAddVideoCall?: (name: string, options?: { passwordEnabled?: boolean; password?: string }) => void;
+  onConnectToCall?: (payload: { name: string; targetUrl: string; password?: string }) => void;
+  onUpdateCallPassword?: (inputId: string, enabled: boolean, password?: string) => void;
+  onRenameCall?: (inputId: string, nextName: string) => void;
+  onCopyCallInvite?: (inputId: string) => void;
+  onReconnectCallGuest?: (inputId: string) => void;
+  onDeleteCallLink?: (inputId: string) => void;
+  onCopyAllLinks?: () => void;
+  onToggleReturnFeed?: (inputId: string) => void;
+  callMasterControls?: CallMasterControls;
+  callReturnFeedSettings?: CallReturnFeedSettings;
+  onUpdateCallReturnFeedSettings?: (patch: Partial<CallReturnFeedSettings>) => void;
+  onOpenVideoCallSettings?: () => void;
+  minimized?: boolean;
+  onMinimize?: () => void;
+  onFocus?: () => void;
+  zIndex?: number;
+  isFocused?: boolean;
+  replayBufferFrameCount?: number;
+  replayBufferFps?: number;
+  replayClips?: ReplayClip[];
+  onCaptureReplayClip?: (seconds: number) => void;
+  onPlayReplayClip?: (clipId: string, speed: number) => void;
+  onDeleteReplayClip?: (clipId: string) => void;
+  isReplayActive?: boolean;
+  onStopReplay?: () => void;
 }
 
 const INPUT_MENU: {
@@ -117,6 +165,7 @@ const INPUT_MENU: {
   { id: 'list', label: 'List', icon: ListVideo, prompt: 'Add multiple video, audio, or image files as a sequential playlist.' },
   { id: 'camera', label: 'Camera', icon: Camera, prompt: 'Connect a webcam, HDMI capture card, or USB camera.' },
   { id: 'ndi_desktop', label: 'NDI / Desktop Capture', icon: Monitor, prompt: 'Capture a desktop window/screen or add an NDI network feed.' },
+  { id: 'omt', label: 'OMT (Open Media Transport)', icon: Network, prompt: 'Discover an OMT sender or connect directly via omt://host:port.' },
   { id: 'stream', label: 'Stream / SRT', icon: Radio, prompt: 'Connect an RTMP, SRT, HLS, or network video stream URL.' },
   { id: 'replay', label: 'Instant Replay', icon: RotateCcw, prompt: 'Add an Instant Replay A/B channel linked to the replay buffer.' },
   { id: 'stinger', label: 'Image Sequence / Stinger', icon: Layers, prompt: 'Upload sequential PNG/WebP frames for a stinger or animated loop.' },
@@ -130,7 +179,7 @@ const INPUT_MENU: {
   { id: 'title', label: 'Title', icon: Type, prompt: 'Create a lower third, scoreboard, ticker, or countdown graphic.' },
   { id: 'virtual_set', label: 'Virtual Set', icon: LayoutGrid, prompt: 'Create a MultiView or virtual studio composite scene.' },
   { id: 'browser', label: 'Web Browser', icon: Globe, prompt: 'Embed a live web URL source for dashboards, overlays, or alerts.' },
-  { id: 'videocall', label: 'Video Call', icon: PhoneCall, prompt: 'Add a remote studio Video Call guest slot.' },
+  { id: 'videocall', label: 'Video Call', icon: PhoneCall, prompt: 'Manage guest video call invite links, remote connections, and return feeds.' },
   { id: 'zoom', label: 'Zoom', icon: Video, prompt: 'Add a Zoom meeting participant input feed.' },
   { id: 'telestrator', label: 'Telestrator', icon: PenTool, prompt: 'Add a live broadcast Telestrator annotation layer.' },
 ];
@@ -148,6 +197,41 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
   onAddMediaFile,
   onAddMultiMedia,
   onAddGeneratedInput,
+  replayBufferFrameCount = 0,
+  replayBufferFps = 10,
+  replayClips = [],
+  onCaptureReplayClip,
+  onPlayReplayClip,
+  onDeleteReplayClip,
+  isReplayActive = false,
+  onStopReplay,
+  callMasterControls = {
+    allowNewGuests: true,
+    defaultPasswordProtected: false,
+    lockReturnFeedToMaster: false,
+    muteAllReturnAudio: false,
+  },
+  callReturnFeedSettings = {
+    videoSource: 'output-1',
+    videoBandwidth: '720p-1200',
+    audioSource: 'master',
+  },
+  onUpdateCallReturnFeedSettings,
+  onOpenVideoCallSettings,
+  onAddVideoCall,
+  onConnectToCall,
+  onUpdateCallPassword,
+  onRenameCall,
+  onCopyCallInvite,
+  onReconnectCallGuest,
+  onDeleteCallLink,
+  onCopyAllLinks,
+  onToggleReturnFeed,
+  minimized = false,
+  onMinimize,
+  onFocus,
+  zIndex = 60,
+  isFocused = true,
 }) => {
   const [selectedKind, setSelectedKind] = useState<AddInputKind>('video');
   const [inputNumber, setInputNumber] = useState<number>(nextNumber);
@@ -175,6 +259,15 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
   const [delaySourceId, setDelaySourceId] = useState<string>(existingInputs[0]?.id || '');
   const [delaySeconds, setDelaySeconds] = useState<number>(3);
   const [ndiMode, setNdiMode] = useState<'desktop' | 'ndi'>('desktop');
+  const [replaySpeed, setReplaySpeed] = useState<number>(0.5);
+
+  // OMT discovery & connection state
+  const [omtSources, setOmtSources] = useState<OmtSourceInfo[]>([]);
+  const [omtSelectedAddress, setOmtSelectedAddress] = useState('');
+  const [omtDiscoveryServer, setOmtDiscoveryServer] = useState('');
+  const [omtDiscovering, setOmtDiscovering] = useState(false);
+  const [omtNotice, setOmtNotice] = useState<string | null>(null);
+  const [omtMode, setOmtMode] = useState<'native' | 'web'>('web');
 
   // Camera reference details state
   const [editingCameraName, setEditingCameraName] = useState(false);
@@ -187,6 +280,20 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
   const [camAudioInput, setCamAudioInput] = useState('Default');
   const [camAudioFormat, setCamAudioFormat] = useState('');
 
+  const refreshOmtSources = async (serverOverride?: string) => {
+    setOmtDiscovering(true);
+    setOmtNotice(null);
+    const server = (serverOverride ?? omtDiscoveryServer).trim();
+    const res = await omtClient.listSources(server || undefined);
+    setOmtMode(res.mode);
+    setOmtSources(res.sources);
+    if (res.sources.length > 0 && !omtSelectedAddress) {
+      setOmtSelectedAddress(res.sources[0].address);
+    }
+    if (res.error) setOmtNotice(res.error);
+    setOmtDiscovering(false);
+  };
+
   useEffect(() => {
     if (!open) return;
     setInputNumber(nextNumber);
@@ -195,6 +302,12 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
       setDelaySourceId(existingInputs[0].id);
     }
   }, [open, nextNumber, existingInputs, delaySourceId]);
+
+  useEffect(() => {
+    if (!open || selectedKind !== 'omt') return;
+    void refreshOmtSources();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, selectedKind]);
 
   useEffect(() => {
     if (!open) return;
@@ -319,6 +432,23 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
           onClose();
           return;
         }
+        case 'omt': {
+          const addr = omtSelectedAddress.trim();
+          if (!addr) {
+            setErrorMsg('Select a discovered OMT source or enter an omt://host:port address.');
+            return;
+          }
+          onAddGeneratedInput('omt', {
+            name: customName.trim() || `OMT · ${addr.replace(/^omt:\/\//i, '').slice(0, 28)}`,
+            omtSourceAddress: addr,
+            omtSourceName: omtSources.find((s) => s.address === addr)?.name || addr,
+            omtDiscoveryServer: omtDiscoveryServer.trim() || undefined,
+            inputNumber,
+          });
+          setCustomName('');
+          onClose();
+          return;
+        }
         case 'stream': {
           onAddGeneratedInput('stream', {
             name: customName.trim() || `Stream ${inputNumber}`,
@@ -382,11 +512,6 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
           return;
         }
         case 'videocall': {
-          onAddGeneratedInput('videocall', {
-            name: customName.trim() || `Call · Guest ${inputNumber}`,
-            callLabel: sourceUrl !== 'https://' ? sourceUrl : `Room ID: VM-${1000 + inputNumber}`,
-            inputNumber,
-          });
           onClose();
           return;
         }
@@ -415,19 +540,26 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl bg-studio-card/95 border border-white/[0.12] rounded-xl overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.8)] flex flex-col max-h-[90vh]">
-        {/* Modal Header (Dark Studio Theme) */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-3 bg-studio-elev border-b border-white/[0.08]">
-          <h2 className="text-base font-display text-white">Input Select · Add Broadcast Source</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-studio-sec/70 transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+    <FloatingStudioWindow
+      open={open}
+      minimized={minimized}
+      onMinimize={() => onMinimize?.()}
+      onClose={onClose}
+      onFocus={() => onFocus?.()}
+      zIndex={zIndex}
+      isFocused={isFocused}
+      title="Input Select · Add Broadcast Source"
+      subtitle="Drag header to move · Resize edges · Open alongside Settings"
+      icon={<Layers className="w-4 h-4" />}
+      initialWidth={940}
+      initialHeight={620}
+      initialOffsetX={-36}
+      initialOffsetY={-16}
+      minWidth={680}
+      minHeight={440}
+      standout
+    >
+      <div className="flex-1 min-h-0 flex flex-col bg-studio-card">
 
         {/* Two-Column Body */}
         <div className="flex-1 min-h-0 grid grid-cols-[210px_1fr]">
@@ -896,6 +1028,95 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                 </div>
               )}
 
+              {/* OMT (OPEN MEDIA TRANSPORT) */}
+              {selectedKind === 'omt' && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-studio-bg border border-white/[0.08] text-[11px]">
+                    <span className="text-zinc-300">
+                      Transport:{' '}
+                      <strong className={omtMode === 'native' ? 'text-emerald-300' : 'text-amber-300'}>
+                        {omtMode === 'native' ? 'Native libomt (Electron)' : 'Web / LAN Preview Mode'}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={omtDiscovering}
+                      onClick={() => void refreshOmtSources()}
+                      className="px-2.5 py-1 rounded border border-studio-pri/50 bg-studio-sec/75 hover:bg-studio-sec-hover text-white flex items-center gap-1.5 text-[11px] disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${omtDiscovering ? 'animate-spin' : ''}`} />
+                      <span>{omtDiscovering ? 'Scanning...' : 'Refresh Sources'}</span>
+                    </button>
+                  </div>
+
+                  {omtNotice && (
+                    <div className="px-3 py-2 rounded-lg bg-amber-950/35 border border-amber-500/35 text-[11px] text-amber-200 leading-relaxed">
+                      {omtNotice}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">Discovered OMT Sources</label>
+                    {omtSources.length === 0 ? (
+                      <div className="px-3 py-3 text-xs text-zinc-400 bg-zinc-950/80 border border-white/10 rounded-lg">
+                        No OMT senders discovered yet. You can enter a direct <span className="font-mono-tabular text-sky-300">omt://host:port</span> address below.
+                      </div>
+                    ) : (
+                      <select
+                        value={omtSelectedAddress}
+                        onChange={(e) => setOmtSelectedAddress(e.target.value)}
+                        className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                      >
+                        <option value="">— Select discovered source —</option>
+                        {omtSources.map((src) => (
+                          <option key={src.address} value={src.address}>
+                            {src.name} ({src.address})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-zinc-300 mb-1">
+                        Direct Address (or Selected Source)
+                      </label>
+                      <input
+                        type="text"
+                        value={omtSelectedAddress}
+                        onChange={(e) => setOmtSelectedAddress(e.target.value)}
+                        placeholder="omt://192.168.1.50:6400"
+                        className="w-full px-3 py-2 text-xs font-mono-tabular bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-zinc-300 mb-1">
+                        Discovery Server (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={omtDiscoveryServer}
+                        onChange={(e) => setOmtDiscoveryServer(e.target.value)}
+                        placeholder="omt://192.168.1.10:6401"
+                        className="w-full px-3 py-2 text-xs font-mono-tabular bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-zinc-300 mb-1">Input Label (optional)</label>
+                    <input
+                      type="text"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder={`OMT Feed ${inputNumber}`}
+                      className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* STREAM / SRT & WEB BROWSER */}
               {(selectedKind === 'stream' || selectedKind === 'browser') && (
                 <div className="space-y-3">
@@ -1044,10 +1265,53 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                 </div>
               )}
 
-              {/* REPLAY, VIRTUAL SET, VIDEO CALL, ZOOM, TELESTRATOR */}
+              {/* VIDEO CALL — Exact same VideoCallManagerPanel as Settings → Video Calls, with top tabs & no extra Input Name field */}
+              {selectedKind === 'videocall' && (
+                <VideoCallManagerPanel
+                  embedded
+                  layoutVariant="add-input"
+                  inputs={existingInputs}
+                  onAddVideoCall={(name, opts) => {
+                    if (onAddVideoCall) {
+                      onAddVideoCall(name, opts);
+                    } else {
+                      onAddGeneratedInput('videocall', {
+                        name,
+                        callMode: 'host',
+                        callPasswordEnabled: opts?.passwordEnabled,
+                        callPassword: opts?.password,
+                      });
+                    }
+                  }}
+                  onConnectToCall={(payload) => {
+                    if (onConnectToCall) {
+                      onConnectToCall(payload);
+                    } else {
+                      onAddGeneratedInput('videocall', {
+                        name: payload.name,
+                        callMode: 'remote',
+                        callRemoteUrl: payload.targetUrl,
+                        callPassword: payload.password,
+                      });
+                    }
+                  }}
+                  onUpdateCallPassword={onUpdateCallPassword || (() => {})}
+                  onRenameCall={onRenameCall || (() => {})}
+                  onCopyCallInvite={onCopyCallInvite || (() => {})}
+                  onReconnectCallGuest={onReconnectCallGuest || (() => {})}
+                  onDeleteCallLink={onDeleteCallLink || (() => {})}
+                  onCopyAllLinks={onCopyAllLinks || (() => {})}
+                  onToggleReturnFeed={onToggleReturnFeed || (() => {})}
+                  returnFeedSettings={callReturnFeedSettings}
+                  onUpdateReturnFeedSettings={onUpdateCallReturnFeedSettings}
+                  masterControls={callMasterControls}
+                  onOpenMasterSettings={onOpenVideoCallSettings}
+                />
+              )}
+
+              {/* REPLAY, VIRTUAL SET, ZOOM, TELESTRATOR */}
               {(selectedKind === 'replay' ||
                 selectedKind === 'virtual_set' ||
-                selectedKind === 'videocall' ||
                 selectedKind === 'zoom' ||
                 selectedKind === 'telestrator') && (
                 <div className="space-y-3">
@@ -1061,18 +1325,128 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                       className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
                     />
                   </div>
-                  {(selectedKind === 'videocall' || selectedKind === 'zoom') && (
+                  {selectedKind === 'replay' && (() => {
+                    const bufferedSec = (replayBufferFrameCount / replayBufferFps).toFixed(1);
+                    return (
+                      <div className="space-y-2.5 pt-1 border-t border-white/[0.08]">
+                        {/* Rolling Ring Buffer Status */}
+                        <div className="p-2.5 bg-studio-bg border border-white/[0.08] rounded-lg flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-[11px] font-semibold text-white">
+                              Rolling Program Ring Buffer
+                            </div>
+                            <div className="text-[10.5px] font-mono-tabular text-studio-pri-hi mt-0.5">
+                              {bufferedSec}s captured · {replayBufferFrameCount} frames @ {replayBufferFps}fps
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            {[5, 10, 15].map((sec) => (
+                              <button
+                                key={sec}
+                                type="button"
+                                disabled={replayBufferFrameCount < 5}
+                                onClick={() => onCaptureReplayClip?.(sec)}
+                                className="px-2 py-1 text-[10.5px] font-semibold bg-studio-sec/75 hover:bg-studio-sec-hover/85 disabled:opacity-40 text-white border border-studio-pri/50 rounded transition-all"
+                              >
+                                Mark {sec}s
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Playback Speed Selector */}
+                        <div className="flex items-center justify-between gap-2 px-0.5">
+                          <span className="text-[11px] font-medium text-zinc-300">
+                            Replay Playback Speed
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {[0.25, 0.5, 0.75, 1.0].map((sp) => (
+                              <button
+                                key={sp}
+                                type="button"
+                                onClick={() => setReplaySpeed(sp)}
+                                className={`px-2 py-0.5 text-[10.5px] font-mono-tabular rounded border transition-all ${
+                                  replaySpeed === sp
+                                    ? 'bg-studio-sec/80 text-white border-studio-pri/55'
+                                    : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white hover:border-studio-pri/45'
+                                }`}
+                              >
+                                {sp}x
+                              </button>
+                            ))}
+                            {isReplayActive && (
+                              <button
+                                type="button"
+                                onClick={() => onStopReplay?.()}
+                                className="ml-1 px-2 py-0.5 text-[10.5px] font-semibold bg-rose-700 hover:bg-rose-600 text-white border border-rose-400/60 rounded flex items-center gap-1 transition-all"
+                              >
+                                <Square className="w-2.5 h-2.5 fill-current" />
+                                <span>Stop</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Saved Replay Clips */}
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto studio-scroll">
+                          {replayClips.length === 0 ? (
+                            <div className="py-5 text-center text-[11px] text-zinc-400 bg-studio-bg border border-white/[0.08] rounded-lg px-3">
+                              No replay clips marked yet. Let the Program output run for a few seconds and click{' '}
+                              <span className="text-studio-pri-hi font-medium">Mark 5s</span>.
+                            </div>
+                          ) : (
+                            replayClips.map((clip) => (
+                              <div
+                                key={clip.id}
+                                className="p-2 bg-studio-bg border border-white/[0.08] rounded-lg flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-semibold text-white truncate">
+                                    {clip.label}
+                                  </div>
+                                  <div className="text-[10px] font-mono-tabular text-zinc-400">
+                                    {clip.durationSec.toFixed(1)}s · {clip.frames.length} frames · {clip.createdAt}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onPlayReplayClip?.(clip.id, replaySpeed);
+                                      onClose();
+                                    }}
+                                    className="px-2.5 py-1 text-[10.5px] font-semibold bg-studio-sec/80 hover:bg-studio-sec-hover text-white border border-studio-pri/50 rounded flex items-center gap-1 transition-all"
+                                  >
+                                    <Play className="w-2.5 h-2.5 fill-current" />
+                                    <span>Play ({replaySpeed}x)</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteReplayClip?.(clip.id)}
+                                    title="Delete clip"
+                                    className="p-1 text-zinc-400 hover:text-white rounded border border-transparent hover:bg-studio-sec/70 hover:border-studio-pri/45 transition-all"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  {selectedKind === 'zoom' && (
                     <div>
                       <label className="block text-xs text-zinc-300 mb-1">
-                        {selectedKind === 'zoom' ? 'Meeting ID / Label' : 'Room / Guest Label'}
+                        Meeting ID / Label
                       </label>
                       <input
                         type="text"
                         value={sourceUrl === 'https://' ? '' : sourceUrl}
                         onChange={(e) => setSourceUrl(e.target.value)}
-                        placeholder={
-                          selectedKind === 'zoom' ? 'Meeting ID: 842-901-44' : 'Guest Studio B'
-                        }
+                        placeholder="Meeting ID: 842-901-44"
                         className="w-full px-3 py-2 text-xs bg-zinc-950/90 border border-white/10 rounded-lg text-white"
                       />
                     </div>
@@ -1083,17 +1457,23 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
 
             {/* Modal Footer: Input Number + OK / Cancel */}
             <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-zinc-400">Number</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  value={inputNumber}
-                  onChange={(e) => setInputNumber(Math.max(1, Number(e.target.value) || nextNumber))}
-                  className="w-16 px-2.5 py-1.5 text-xs font-mono-tabular bg-zinc-950 border border-white/10 rounded-lg text-white"
-                />
-              </div>
+              {selectedKind === 'videocall' ? (
+                <span className="text-[11px] text-zinc-400">
+                  Changes apply immediately and stay synced with Settings → Video Calls.
+                </span>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-zinc-400">Number</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={inputNumber}
+                    onChange={(e) => setInputNumber(Math.max(1, Number(e.target.value) || nextNumber))}
+                    className="w-16 px-2.5 py-1.5 text-xs font-mono-tabular bg-zinc-950 border border-white/10 rounded-lg text-white"
+                  />
+                </div>
+              )}
 
               <div className="flex items-center gap-2">
                 <button
@@ -1101,21 +1481,23 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                   onClick={onClose}
                   className="px-4 py-1.5 text-xs bg-zinc-800 hover:bg-studio-sec/70 hover:backdrop-blur-md text-zinc-200 hover:text-white rounded-lg border border-white/10 hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-all"
                 >
-                  Cancel
+                  {selectedKind === 'videocall' ? 'Done' : 'Cancel'}
                 </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleConfirm}
-                  className="px-5 py-1.5 text-xs bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md disabled:opacity-50 text-white rounded-lg border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all"
-                >
-                  {busy ? 'Adding...' : 'OK'}
-                </button>
+                {selectedKind !== 'videocall' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleConfirm}
+                    className="px-5 py-1.5 text-xs bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md disabled:opacity-50 text-white rounded-lg border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all"
+                  >
+                    {busy ? 'Adding...' : 'OK'}
+                  </button>
+                )}
               </div>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </FloatingStudioWindow>
   );
 };

@@ -135,6 +135,8 @@ function parseXmlBible(xmlText: string, fileName: string): ImportedBibleVersion 
   }
 
   const books: Record<number, Record<number, { verse: number; text: string }[]>> = {};
+  const bookNames: Record<number, string> = {};
+  const bookAbbreviations: Record<number, string> = {};
   const root = doc.documentElement;
   const detectedName =
     root.getAttribute('biblename') ||
@@ -161,6 +163,14 @@ function parseXmlBible(xmlText: string, fileName: string): ImportedBibleVersion 
       String(bIdx + 1);
     const bookId = resolveBookId(rawBookAttr);
     if (!bookId) return;
+    const localName = (
+      bNode.getAttribute('bname') ||
+      bNode.getAttribute('name') ||
+      ''
+    ).trim();
+    const localAbbrev = (bNode.getAttribute('bsname') || bNode.getAttribute('short') || '').trim();
+    if (localName) bookNames[bookId] = localName;
+    if (localAbbrev) bookAbbreviations[bookId] = localAbbrev;
 
     const chNodes = Array.from(bNode.querySelectorAll('CHAPTER, chapter, Chapter, c[n], c[number], c[id]'));
     chNodes.forEach((cNode, cIdx) => {
@@ -218,6 +228,8 @@ function parseXmlBible(xmlText: string, fileName: string): ImportedBibleVersion 
     sourceFile: fileName,
     importedAt: new Date().toISOString(),
     verseCount,
+    ...(Object.keys(bookNames).length > 0 ? { bookNames } : {}),
+    ...(Object.keys(bookAbbreviations).length > 0 ? { bookAbbreviations } : {}),
     books,
   };
 }

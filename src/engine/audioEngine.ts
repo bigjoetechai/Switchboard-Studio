@@ -61,6 +61,7 @@ export class BroadcastAudioEngine {
   private masterDataL: Uint8Array<ArrayBuffer> | null = null;
   private masterDataR: Uint8Array<ArrayBuffer> | null = null;
   private streamDest: MediaStreamAudioDestinationNode | null = null;
+  private busStreamDests: Partial<Record<AudioBusId, MediaStreamAudioDestinationNode>> = {};
   private buses: Partial<Record<AudioBusId, BusNodes>> = {};
   private channels = new Map<string, ChannelNodes>();
   private mediaElementSources = new WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>();
@@ -293,6 +294,20 @@ export class BroadcastAudioEngine {
   public getRecordingAudioStream(): MediaStream | null {
     this.ensureContext();
     return this.streamDest?.stream ?? null;
+  }
+
+  public getBusAudioStream(busId: AudioBusId): MediaStream | null {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    const bus = this.buses[busId];
+    if (!bus) return null;
+    let dest = this.busStreamDests[busId];
+    if (!dest) {
+      dest = ctx.createMediaStreamDestination();
+      bus.gainNode.connect(dest);
+      this.busStreamDests[busId] = dest;
+    }
+    return dest.stream;
   }
 
   public setMaster(

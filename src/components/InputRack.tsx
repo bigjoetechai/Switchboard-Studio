@@ -29,6 +29,8 @@ import {
   Upload,
   Pencil,
   Trash2,
+  Link2,
+  GripHorizontal,
 } from 'lucide-react';
 import {
   BroadcastInput,
@@ -80,6 +82,10 @@ interface InputRackProps {
   streamSlots: StreamSlotConfig[];
   activeStreamSlotId: string;
   onSelectStreamSlot: (slotId: string) => void;
+  onToggleStreamSlotEnabled?: (slotId: string) => void;
+  onToggleSingleStreamSlot?: (slotId: string) => void;
+  onStartSelectedStreamSlots?: (slotIds: string[]) => void;
+  onStopAllStreams?: () => void;
   onOpenStreamSettings: (slotId?: string) => void;
   onToggleStreaming: () => void;
   isRecording: boolean;
@@ -120,8 +126,11 @@ interface InputRackProps {
     memPercent: number;
     gpuPercent: number;
     fps: number;
+    targetFps?: number;
+    frameRateLabel?: string;
     resolution: string;
   };
+  onOpenProductionSetup?: () => void;
   rightDock?: React.ReactNode;
   previewColor?: string;
   outputColor?: string;
@@ -131,6 +140,7 @@ interface InputRackProps {
   onUpdateColorGroup?: (id: string, patch: Partial<Pick<InputColorGroup, 'caption' | 'color'>>) => void;
   onDeleteColorGroup?: (id: string) => void;
   onAssignInputColorGroup?: (inputId: string, groupId: string | null) => void;
+  onCopyCallInvite?: (inputId: string) => void;
 }
 
 const COLOR_GROUP_PRESET_SWATCHES = [
@@ -367,6 +377,10 @@ export const InputRack: React.FC<InputRackProps> = ({
   streamSlots,
   activeStreamSlotId,
   onSelectStreamSlot,
+  onToggleStreamSlotEnabled,
+  onToggleSingleStreamSlot,
+  onStartSelectedStreamSlots,
+  onStopAllStreams,
   onOpenStreamSettings,
   onToggleStreaming,
   isRecording,
@@ -401,6 +415,7 @@ export const InputRack: React.FC<InputRackProps> = ({
   onOpenSongs,
   onToggleSongsLive,
   systemPerformance,
+  onOpenProductionSetup,
   rightDock,
   previewColor = '#10B981',
   outputColor = '#EF4444',
@@ -410,6 +425,7 @@ export const InputRack: React.FC<InputRackProps> = ({
   onUpdateColorGroup,
   onDeleteColorGroup,
   onAssignInputColorGroup,
+  onCopyCallInvite,
 }) => {
   const sizeConfig =
     inputSize === '160x90'
@@ -447,6 +463,12 @@ export const InputRack: React.FC<InputRackProps> = ({
   const [colorPopoverPos, setColorPopoverPos] = useState<{ left: number; top: number } | null>(null);
   const addGroupRef = useRef<HTMLDivElement>(null);
   const editGroupRef = useRef<HTMLDivElement>(null);
+  const colorPopoverDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origLeft: number;
+    origTop: number;
+  } | null>(null);
 
   const computeColorPopoverPos = (anchor: HTMLElement) => {
     const rect = anchor.getBoundingClientRect();
@@ -458,6 +480,42 @@ export const InputRack: React.FC<InputRackProps> = ({
       ? Math.max(8, rect.top - popH - 6)
       : Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - popH - 8));
     return { left, top };
+  };
+
+  const handleColorPopoverDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    const panel = e.currentTarget.closest('[data-color-group-window]') as HTMLElement | null;
+    const rect = panel?.getBoundingClientRect();
+    const origLeft = colorPopoverPos?.left ?? rect?.left ?? 16;
+    const origTop = colorPopoverPos?.top ?? rect?.top ?? 16;
+    colorPopoverDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origLeft,
+      origTop,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.stopPropagation();
+  };
+
+  const handleColorPopoverDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = colorPopoverDragRef.current;
+    if (!drag) return;
+    const popW = 244;
+    const left = Math.max(8, Math.min(drag.origLeft + (e.clientX - drag.startX), window.innerWidth - popW - 8));
+    const top = Math.max(8, Math.min(drag.origTop + (e.clientY - drag.startY), window.innerHeight - 100));
+    setColorPopoverPos({ left, top });
+  };
+
+  const handleColorPopoverDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!colorPopoverDragRef.current) return;
+    colorPopoverDragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
   };
   const [query, setQuery] = useState('');
   const [streamMenuOpen, setStreamMenuOpen] = useState(false);
@@ -836,6 +894,7 @@ export const InputRack: React.FC<InputRackProps> = ({
 
               {addGroupOpen && (
                 <div
+                  data-color-group-window="new"
                   style={
                     colorPopoverPos
                       ? { left: colorPopoverPos.left, top: colorPopoverPos.top }
@@ -843,12 +902,22 @@ export const InputRack: React.FC<InputRackProps> = ({
                   }
                   className="fixed z-[70] w-60 max-h-[calc(100vh-16px)] overflow-y-auto p-2.5 rounded-lg bg-studio-card border border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.85)] space-y-2.5"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-white">New Color Group</span>
+                  <div
+                    onPointerDown={handleColorPopoverDragStart}
+                    onPointerMove={handleColorPopoverDragMove}
+                    onPointerUp={handleColorPopoverDragEnd}
+                    onPointerCancel={handleColorPopoverDragEnd}
+                    title="Drag to move window"
+                    className="flex items-center justify-between cursor-move select-none pb-1 border-b border-white/[0.08]"
+                  >
+                    <span className="flex items-center gap-1.5 text-[11px] font-medium text-white">
+                      <GripHorizontal className="w-3.5 h-3.5 text-zinc-400" />
+                      <span>New Color Group</span>
+                    </span>
                     <button
                       type="button"
                       onClick={() => setAddGroupOpen(false)}
-                      className="p-0.5 text-zinc-400 hover:text-white"
+                      className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -905,6 +974,7 @@ export const InputRack: React.FC<InputRackProps> = ({
             {editingPopoverGroup && (
               <div
                 ref={editGroupRef}
+                data-color-group-window="edit"
                 style={
                   colorPopoverPos
                     ? { left: colorPopoverPos.left, top: colorPopoverPos.top }
@@ -912,12 +982,22 @@ export const InputRack: React.FC<InputRackProps> = ({
                 }
                 className="fixed z-[70] w-60 max-h-[calc(100vh-16px)] overflow-y-auto p-2.5 rounded-lg bg-studio-card border border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.85)] space-y-2.5"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-white">Edit Color Group</span>
+                <div
+                  onPointerDown={handleColorPopoverDragStart}
+                  onPointerMove={handleColorPopoverDragMove}
+                  onPointerUp={handleColorPopoverDragEnd}
+                  onPointerCancel={handleColorPopoverDragEnd}
+                  title="Drag to move window"
+                  className="flex items-center justify-between cursor-move select-none pb-1 border-b border-white/[0.08]"
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-medium text-white">
+                    <GripHorizontal className="w-3.5 h-3.5 text-zinc-400" />
+                    <span>Edit Color Group</span>
+                  </span>
                   <button
                     type="button"
                     onClick={() => setEditPopoverGroupId(null)}
-                    className="p-0.5 text-zinc-400 hover:text-white"
+                    className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -1233,6 +1313,73 @@ export const InputRack: React.FC<InputRackProps> = ({
                       <Sparkles className="w-2.5 h-2.5" /> KEY
                     </span>
                   )}
+                  {inp.type === 'videocall' && (
+                    <div className="absolute bottom-1 left-1 z-20 flex items-center gap-1">
+                      <span
+                        className={`px-1 py-0.5 text-[8px] font-mono-tabular rounded border ${
+                          inp.callState === 'live'
+                            ? 'bg-emerald-600/90 border-emerald-400/70 text-white'
+                            : inp.callState === 'connecting'
+                            ? 'bg-amber-600/90 border-amber-400/70 text-white animate-pulse'
+                            : inp.callState === 'error'
+                            ? 'bg-rose-700/90 border-rose-400/70 text-white'
+                            : 'bg-zinc-950/90 border-sky-400/45 text-sky-300'
+                        }`}
+                      >
+                        {inp.callState === 'live'
+                          ? 'CALL LIVE'
+                          : inp.callState === 'connecting'
+                          ? 'JOINING'
+                          : inp.callState === 'error'
+                          ? 'CALL ERR'
+                          : 'WAITING'}
+                      </span>
+                      {inp.callRoomId && onCopyCallInvite && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCopyCallInvite(inp.id);
+                          }}
+                          title="Copy guest invite link"
+                          className="px-1 py-0.5 text-[8px] font-mono-tabular rounded border bg-zinc-950/90 hover:bg-studio-sec text-zinc-200 hover:text-white border-white/20 flex items-center gap-0.5 transition-colors"
+                        >
+                          <Link2 className="w-2.5 h-2.5" />
+                          <span>Link</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {inp.type === 'omt' && (
+                    <div className="absolute bottom-1 left-1 z-20 flex items-center gap-1">
+                      <span
+                        title={inp.omtError || inp.omtSourceAddress || 'OMT receiver'}
+                        className={`px-1 py-0.5 text-[8px] font-mono-tabular rounded border ${
+                          inp.omtStatus === 'error'
+                            ? 'bg-red-700/90 border-red-400/70 text-white'
+                            : inp.omtStatus === 'reconnecting' || inp.omtStatus === 'connecting'
+                            ? 'bg-amber-600/90 border-amber-400/70 text-white animate-[pulse_0.65s_ease-in-out_infinite]'
+                            : inp.omtStatus === 'connected' && (inp.omtDroppedFrames ?? 0) > 0
+                            ? 'bg-amber-600/90 border-amber-400/70 text-white'
+                            : inp.omtStatus === 'connected'
+                            ? 'bg-emerald-600/90 border-emerald-400/70 text-white'
+                            : 'bg-zinc-950/90 border-sky-400/45 text-sky-300'
+                        }`}
+                      >
+                        {inp.omtStatus === 'connected'
+                          ? `OMT ${inp.omtFps || 0}fps${
+                              (inp.omtDroppedFrames ?? 0) > 0 ? ` · -${inp.omtDroppedFrames}` : ''
+                            }`
+                          : inp.omtStatus === 'reconnecting'
+                          ? 'OMT RECONN'
+                          : inp.omtStatus === 'connecting'
+                          ? 'OMT WAIT'
+                          : inp.omtStatus === 'error'
+                          ? 'OMT ERR'
+                          : 'OMT IDLE'}
+                      </span>
+                    </div>
+                  )}
                   {typeof inp.subtitleScanProgress === 'number' &&
                     inp.subtitleScanProgress > 0 &&
                     inp.subtitleScanProgress < 100 && (
@@ -1508,84 +1655,200 @@ export const InputRack: React.FC<InputRackProps> = ({
                     <Settings className="w-3 h-3" />
                   </button>
 
-                  {streamMenuOpen && (
-                    <div className="absolute bottom-full left-0 mb-1.5 w-64 z-50 bg-studio-card/98 backdrop-blur-xl border border-white/15 rounded-lg shadow-[0_14px_38px_rgba(0,0,0,0.8)] overflow-hidden py-1">
-                      <div className="px-2.5 py-1 border-b border-white/[0.08] flex items-center justify-between text-[10px] tracking-wider uppercase text-zinc-400">
-                        <span>Stream Channels</span>
-                        <span className="text-zinc-500">1 – 4</span>
-                      </div>
-                      {streamSlots.map((slot) => {
-                        const selected = slot.id === activeSlot?.id;
-                        const defaultName = `Stream ${slot.slotNumber}`;
-                        const displayName = slot.destinationName.trim() || defaultName;
-                        const isCustomized = displayName !== defaultName;
-                        const subtitle = slot.rtmpUrl.trim()
-                          ? slot.rtmpUrl.trim()
-                          : slot.whipUrl?.trim()
-                          ? slot.whipUrl.trim()
-                          : 'Click gear to configure destination';
-                        return (
-                          <div
-                            key={slot.id}
-                            className={`flex items-center justify-between gap-1 px-2 py-1.5 transition-colors ${
-                              selected
-                                ? 'bg-studio-sec/75 text-white'
-                                : 'text-zinc-200 hover:bg-studio-sec/45 hover:text-white'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onSelectStreamSlot(slot.id);
-                                setStreamMenuOpen(false);
-                              }}
-                              className="flex-1 min-w-0 text-left flex items-center gap-2 text-xs"
-                            >
-                              <span className="w-4 h-4 rounded bg-zinc-900/90 border border-white/10 text-[10px] font-mono-tabular text-studio-pri-hi flex items-center justify-center shrink-0">
-                                {slot.slotNumber}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate font-semibold flex items-center gap-1.5">
-                                  <span className="truncate">{displayName}</span>
-                                  {slotStreamStates?.[slot.id] === 'live' && (
-                                    <span className="px-1 py-0 text-[8.5px] rounded bg-red-600/90 text-white font-mono-tabular shrink-0">
-                                      LIVE
-                                    </span>
-                                  )}
-                                  {slot.enabled && slotStreamStates?.[slot.id] !== 'live' && (
-                                    <span className="px-1 py-0 text-[8.5px] rounded bg-studio-sec/80 text-studio-pri-hi font-mono-tabular shrink-0">
-                                      MULTI
-                                    </span>
-                                  )}
-                                  {isCustomized && (
-                                    <span className="text-[9.5px] text-zinc-400 font-normal shrink-0">
-                                      (S{slot.slotNumber})
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-zinc-400 truncate">{subtitle}</div>
+                  {streamMenuOpen && (() => {
+                    const selectedSlots = streamSlots.filter((s) => s.enabled);
+                    const liveOrConnectingCount = streamSlots.filter((s) => {
+                      const st = slotStreamStates?.[s.id];
+                      return st === 'live' || st === 'connecting';
+                    }).length;
+                    const startableIds = selectedSlots
+                      .filter((s) => {
+                        const st = slotStreamStates?.[s.id];
+                        return st !== 'live' && st !== 'connecting';
+                      })
+                      .map((s) => s.id);
+                    const fallbackStartIds =
+                      selectedSlots.length > 0
+                        ? startableIds
+                        : activeSlot &&
+                          slotStreamStates?.[activeSlot.id] !== 'live' &&
+                          slotStreamStates?.[activeSlot.id] !== 'connecting'
+                        ? [activeSlot.id]
+                        : [];
+
+                    return (
+                      <div className="absolute bottom-full left-0 mb-1.5 w-80 z-50 bg-studio-card border border-studio-pri/55 rounded-lg shadow-[0_18px_48px_rgba(0,0,0,0.92)] overflow-hidden">
+                        <div className="px-2.5 py-1.5 border-b border-white/[0.08] flex items-center justify-between text-[10px] tracking-wider uppercase text-zinc-400">
+                          <span>Stream Channels</span>
+                          <span className="text-zinc-300 font-mono-tabular">
+                            {selectedSlots.length > 0
+                              ? `${selectedSlots.length} selected`
+                              : '1 – 4'}
+                            {liveOrConnectingCount > 0 ? ` · ${liveOrConnectingCount} live` : ''}
+                          </span>
+                        </div>
+
+                        <div className="py-1">
+                          {streamSlots.map((slot) => {
+                            const selected = slot.id === activeSlot?.id;
+                            const isChecked = Boolean(slot.enabled);
+                            const st = slotStreamStates?.[slot.id] || 'idle';
+                            const isSlotLive = st === 'live';
+                            const isSlotConnecting = st === 'connecting';
+                            const isSlotError = st === 'error';
+                            const defaultName = `Stream ${slot.slotNumber}`;
+                            const displayName = slot.destinationName.trim() || defaultName;
+                            const isCustomized = displayName !== defaultName;
+                            const subtitle = slot.rtmpUrl.trim()
+                              ? slot.rtmpUrl.trim()
+                              : slot.whipUrl?.trim()
+                              ? slot.whipUrl.trim()
+                              : 'Click gear to configure destination';
+
+                            return (
+                              <div
+                                key={slot.id}
+                                className={`flex items-center justify-between gap-1.5 px-2 py-1.5 transition-colors ${
+                                  isSlotLive
+                                    ? 'bg-emerald-950/35 text-white'
+                                    : selected || isChecked
+                                    ? 'bg-studio-sec/55 text-white'
+                                    : 'text-zinc-200 hover:bg-studio-sec/35 hover:text-white'
+                                }`}
+                              >
+                                {/* Multi-select checkbox */}
+                                <button
+                                  type="button"
+                                  role="checkbox"
+                                  aria-checked={isChecked}
+                                  aria-label={`Select ${displayName} for multi-stream`}
+                                  onClick={() => {
+                                    onSelectStreamSlot(slot.id);
+                                    onToggleStreamSlotEnabled?.(slot.id);
+                                  }}
+                                  title={
+                                    isChecked
+                                      ? `Deselect ${displayName}`
+                                      : `Select ${displayName} for multi-stream`
+                                  }
+                                  className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                                    isChecked
+                                      ? 'bg-studio-pri border-studio-pri-hi text-white'
+                                      : 'bg-zinc-950/90 border-white/25 hover:border-studio-pri/70 text-transparent'
+                                  }`}
+                                >
+                                  <Check className="w-3 h-3 stroke-[3]" />
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectStreamSlot(slot.id);
+                                    onToggleStreamSlotEnabled?.(slot.id);
+                                  }}
+                                  className="flex-1 min-w-0 text-left flex items-center gap-2 text-xs"
+                                >
+                                  <span className="w-4 h-4 rounded bg-zinc-900/90 border border-white/10 text-[10px] font-mono-tabular text-studio-pri-hi flex items-center justify-center shrink-0">
+                                    {slot.slotNumber}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate font-semibold flex items-center gap-1.5">
+                                      <span className="truncate">{displayName}</span>
+                                      {isSlotLive && (
+                                        <span className="px-1 py-0 text-[8.5px] rounded bg-red-600/90 text-white font-mono-tabular shrink-0">
+                                          LIVE
+                                        </span>
+                                      )}
+                                      {isSlotConnecting && (
+                                        <span className="px-1 py-0 text-[8.5px] rounded bg-amber-600/90 text-white font-mono-tabular shrink-0">
+                                          ...
+                                        </span>
+                                      )}
+                                      {isSlotError && (
+                                        <span className="px-1 py-0 text-[8.5px] rounded bg-rose-700/90 text-white font-mono-tabular shrink-0">
+                                          ERR
+                                        </span>
+                                      )}
+                                      {isCustomized && (
+                                        <span className="text-[9.5px] text-zinc-400 font-normal shrink-0">
+                                          (S{slot.slotNumber})
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-zinc-400 truncate">
+                                      {subtitle}
+                                    </div>
+                                  </div>
+                                </button>
+
+                                {/* Per-channel Start / Stop button */}
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleSingleStreamSlot?.(slot.id)}
+                                  title={
+                                    isSlotLive || isSlotConnecting
+                                      ? `Stop ${displayName}`
+                                      : `Start ${displayName}`
+                                  }
+                                  className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors shrink-0 ${
+                                    isSlotLive || isSlotConnecting
+                                      ? 'bg-rose-600/90 hover:bg-rose-500 border-rose-400/60 text-white'
+                                      : 'bg-zinc-900 hover:bg-studio-pri border-white/15 hover:border-studio-pri-hi text-zinc-100'
+                                  }`}
+                                >
+                                  {isSlotLive || isSlotConnecting ? 'Stop' : 'Start'}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSelectStreamSlot(slot.id);
+                                    setStreamMenuOpen(false);
+                                    onOpenStreamSettings(slot.id);
+                                  }}
+                                  title={`Configure ${displayName}`}
+                                  className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10 shrink-0"
+                                >
+                                  <Settings className="w-3 h-3" />
+                                </button>
                               </div>
-                              {selected && (
-                                <Check className="w-3.5 h-3.5 text-studio-pri-hi shrink-0" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onSelectStreamSlot(slot.id);
-                                setStreamMenuOpen(false);
-                                onOpenStreamSettings(slot.id);
-                              }}
-                              title={`Configure ${displayName}`}
-                              className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10 shrink-0"
-                            >
-                              <Settings className="w-3 h-3" />
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                            );
+                          })}
+                        </div>
+
+                        {/* Multi-stream footer actions */}
+                        <div className="px-2 py-1.5 border-t border-white/[0.08] bg-studio-elev flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={fallbackStartIds.length === 0}
+                            onClick={() => {
+                              if (fallbackStartIds.length > 0) {
+                                onStartSelectedStreamSlots?.(fallbackStartIds);
+                              }
+                            }}
+                            className="flex-1 py-1 px-2 rounded text-[10.5px] font-semibold bg-studio-pri hover:bg-studio-pri-hi disabled:opacity-40 disabled:pointer-events-none text-white border border-studio-pri-hi/50 flex items-center justify-center gap-1 transition-colors"
+                          >
+                            <Radio className="w-3 h-3" />
+                            <span>
+                              {selectedSlots.length > 0
+                                ? fallbackStartIds.length > 0
+                                  ? `Start Selected (${fallbackStartIds.length})`
+                                  : 'All Selected Live'
+                                : 'Start Active'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={liveOrConnectingCount === 0}
+                            onClick={() => onStopAllStreams?.()}
+                            className="py-1 px-2.5 rounded text-[10.5px] font-semibold bg-zinc-900 hover:bg-rose-600/90 disabled:opacity-40 disabled:pointer-events-none text-zinc-200 hover:text-white border border-white/15 hover:border-rose-400/60 transition-colors"
+                          >
+                            Stop All
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </>
               );
             })()}
@@ -1700,7 +1963,7 @@ export const InputRack: React.FC<InputRackProps> = ({
                   </button>
 
                   {ndiMenuOpen && (
-                    <div className="absolute bottom-full left-0 mb-1.5 w-72 bg-zinc-950/98 backdrop-blur-xl border border-white/15 rounded-lg shadow-[0_14px_34px_rgba(0,0,0,0.75)] z-50 p-2.5 text-xs space-y-2.5">
+                    <div className="absolute bottom-full left-0 mb-1.5 w-72 bg-studio-card border border-studio-pri/55 rounded-lg shadow-[0_18px_48px_rgba(0,0,0,0.92)] z-50 p-2.5 text-xs space-y-2.5">
                       <div className="flex items-center justify-between border-b border-white/10 pb-2">
                         <div className="flex items-center gap-1.5">
                           <Network className="w-3.5 h-3.5 text-studio-pri-hi" />
@@ -2036,9 +2299,37 @@ export const InputRack: React.FC<InputRackProps> = ({
               </span>
             </span>
             <span className="text-zinc-700">|</span>
-            <span className="text-zinc-200">{systemPerformance.resolution}</span>
-            <span className="text-zinc-700">·</span>
-            <span className="text-emerald-400">{systemPerformance.fps} FPS</span>
+            {onOpenProductionSetup ? (
+              <button
+                type="button"
+                onClick={onOpenProductionSetup}
+                title={`Production canvas & frame rate (Actual render: ${systemPerformance.fps} FPS) — click to change`}
+                className="inline-flex items-center gap-1.5 rounded hover:bg-white/10 px-1 -mx-1 transition-colors cursor-pointer"
+              >
+                <span className="text-zinc-200">
+                  {systemPerformance.resolution.replace('x', '×')}
+                </span>
+                <span className="text-zinc-700">·</span>
+                <span className="text-emerald-400">
+                  {systemPerformance.frameRateLabel ??
+                    `${systemPerformance.targetFps ?? systemPerformance.fps} FPS`}
+                </span>
+              </button>
+            ) : (
+              <span
+                title={`Actual render: ${systemPerformance.fps} FPS`}
+                className="inline-flex items-center gap-1.5"
+              >
+                <span className="text-zinc-200">
+                  {systemPerformance.resolution.replace('x', '×')}
+                </span>
+                <span className="text-zinc-700">·</span>
+                <span className="text-emerald-400">
+                  {systemPerformance.frameRateLabel ??
+                    `${systemPerformance.targetFps ?? systemPerformance.fps} FPS`}
+                </span>
+              </span>
+            )}
           </div>
 
           <span className="text-zinc-400 whitespace-nowrap">
@@ -2082,7 +2373,7 @@ export const InputRack: React.FC<InputRackProps> = ({
           <div
             ref={menuRef}
             style={{ left: contextMenu.x, top: contextMenu.y }}
-            className="fixed z-50 w-72 max-h-[75vh] overflow-y-auto studio-scroll py-1.5 bg-zinc-900/95 backdrop-blur-md border border-white/15 rounded-xl shadow-2xl shadow-black/75 text-xs text-zinc-200 select-none"
+            className="fixed z-50 w-72 max-h-[75vh] overflow-y-auto studio-scroll py-1.5 bg-studio-card border border-studio-pri/55 rounded-xl shadow-[0_20px_54px_rgba(0,0,0,0.92)] text-xs text-zinc-200 select-none"
           >
             <div className="px-3 py-1.5 border-b border-white/[0.08] flex items-center gap-1.5">
               <span className="text-[10px] font-mono-tabular text-studio-pri-hi shrink-0">

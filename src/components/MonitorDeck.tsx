@@ -6,6 +6,7 @@ import {
   Layers,
   EyeOff,
   Maximize2,
+  Monitor,
   Radio,
   Disc,
   Square,
@@ -42,6 +43,7 @@ import {
   OverlayChannelNumber,
   OverlayChannelState,
   StreamConnectionState,
+  StreamSlotConfig,
   TelestratorStroke,
   TelestratorTool,
   TransitionType,
@@ -86,6 +88,8 @@ interface MonitorDeckProps {
   streamSeconds: number;
   isExternalOpen: boolean;
   onFullscreenExternal: () => void;
+  isStageMonitorOpen?: boolean;
+  onOpenStageMonitor?: () => void;
   masterLevels: { left: number; right: number };
   isReplayActive: boolean;
   replaySpeed: number;
@@ -130,6 +134,9 @@ interface MonitorDeckProps {
   hideCursor?: boolean;
   onUpdateInput?: (id: string, updater: (inp: BroadcastInput) => BroadcastInput) => void;
   activeStreamCount?: number;
+  streamSlots?: StreamSlotConfig[];
+  slotStreamStates?: Record<string, StreamConnectionState>;
+  slotStreamHealth?: Record<string, 'idle' | 'strong' | 'weak' | 'error'>;
   telestratorStrokes?: TelestratorStroke[];
   telestratorClientCount?: number;
   telestratorDrawMode?: boolean;
@@ -235,6 +242,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
   streamSeconds,
   isExternalOpen,
   onFullscreenExternal,
+  isStageMonitorOpen = false,
+  onOpenStageMonitor,
   masterLevels,
   isReplayActive,
   replaySpeed,
@@ -272,6 +281,9 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
   fadeAudioOnFtb = true,
   mainStreamState = 'idle',
   verticalStreamState = 'idle',
+  streamSlots = [],
+  slotStreamStates = {},
+  slotStreamHealth = {},
   previewColor = '#10B981',
   outputColor = '#EF4444',
   outputAspectRatio = 'Widescreen',
@@ -979,20 +991,35 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
 
       {/* CENTER TRANSITION & T-BAR CONSOLE */}
       <div className="flex flex-col justify-between bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg p-1.5 gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
-        {/* Fullscreen External Display Button on top of Cut & Auto */}
-        <button
-          type="button"
-          onClick={onFullscreenExternal}
-          title="Fullscreen External Program Display"
-          className={`w-full py-1 px-2 text-[11px] rounded-md border flex items-center justify-center gap-1.5 transition-all duration-150 whitespace-nowrap ${
-            isExternalOpen
-              ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-              : 'bg-zinc-950/80 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
-          }`}
-        >
-          <Maximize2 className="w-3 h-3" />
-          <span>Fullscreen</span>
-        </button>
+        {/* Fullscreen External Display + Stage Monitor (~1/3 width beside Fullscreen) */}
+        <div className="grid grid-cols-[3fr_1fr] gap-1">
+          <button
+            type="button"
+            onClick={onFullscreenExternal}
+            title="Open Audience Display"
+            className={`w-full py-1 px-2 text-[11px] rounded-md border flex items-center justify-center gap-1.5 transition-all duration-150 whitespace-nowrap min-w-0 ${
+              isExternalOpen
+                ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-950/80 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+            }`}
+          >
+            <Maximize2 className="w-3 h-3 shrink-0" />
+            <span className="truncate">Audience</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenStageMonitor?.()}
+            title="Open Stage Monitor"
+            aria-label="Open Stage Monitor"
+            className={`w-full py-1 px-1.5 text-[10px] rounded-md border flex items-center justify-center transition-all duration-150 whitespace-nowrap min-w-0 ${
+              isStageMonitorOpen
+                ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                : 'bg-zinc-950/80 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+            }`}
+          >
+            <Monitor className="w-3.5 h-3.5 shrink-0" />
+          </button>
+        </div>
 
         {/* Primary Cut / Auto */}
         <div className="grid grid-cols-2 gap-1">
@@ -1172,48 +1199,113 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           </div>
         )}
 
-        {/* Centered Production & System Clocks (Production Timer -> System Time -> Compact START button below System Time) */}
+        {/* Production & System Clocks (left) + Live Streaming Channel Tally Indicators S1–S4 (right) */}
         <div
           className={`${
             isRecording ? '' : 'mt-auto'
-          } px-2 py-1.5 bg-studio-bg/95 border border-white/[0.07] rounded-md shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)] flex flex-col items-center justify-center text-center gap-0.5 font-mono-tabular`}
+          } px-2 py-1.5 bg-studio-bg/95 border border-white/[0.07] rounded-md shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)] flex items-center justify-between gap-2 font-mono-tabular`}
         >
-          <button
-            type="button"
-            onClick={onResetProductionTime}
-            title="Production Time (Click to reset)"
-            className="text-[15px] leading-tight tracking-wider text-studio-pri-hi hover:text-white transition-colors"
+          {/* Left Side: Production Time, System Time, START/STOP */}
+          <div className="flex flex-col items-start justify-center text-left gap-0.5 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={onResetProductionTime}
+              title="Production Time (Click to reset)"
+              className="text-[13.5px] leading-tight tracking-wider text-studio-pri-hi hover:text-white transition-colors"
+            >
+              {formatTimer(productionSeconds)}
+            </button>
+            <span
+              title="System Time"
+              className="text-[11px] font-semibold leading-tight tracking-wider text-zinc-200"
+            >
+              {systemTimeStr}
+            </span>
+            <button
+              type="button"
+              onClick={onToggleProductionRunning}
+              title={isProductionRunning ? 'Stop Production Timer' : 'Start Production Timer'}
+              className={`mt-0.5 px-2.5 py-0.5 rounded border text-[9px] font-sans font-semibold tracking-wider flex items-center justify-center gap-1 transition-all duration-150 ${
+                isProductionRunning
+                  ? 'bg-studio-sec/80 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-zinc-900/90 hover:bg-studio-sec/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border-white/10 hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+              }`}
+            >
+              {isProductionRunning ? (
+                <>
+                  <Square className="w-2 h-2 fill-current" />
+                  <span>STOP</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-2 h-2 fill-current" />
+                  <span>START</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="w-px self-stretch bg-white/[0.08] shrink-0" aria-hidden="true" />
+
+          {/* Right Side: Live Stream Channel Tally Indicators (S1–S4) */}
+          <div
+            aria-label="Live streaming channels"
+            className="grid grid-cols-2 gap-1 shrink-0"
           >
-            {formatTimer(productionSeconds)}
-          </button>
-          <span
-            title="System Time"
-            className="text-[12.5px] font-semibold leading-tight tracking-wider text-zinc-200"
-          >
-            {systemTimeStr}
-          </span>
-          <button
-            type="button"
-            onClick={onToggleProductionRunning}
-            title={isProductionRunning ? 'Stop Production Timer' : 'Start Production Timer'}
-            className={`mt-0.5 px-3 py-0.5 rounded border text-[9.5px] font-sans font-semibold tracking-wider flex items-center justify-center gap-1 transition-all duration-150 ${
-              isProductionRunning
-                ? 'bg-studio-sec/80 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-900/90 hover:bg-studio-sec/70 hover:backdrop-blur-md text-zinc-200 hover:text-white border-white/10 hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
-            }`}
-          >
-            {isProductionRunning ? (
-              <>
-                <Square className="w-2 h-2 fill-current" />
-                <span>STOP</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-2 h-2 fill-current" />
-                <span>START</span>
-              </>
-            )}
-          </button>
+            {[1, 2, 3, 4].map((num) => {
+              const slot =
+                streamSlots.find((s) => s.slotNumber === num) ||
+                streamSlots[num - 1];
+              const state: StreamConnectionState = slot
+                ? slotStreamStates[slot.id] || 'idle'
+                : 'idle';
+              const health = slot ? slotStreamHealth[slot.id] || 'idle' : 'idle';
+              const isSlotError = state === 'error' || health === 'error';
+              const isSlotWeak = !isSlotError && (state === 'connecting' || (state === 'live' && health === 'weak'));
+              const isSlotStrong = !isSlotError && !isSlotWeak && state === 'live';
+              const channelName = slot?.destinationName?.trim() || `Stream ${num}`;
+              const statusLabel = isSlotError
+                ? 'Error'
+                : isSlotWeak
+                ? state === 'connecting'
+                  ? 'Connecting'
+                  : 'Weak / Dropping frames'
+                : isSlotStrong
+                ? 'LIVE · Strong'
+                : 'Off';
+
+              return (
+                <div
+                  key={num}
+                  title={`${channelName} (S${num}) — ${statusLabel}`}
+                  aria-label={`Stream channel S${num}: ${statusLabel}`}
+                  data-state={isSlotError ? 'error' : isSlotWeak ? 'weak' : isSlotStrong ? 'strong' : 'idle'}
+                  className={`px-1.5 py-1 rounded border flex items-center justify-center gap-1 text-[9.5px] font-semibold tracking-wide leading-none transition-all duration-150 select-none ${
+                    isSlotStrong
+                      ? 'bg-emerald-600/90 border-emerald-400/90 text-white shadow-[0_0_10px_rgba(16,185,129,0.55),inset_0_1px_0_rgba(255,255,255,0.22)]'
+                      : isSlotWeak
+                      ? 'bg-amber-500/85 border-amber-300 text-zinc-950 shadow-[0_0_10px_rgba(245,158,11,0.65)] animate-[pulse_0.65s_ease-in-out_infinite]'
+                      : isSlotError
+                      ? 'bg-red-600/90 border-red-400/90 text-white shadow-[0_0_10px_rgba(239,68,68,0.6)]'
+                      : 'bg-zinc-900/90 border-white/[0.08] text-zinc-500'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      isSlotStrong
+                        ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.95)]'
+                        : isSlotWeak
+                        ? 'bg-zinc-950'
+                        : isSlotError
+                        ? 'bg-white'
+                        : 'bg-zinc-700'
+                    }`}
+                  />
+                  <span>S{num}</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 

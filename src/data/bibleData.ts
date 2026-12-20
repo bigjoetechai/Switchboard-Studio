@@ -16,31 +16,11 @@ export interface BibleBookInfo {
 
 export const BIBLE_VERSIONS: BibleVersionInfo[] = [
   { code: 'KJV', name: 'King James Version', language: 'English' },
-  { code: 'NKJV', name: 'New King James Version', language: 'English' },
   { code: 'ESV', name: 'English Standard Version', language: 'English' },
-  { code: 'NLT', name: 'New Living Translation', language: 'English' },
   { code: 'NASB', name: 'New American Standard Bible', language: 'English' },
-  { code: 'AMP', name: 'Amplified Bible', language: 'English' },
-  { code: 'MSG', name: 'The Message', language: 'English' },
-  { code: 'BSB', name: 'Berean Standard Bible', language: 'English' },
-  { code: 'NET', name: 'New English Translation', language: 'English' },
-  { code: 'WEB', name: 'World English Bible', language: 'English' },
-  { code: 'ASV', name: 'American Standard Version', language: 'English' },
-  { code: 'RSV', name: 'Revised Standard Version', language: 'English' },
-  { code: 'GNT', name: 'Good News Translation', language: 'English' },
-  { code: 'CJB', name: 'Complete Jewish Bible', language: 'English' },
-  { code: 'YLT', name: "Young's Literal Translation", language: 'English' },
-  { code: 'RV1960', name: 'Reina-Valera 1960', language: 'Español' },
 ];
 
-export const DEFAULT_PINNED_BIBLE_VERSIONS: BibleVersionCode[] = [
-  'KJV',
-  'NKJV',
-  'ESV',
-  'NLT',
-  'NASB',
-  'AMP',
-];
+export const DEFAULT_PINNED_BIBLE_VERSIONS: BibleVersionCode[] = ['KJV', 'ESV', 'NASB'];
 
 export const MAX_PINNED_BIBLE_VERSIONS = 6;
 
@@ -460,12 +440,14 @@ export function parseBibleReference(
 
 export const INITIAL_BIBLE_DISPLAY_STATE: BibleDisplayState = {
   active: false,
-  version: 'NKJV',
+  version: 'KJV',
   layout: 'lower-third',
   fontScale: 'md',
+  verseFontScale: 'md',
   bgOpacity: 0.88,
   accentColor: '#8B5CF6',
   showVersionBadge: true,
+  showVerseNumber: true,
   scripture: {
     id: 'default-john-3-16',
     bookId: 43,
@@ -473,8 +455,14 @@ export const INITIAL_BIBLE_DISPLAY_STATE: BibleDisplayState = {
     chapter: 3,
     startVerse: 16,
     endVerse: 16,
-    version: 'NKJV',
+    version: 'KJV',
     reference: 'John 3:16',
-    text: 'For God so loved the world that He gave His only begotten Son, that whoever believes in Him should not perish but have everlasting life.',
+    text: 'For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.',
+    rawVerses: [
+      {
+        verse: 16,
+        text: 'For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.',
+      },
+    ],
   },
 };

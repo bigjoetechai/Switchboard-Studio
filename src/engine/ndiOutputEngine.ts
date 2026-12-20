@@ -104,7 +104,6 @@ export class NdiSrtOutputEngine {
     this.getSourceCanvas = getSourceCanvas;
     this.getAudioStream = getAudioStream;
     this.onStatus = onStatus;
-    void this.fetchServerCapabilities();
   }
 
   private emit(patch: Partial<NdiSrtRuntimeStatus>) {
@@ -241,6 +240,7 @@ export class NdiSrtOutputEngine {
 
   private startNdi(cfg: NdiOutputConfig) {
     this.stopNdi();
+    void this.fetchServerCapabilities();
     this.emit({
       ndiState: 'connecting',
       ndiMessage: 'Connecting to NDI hub...',
@@ -425,6 +425,7 @@ export class NdiSrtOutputEngine {
 
   private startSrt(cfg: NdiOutputConfig) {
     this.stopSrt();
+    void this.fetchServerCapabilities();
     const srcCanvas = this.getSourceCanvas(cfg.output1Source);
     if (!srcCanvas) {
       this.emit({ srtState: 'error', srtMessage: 'Output canvas unavailable for SRT' });

@@ -27,6 +27,7 @@ export const NdiReceiverView: React.FC = () => {
   useEffect(() => {
     let active = true;
     let reconnectTimer: number | null = null;
+    let reconnectAttempts = 0;
     let frameCount = 0;
     let bytesCount = 0;
     let lastMetricTs = performance.now();
@@ -52,6 +53,7 @@ export const NdiReceiverView: React.FC = () => {
 
       ws.onopen = () => {
         if (!active) return;
+        reconnectAttempts = 0;
         setConnected(true);
         ws.send(JSON.stringify({ type: 'subscribe', channelId: selectedIdRef.current }));
       };
@@ -117,7 +119,11 @@ export const NdiReceiverView: React.FC = () => {
         setConnected(false);
         setFps(0);
         setBitrateKbps(0);
-        reconnectTimer = window.setTimeout(connect, 1800);
+        const delay = document.hidden
+          ? 20000
+          : Math.min(30000, 2000 * Math.pow(2, Math.min(4, reconnectAttempts)));
+        reconnectAttempts += 1;
+        reconnectTimer = window.setTimeout(connect, delay);
       };
 
       ws.onerror = () => {

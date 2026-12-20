@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, ListOrdered, Music, ScrollText, Settings, X } from 'lucide-react';
+import { BookOpen, Bookmark, ListOrdered, Music, PhoneCall, ScrollText, Settings, Type, X } from 'lucide-react';
 import {
   INITIAL_INPUTS,
   INITIAL_INPUT_COLOR_GROUPS,
@@ -44,6 +44,7 @@ import {
   SongsDisplayState,
   StingerConfig,
   StreamConnectionState,
+  StreamHealthState,
   StreamSlotConfig,
   StudioPreferences,
   StudioPreset,
@@ -61,6 +62,13 @@ import { audioEngine } from './engine/audioEngine';
 import { directDiskRecorder } from './engine/desktopRecorderEngine';
 import { studioMidiEngine } from './engine/midiEngine';
 import { ndiInputReceiver } from './engine/ndiInputReceiver';
+import {
+  buildCallInviteUrl,
+  generateCallRoomId,
+  parseCallTargetUrl,
+  VideoCallHostSession,
+  VideoCallRemoteSession,
+} from './engine/videoCallEngine';
 import {
   drawBroadcastGuides,
   drawVerticalSafeGuides,
@@ -87,6 +95,14 @@ import {
   OutputSourceChoice,
 } from './engine/ndiOutputEngine';
 import {
+  INITIAL_OMT_STATUS,
+  OmtOutputEngine,
+  OmtRuntimeStatus,
+} from './engine/omtOutputEngine';
+import { omtClient } from './renderer/omt/omtClient';
+import { OmtWebglRenderer } from './renderer/omt/omtWebglRenderer';
+import { OmtAudioWorkletPlayer } from './renderer/omt/omtAudioWorklet';
+import {
   attachNativeSubtitleTracks,
   detectNativeVideoAudioTracks,
   extractVideoAudioTrackUrl,
@@ -107,17 +123,27 @@ import { TeleprompterModal } from './components/TeleprompterModal';
 import { BibleStudioModal } from './components/BibleStudioModal';
 import { SongsStudioWindow } from './components/SongsStudioWindow';
 import { ServiceRunSheetWindow } from './components/ServiceRunSheetWindow';
+import { GTTitleDesignerWindow } from './components/GTTitleDesignerWindow';
+import {
+  CallMasterControls,
+  CallReturnFeedSettings,
+  VideoCallManagerWindow,
+} from './components/VideoCallManagerWindow';
 import { StageMonitorModal } from './components/StageMonitorModal';
 import { IntroSplash } from './components/IntroSplash';
+import {
+  formatResolutionDisplay,
+  getFrameRateLabel,
+  PRODUCTION_SETUP_DONE_KEY,
+  ProductionSetupModal,
+} from './components/ProductionSetupModal';
 import {
   DesktopCapturePickerModal,
   ExternalOutputModal,
   RecordingSettingsModal,
-  ReplayModal,
   StreamSettingsModal,
   StudioSettingsModal,
   StudioSettingsTab,
-  TitleDesignerModal,
   VerticalSettingsModal,
 } from './components/StudioModals';
 
@@ -225,9 +251,58 @@ export default function App() {
   const [mainStreamState, setMainStreamState] = useState<StreamConnectionState>('idle');
   const [mainStreamMessage, setMainStreamMessage] = useState<string>('');
   const [slotStreamStates, setSlotStreamStates] = useState<Record<string, StreamConnectionState>>({});
+  const [slotStreamHealth, setSlotStreamHealth] = useState<Record<string, StreamHealthState>>({});
+  const slotErrorResetTimersRef = useRef<Map<string, number>>(new Map());
   const [streamSeconds, setStreamSeconds] = useState<number>(0);
   const [isExternalOpen, setIsExternalOpen] = useState<boolean>(false);
   const [isExternalFullscreen, setIsExternalFullscreen] = useState<boolean>(false);
+
+  const cancelSlotErrorReset = useCallback((slotId: string) => {
+    const existing = slotErrorResetTimersRef.current.get(slotId);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      slotErrorResetTimersRef.current.delete(slotId);
+    }
+  }, []);
+
+  const clearAllSlotErrorResets = useCallback(() => {
+    slotErrorResetTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+    slotErrorResetTimersRef.current.clear();
+  }, []);
+
+  const scheduleSlotErrorReset = useCallback(
+    (slotId: string, delayMs = 4000) => {
+      cancelSlotErrorReset(slotId);
+      const timerId = window.setTimeout(() => {
+        slotErrorResetTimersRef.current.delete(slotId);
+        if (mainStreamCtrlsRef.current.has(slotId)) return;
+        setSlotStreamStates((prev) => {
+          if (prev[slotId] !== 'error') return prev;
+          const next = { ...prev };
+          delete next[slotId];
+          return next;
+        });
+        setSlotStreamHealth((prev) => {
+          if (prev[slotId] !== 'error') return prev;
+          const next = { ...prev };
+          delete next[slotId];
+          return next;
+        });
+        setMainStreamState((prev) =>
+          mainStreamCtrlsRef.current.size === 0 && prev === 'error' ? 'idle' : prev
+        );
+      }, delayMs);
+      slotErrorResetTimersRef.current.set(slotId, timerId);
+    },
+    [cancelSlotErrorReset]
+  );
+
+  useEffect(() => {
+    return () => {
+      slotErrorResetTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+      slotErrorResetTimersRef.current.clear();
+    };
+  }, []);
 
   // Desktop / Hardware Device State
   const [desktopDisplays, setDesktopDisplays] = useState<DesktopDisplayInfo[]>([]);
@@ -248,8 +323,12 @@ export default function App() {
 
   // Modals & Views
   const [addModalOpen, setAddModalOpen] = useState<boolean>(false);
-  const [replayModalOpen, setReplayModalOpen] = useState<boolean>(false);
-  const [titleDesignerOpen, setTitleDesignerOpen] = useState<boolean>(false);
+  const [addInputWindowMinimized, setAddInputWindowMinimized] = useState<boolean>(false);
+  const [settingsWindowMinimized, setSettingsWindowMinimized] = useState<boolean>(false);
+  const [titleDesignerWindow, setTitleDesignerWindow] = useState<{ open: boolean; minimized: boolean }>({
+    open: false,
+    minimized: false,
+  });
   const [verticalSettingsOpen, setVerticalSettingsOpen] = useState<boolean>(false);
   const [streamSettingsOpen, setStreamSettingsOpen] = useState<boolean>(false);
   const [recordSettingsOpen, setRecordSettingsOpen] = useState<boolean>(false);
@@ -269,10 +348,18 @@ export default function App() {
     open: false,
     minimized: false,
   });
+  const [videoCallsWindow, setVideoCallsWindow] = useState<{ open: boolean; minimized: boolean }>({
+    open: false,
+    minimized: false,
+  });
   const [stageMonitorOpen, setStageMonitorOpen] = useState<boolean>(false);
   const [showIntro, setShowIntro] = useState<boolean>(true);
+  const [productionSetupModal, setProductionSetupModal] = useState<{
+    open: boolean;
+    isFirstRun: boolean;
+  }>({ open: false, isFirstRun: false });
   const [focusedFloatingWindow, setFocusedFloatingWindow] = useState<
-    'bible' | 'songs' | 'runsheet' | 'teleprompter'
+    'bible' | 'songs' | 'runsheet' | 'teleprompter' | 'title' | 'videocalls' | 'addinput' | 'settings'
   >('bible');
   const [settingsModal, setSettingsModal] = useState<{
     open: boolean;
@@ -341,9 +428,26 @@ export default function App() {
   // Rehydrate imported offline Bibles from IndexedDB on mount
   useEffect(() => {
     let active = true;
+    const knownCodes = new Set([
+      'KJV', 'NKJV', 'ESV', 'NLT', 'NASB', 'AMP', 'MSG', 'BSB', 'NET', 'WEB', 'ASV', 'RSV', 'GNT', 'CJB', 'YLT', 'RV1960', 'TPT',
+    ]);
     void loadImportedBibles<ImportedBibleVersion>().then((stored) => {
       if (active && stored.length > 0) {
-        setImportedBibles(stored);
+        let changed = false;
+        const normalized = stored.map((b) => {
+          if (b.code.length > 2 && b.code.endsWith('DB')) {
+            const stripped = b.code.slice(0, -2);
+            if (knownCodes.has(stripped)) {
+              changed = true;
+              return { ...b, code: stripped };
+            }
+          }
+          return b;
+        });
+        setImportedBibles(normalized);
+        if (changed) {
+          void saveImportedBibles(normalized);
+        }
       }
     });
     return () => {
@@ -355,12 +459,30 @@ export default function App() {
     try {
       const raw = localStorage.getItem(BIBLE_STATE_STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<BibleDisplayState>;
-        return {
-          ...INITIAL_BIBLE_DISPLAY_STATE,
-          ...parsed,
-          active: false,
-        };
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const p = parsed as Partial<BibleDisplayState>;
+          const knownCodes = new Set([
+            'KJV', 'NKJV', 'ESV', 'NLT', 'NASB', 'AMP', 'MSG', 'BSB', 'NET', 'WEB', 'ASV', 'RSV', 'GNT', 'CJB', 'YLT', 'RV1960', 'TPT',
+          ]);
+          const fixVer = (v?: string) => {
+            if (v && v.length > 2 && v.endsWith('DB') && knownCodes.has(v.slice(0, -2))) {
+              return v.slice(0, -2);
+            }
+            return v;
+          };
+          const nextVer = fixVer(p.version);
+          const nextScripture = p.scripture
+            ? { ...p.scripture, version: fixVer(p.scripture.version) || p.scripture.version }
+            : p.scripture;
+          return {
+            ...INITIAL_BIBLE_DISPLAY_STATE,
+            ...p,
+            version: nextVer || INITIAL_BIBLE_DISPLAY_STATE.version,
+            scripture: nextScripture ?? null,
+            active: false,
+          };
+        }
       }
     } catch {
       // ignore invalid storage
@@ -638,13 +760,20 @@ export default function App() {
     images: new Map(),
     videos: new Map(),
     streams: new Map(),
+    omtCanvases: new Map(),
     subtitles: new Map(),
     subtitleOverlays: new Map(),
   });
+  const omtRenderersRef = useRef<Map<string, OmtWebglRenderer>>(new Map());
+  const omtAudioPlayersRef = useRef<Map<string, OmtAudioWorkletPlayer>>(new Map());
+  const omtFrameUnsubRef = useRef<Map<string, () => void>>(new Map());
+  const omtAudioUnsubRef = useRef<Map<string, () => void>>(new Map());
   const audiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const ndiEngineRef = useRef<NdiSrtOutputEngine | null>(null);
+  const omtEngineRef = useRef<OmtOutputEngine | null>(null);
   const ndiMultiViewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [ndiSrtStatus, setNdiSrtStatus] = useState<NdiSrtRuntimeStatus>(INITIAL_NDI_SRT_STATUS);
+  const [omtStatus, setOmtStatus] = useState<OmtRuntimeStatus>(INITIAL_OMT_STATUS);
 
   const replayBufferRef = useRef<HTMLCanvasElement[]>([]);
   const lastReplaySnapRef = useRef<number>(0);
@@ -1922,6 +2051,549 @@ export default function App() {
     return ndiInputReceiver.subscribe();
   }, [hasNdiInput]);
 
+  // Manage real WebRTC Video Call guest & remote Switchboard sessions (/ws/call)
+  const callSessionsRef = useRef<Map<string, VideoCallHostSession | VideoCallRemoteSession>>(
+    new Map()
+  );
+  const callReturnStreamRef = useRef<MediaStream | null>(null);
+  const callReturnSourceRef = useRef<string>('');
+  const [callReturnFeedSettings, setCallReturnFeedSettings] = useState<CallReturnFeedSettings>(
+    () => {
+      try {
+        const raw = localStorage.getItem('switchboard_call_return_feed');
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<CallReturnFeedSettings>;
+          return {
+            videoSource: typeof parsed.videoSource === 'string' ? parsed.videoSource : 'output-1',
+            videoBandwidth:
+              typeof parsed.videoBandwidth === 'string' ? parsed.videoBandwidth : '720p-1200',
+            audioSource: typeof parsed.audioSource === 'string' ? parsed.audioSource : 'master',
+          };
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return {
+        videoSource: 'output-1',
+        videoBandwidth: '720p-1200',
+        audioSource: 'master',
+      };
+    }
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('switchboard_call_return_feed', JSON.stringify(callReturnFeedSettings));
+    } catch {
+      // ignore storage errors
+    }
+  }, [callReturnFeedSettings]);
+
+  const handleUpdateCallReturnFeedSettings = useCallback(
+    (patch: Partial<CallReturnFeedSettings>) => {
+      setCallReturnFeedSettings((prev) => ({ ...prev, ...patch }));
+    },
+    []
+  );
+
+  const [callMasterControls, setCallMasterControls] = useState<CallMasterControls>(() => {
+    try {
+      const raw = localStorage.getItem('switchboard_call_master_controls');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<CallMasterControls>;
+        return {
+          allowNewGuests: parsed.allowNewGuests !== false,
+          defaultPasswordProtected: Boolean(parsed.defaultPasswordProtected),
+          lockReturnFeedToMaster: Boolean(parsed.lockReturnFeedToMaster),
+          muteAllReturnAudio: Boolean(parsed.muteAllReturnAudio),
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      allowNewGuests: true,
+      defaultPasswordProtected: false,
+      lockReturnFeedToMaster: false,
+      muteAllReturnAudio: false,
+    };
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'switchboard_call_master_controls',
+        JSON.stringify(callMasterControls)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [callMasterControls]);
+
+  const callMasterPolicySyncedRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    const next = callMasterControls.allowNewGuests;
+    // Server defaults to allowNewGuests: true, so skip unnecessary mount POST
+    if (callMasterPolicySyncedRef.current === null && next === true) {
+      callMasterPolicySyncedRef.current = true;
+      return;
+    }
+    if (callMasterPolicySyncedRef.current === next) return;
+    callMasterPolicySyncedRef.current = next;
+    void fetch('/api/call/master-policy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allowNewGuests: next }),
+    }).catch(() => {});
+  }, [callMasterControls.allowNewGuests]);
+
+  const handleUpdateCallMasterControls = useCallback((patch: Partial<CallMasterControls>) => {
+    setCallMasterControls((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const getOrCreateCallReturnTrack = useCallback((): MediaStreamTrack | null => {
+    const src = callReturnFeedSettings.videoSource || 'output-1';
+    if (src === 'none' || callReturnFeedSettings.videoBandwidth === 'audio-only') {
+      if (callReturnStreamRef.current) {
+        callReturnStreamRef.current.getTracks().forEach((t) => t.stop());
+        callReturnStreamRef.current = null;
+        callReturnSourceRef.current = '';
+      }
+      return null;
+    }
+
+    if (callReturnSourceRef.current !== src && callReturnStreamRef.current) {
+      callReturnStreamRef.current.getTracks().forEach((t) => t.stop());
+      callReturnStreamRef.current = null;
+      callReturnSourceRef.current = '';
+    }
+
+    if (!callReturnStreamRef.current) {
+      try {
+        if (src === 'preview') {
+          const canvas = previewCanvasRef.current;
+          if (canvas && typeof canvas.captureStream === 'function') {
+            callReturnStreamRef.current = canvas.captureStream(24);
+          }
+        } else if (src.startsWith('input:')) {
+          const targetId = src.slice('input:'.length);
+          const reg = registryRef.current;
+          const vid = reg.videos.get(targetId);
+          const stream = reg.streams.get(targetId);
+          if (stream && stream.getVideoTracks().length > 0) {
+            return stream.getVideoTracks()[0] || null;
+          }
+          if (vid && typeof (vid as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream === 'function') {
+            callReturnStreamRef.current = (
+              vid as HTMLVideoElement & { captureStream: () => MediaStream }
+            ).captureStream();
+          } else {
+            const canvas = programCanvasRef.current;
+            if (canvas && typeof canvas.captureStream === 'function') {
+              callReturnStreamRef.current = canvas.captureStream(24);
+            }
+          }
+        } else {
+          // output-1, output-2, program
+          const canvas = programCanvasRef.current;
+          if (canvas && typeof canvas.captureStream === 'function') {
+            callReturnStreamRef.current = canvas.captureStream(24);
+          }
+        }
+        if (callReturnStreamRef.current) {
+          callReturnSourceRef.current = src;
+        }
+      } catch {
+        return null;
+      }
+    }
+    const track = callReturnStreamRef.current?.getVideoTracks()[0] || null;
+    return track && track.readyState === 'live' ? track : null;
+  }, [callReturnFeedSettings.videoSource, callReturnFeedSettings.videoBandwidth]);
+
+  const getCallReturnAudioTrack = useCallback((): MediaStreamTrack | null => {
+    const audioSrc = callReturnFeedSettings.audioSource || 'master';
+    if (audioSrc === 'none') return null;
+    if (audioSrc === 'master') {
+      return audioEngine.getRecordingAudioStream()?.getAudioTracks()[0] || null;
+    }
+    if (audioSrc.startsWith('bus-')) {
+      const busId = audioSrc.slice('bus-'.length) as AudioBusId;
+      return audioEngine.getBusAudioStream(busId)?.getAudioTracks()[0] || null;
+    }
+    return null;
+  }, [callReturnFeedSettings.audioSource]);
+
+  const callSlotSpecsKey = useMemo(
+    () =>
+      inputs
+        .filter((i) => i.type === 'videocall' && (i.callRoomId || i.callRemoteUrl))
+        .map(
+          (i) =>
+            `${i.id}:${i.callMode || 'host'}:${i.callRoomId || ''}:${i.callRemoteUrl || ''}:${
+              i.callReturnFeed !== false ? '1' : '0'
+            }:${i.callPasswordEnabled ? 'P' : 'O'}`
+        )
+        .join('|'),
+    [inputs]
+  );
+
+  useEffect(() => {
+    const sessions = callSessionsRef.current;
+    const desired = inputs.filter(
+      (i) => i.type === 'videocall' && (i.callRoomId || i.callRemoteUrl)
+    );
+
+    // Destroy sessions for removed inputs or changed room IDs / modes
+    for (const [inputId, sess] of Array.from(sessions.entries())) {
+      const match = desired.find((d) => d.id === inputId);
+      const isRemoteSess = sess instanceof VideoCallRemoteSession;
+      const matchRemote = match?.callMode === 'remote';
+      const targetKey = matchRemote ? match?.callRemoteUrl || match?.callRoomId : match?.callRoomId;
+      const sessKey = isRemoteSess ? sess.targetUrl : sess.roomId;
+      if (!match || isRemoteSess !== matchRemote || targetKey !== sessKey) {
+        sess.destroy();
+        sessions.delete(inputId);
+        const existingVid = registryRef.current.videos.get(inputId);
+        if (existingVid) {
+          existingVid.pause();
+          existingVid.srcObject = null;
+          registryRef.current.videos.delete(inputId);
+        }
+        registryRef.current.streams.delete(inputId);
+      }
+    }
+
+    const returnAudioTrack = callMasterControls.muteAllReturnAudio
+      ? null
+      : getCallReturnAudioTrack();
+
+    // Create or update active call sessions
+    for (const inp of desired) {
+      const isRemote = inp.callMode === 'remote';
+      const wantReturn = callMasterControls.lockReturnFeedToMaster
+        ? callReturnFeedSettings.videoSource !== 'none'
+        : inp.callReturnFeed !== false;
+      const returnTrack = wantReturn ? getOrCreateCallReturnTrack() : null;
+      const slotAudioTrack = wantReturn ? returnAudioTrack : null;
+      const password = inp.callPasswordEnabled ? inp.callPassword || null : null;
+      const existing = sessions.get(inp.id);
+      if (existing) {
+        existing.setReturnVideoTrack(returnTrack);
+        existing.setReturnAudioTrack(slotAudioTrack);
+        existing.setReturnBandwidth(callReturnFeedSettings.videoBandwidth);
+        existing.setPassword(password);
+        continue;
+      }
+
+      const inputId = inp.id;
+      const callbacks = {
+        onStateChange: (
+          state: 'waiting' | 'connecting' | 'live' | 'error',
+          guest: { id: string; name: string; camOn: boolean; micOn: boolean } | null
+        ) => {
+          setInputs((prev) =>
+            prev.map((item) =>
+              item.id === inputId
+                ? {
+                    ...item,
+                    callState: state,
+                    mediaStatus: state === 'live' ? 'live' : state === 'error' ? 'error' : 'ready',
+                    callGuestName: guest?.name,
+                    callGuestCamOn: guest?.camOn,
+                    callGuestMicOn: guest?.micOn,
+                  }
+                : item
+            )
+          );
+        },
+        onRemoteStream: (
+          stream: MediaStream | null,
+          guest: { id: string; name: string; camOn: boolean; micOn: boolean } | null
+        ) => {
+          const reg = registryRef.current;
+          if (!stream) {
+            const oldVid = reg.videos.get(inputId);
+            if (oldVid) {
+              oldVid.pause();
+              oldVid.srcObject = null;
+              reg.videos.delete(inputId);
+            }
+            reg.streams.delete(inputId);
+            setInputs((prev) =>
+              prev.map((item) =>
+                item.id === inputId
+                  ? { ...item, hasAudio: false, callState: 'waiting', callGuestName: undefined }
+                  : item
+              )
+            );
+            return;
+          }
+
+          let vid = reg.videos.get(inputId);
+          if (!vid) {
+            vid = document.createElement('video');
+            vid.muted = true; // Guest audio routed through Web Audio mixer
+            vid.playsInline = true;
+            vid.autoplay = true;
+            reg.videos.set(inputId, vid);
+          }
+          if (vid.srcObject !== stream) {
+            vid.srcObject = stream;
+          }
+          vid.play().catch(() => {});
+          reg.streams.set(inputId, stream);
+
+          const hasAud = stream.getAudioTracks().length > 0;
+          if (hasAud) {
+            audioEngine.ensureContext();
+            audioEngine.attachMediaStream(inputId, stream);
+          }
+
+          setInputs((prev) =>
+            prev.map((item) =>
+              item.id === inputId
+                ? {
+                    ...item,
+                    hasAudio: hasAud,
+                    callGuestName: guest?.name ?? item.callGuestName,
+                    callGuestCamOn: guest?.camOn ?? item.callGuestCamOn,
+                    callGuestMicOn: guest?.micOn ?? item.callGuestMicOn,
+                  }
+                : item
+            )
+          );
+        },
+      };
+
+      const sess = isRemote
+        ? new VideoCallRemoteSession(
+            inp.callRemoteUrl || inp.callRoomId || '',
+            returnTrack,
+            callbacks,
+            {
+              password: inp.callPassword || null,
+              callerName: inp.name || 'Switchboard Remote',
+              returnBandwidthId: callReturnFeedSettings.videoBandwidth,
+              returnAudioTrack: slotAudioTrack,
+            }
+          )
+        : new VideoCallHostSession(inp.callRoomId!, returnTrack, callbacks, {
+            password,
+            returnBandwidthId: callReturnFeedSettings.videoBandwidth,
+            returnAudioTrack: slotAudioTrack,
+          });
+      sessions.set(inputId, sess);
+    }
+
+    // Release shared return feed capture when no call wants it
+    const anyWantsReturn = callMasterControls.lockReturnFeedToMaster
+      ? desired.length > 0 && callReturnFeedSettings.videoSource !== 'none'
+      : desired.some((d) => d.callReturnFeed !== false);
+    if (!anyWantsReturn && callReturnStreamRef.current) {
+      callReturnStreamRef.current.getTracks().forEach((t) => t.stop());
+      callReturnStreamRef.current = null;
+      callReturnSourceRef.current = '';
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    callSlotSpecsKey,
+    callReturnFeedSettings.videoBandwidth,
+    callReturnFeedSettings.videoSource,
+    callReturnFeedSettings.audioSource,
+    callMasterControls.lockReturnFeedToMaster,
+    callMasterControls.muteAllReturnAudio,
+    getOrCreateCallReturnTrack,
+    getCallReturnAudioTrack,
+  ]);
+
+  // Tear down all call sessions on app unmount
+  useEffect(() => {
+    return () => {
+      for (const sess of callSessionsRef.current.values()) {
+        sess.destroy();
+      }
+      callSessionsRef.current.clear();
+      if (callReturnStreamRef.current) {
+        callReturnStreamRef.current.getTracks().forEach((t) => t.stop());
+        callReturnStreamRef.current = null;
+        callReturnSourceRef.current = '';
+      }
+    };
+  }, []);
+
+  const syncCallPasswordOnServer = useCallback((roomId: string | undefined, password: string | null) => {
+    if (!roomId) return;
+    void fetch('/api/call/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId, password }),
+    }).catch(() => {});
+  }, []);
+
+  const handleUpdateCallPassword = useCallback(
+    (inputId: string, enabled: boolean, rawPassword?: string) => {
+      const nextPass = enabled ? (rawPassword ?? '').slice(0, 64) : '';
+      let targetRoomId: string | undefined;
+      setInputs((prev) =>
+        prev.map((item) => {
+          if (item.id !== inputId) return item;
+          targetRoomId = item.callRoomId;
+          return {
+            ...item,
+            callPasswordEnabled: enabled,
+            callPassword: nextPass,
+          };
+        })
+      );
+      const effectivePass = enabled && nextPass.trim() ? nextPass.trim() : null;
+      if (targetRoomId) {
+        syncCallPasswordOnServer(targetRoomId, effectivePass);
+      }
+      const sess = callSessionsRef.current.get(inputId);
+      if (sess) {
+        sess.setPassword(effectivePass);
+      }
+    },
+    [syncCallPasswordOnServer]
+  );
+
+  const handleCopyCallInvite = useCallback(
+    (inputId: string) => {
+      const target = inputs.find((i) => i.id === inputId);
+      if (!target) return;
+      const url =
+        target.callMode === 'remote'
+          ? target.callRemoteUrl || target.callRoomId || ''
+          : target.callRoomId
+          ? buildCallInviteUrl(
+              target.callRoomId,
+              target.callPasswordEnabled ? target.callPassword : null
+            )
+          : '';
+      if (!url) return;
+      navigator.clipboard?.writeText(url).then(
+        () => showToast(`Copied call link for ${target.name}`),
+        () => showToast(`Invite link ready: ${url}`)
+      );
+    },
+    [inputs, showToast]
+  );
+
+  const handleKickCallGuest = useCallback(
+    (inputId: string) => {
+      const sess = callSessionsRef.current.get(inputId);
+      if (sess) {
+        sess.kickGuest();
+        showToast('Disconnected remote guest');
+      }
+    },
+    [showToast]
+  );
+
+  const handleReconnectCallGuest = useCallback(
+    (inputId: string) => {
+      const sess = callSessionsRef.current.get(inputId);
+      if (sess) {
+        sess.reconnectGuest();
+        showToast('Refreshing guest call connection...');
+      }
+    },
+    [showToast]
+  );
+
+  const handleReconnectAllCallGuests = useCallback(() => {
+    let count = 0;
+    for (const sess of callSessionsRef.current.values()) {
+      sess.reconnectGuest();
+      count += 1;
+    }
+    showToast(
+      count > 0
+        ? `Reconnecting ${count} video call slot${count === 1 ? '' : 's'}...`
+        : 'No active video call slots to reconnect'
+    );
+  }, [showToast]);
+
+  const handleDisconnectAllCallGuests = useCallback(() => {
+    let count = 0;
+    for (const sess of callSessionsRef.current.values()) {
+      sess.kickGuest();
+      count += 1;
+    }
+    showToast(
+      count > 0
+        ? `Disconnected ${count} active call guest${count === 1 ? '' : 's'}`
+        : 'No active call guests to disconnect'
+    );
+  }, [showToast]);
+
+  const handleToggleCallReturnFeed = useCallback((inputId: string) => {
+    setInputs((prev) =>
+      prev.map((item) =>
+        item.id === inputId
+          ? { ...item, callReturnFeed: item.callReturnFeed === false ? true : false }
+          : item
+      )
+    );
+  }, []);
+
+  const revokeCallRoomOnServer = useCallback((roomId?: string) => {
+    if (!roomId) return;
+    void fetch('/api/call/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roomId }),
+    }).catch(() => {});
+  }, []);
+
+  const handleRegenerateCallLink = useCallback(
+    (inputId: string) => {
+      const oldRoomId = inputs.find((item) => item.id === inputId)?.callRoomId;
+      revokeCallRoomOnServer(oldRoomId);
+      const nextRoomId = generateCallRoomId();
+      setInputs((prev) =>
+        prev.map((item) =>
+          item.id === inputId
+            ? {
+                ...item,
+                callRoomId: nextRoomId,
+                callState: 'waiting',
+                callGuestName: undefined,
+                callGuestCamOn: undefined,
+                callGuestMicOn: undefined,
+              }
+            : item
+        )
+      );
+      showToast('Generated new guest invite link (previous link disabled)');
+    },
+    [inputs, revokeCallRoomOnServer, showToast]
+  );
+
+  const handleCopyAllCallLinks = useCallback(() => {
+    const callInputs = inputs.filter(
+      (i) => i.type === 'videocall' && i.callMode !== 'remote' && i.callRoomId
+    );
+    if (callInputs.length === 0) return;
+    const text = callInputs
+      .map((i) => {
+        const url = buildCallInviteUrl(
+          i.callRoomId!,
+          i.callPasswordEnabled ? i.callPassword : null
+        );
+        return `${i.name}: ${url}`;
+      })
+      .join('\n');
+    navigator.clipboard?.writeText(text).then(
+      () =>
+        showToast(
+          `Copied ${callInputs.length} guest invite link${callInputs.length === 1 ? '' : 's'}`
+        ),
+      () => showToast('Unable to copy links — copy individually from each row')
+    );
+  }, [inputs, showToast]);
+
   // Wire Options: Confirm on Close, Always On Top, Minimise, Auto-Save Preset on Exit
   useEffect(() => {
     void window.switchboardDesktop?.setAlwaysOnTop?.(Boolean(studioPreferences.onTop));
@@ -2037,9 +2709,18 @@ export default function App() {
       (nextStatus) => setNdiSrtStatus(nextStatus)
     );
     ndiEngineRef.current = engine;
+
+    const omtEngine = new OmtOutputEngine(
+      getSourceCanvas,
+      (nextStatus) => setOmtStatus(nextStatus)
+    );
+    omtEngineRef.current = omtEngine;
+
     return () => {
       engine.dispose();
       ndiEngineRef.current = null;
+      omtEngine.dispose();
+      omtEngineRef.current = null;
     };
   }, []);
 
@@ -2083,6 +2764,189 @@ export default function App() {
     studioPreferences.srtLatencyMs,
     studioPreferences.srtBitrateKbps,
     studioPreferences.outputSize,
+    studioPreferences.masterFrameRate,
+  ]);
+
+  useEffect(() => {
+    const omtEngine = omtEngineRef.current;
+    if (!omtEngine) return;
+    const [rawW, rawH] = studioPreferences.outputSize.split('x').map((n) => parseInt(n, 10));
+    const width = Number.isFinite(rawW) && rawW > 0 ? rawW : 1920;
+    const height = Number.isFinite(rawH) && rawH > 0 ? rawH : 1080;
+    const fps = Math.max(24, Math.min(60, Math.round(parseFloat(studioPreferences.masterFrameRate) || 30)));
+    omtEngine.sync({
+      enabled: Boolean(studioPreferences.omtEnabled),
+      output1Enabled: studioPreferences.omtOutput1Enabled ?? true,
+      output2Enabled: studioPreferences.omtOutput2Enabled ?? false,
+      output1Source: studioPreferences.omtOutput1Source ?? 'Output',
+      output2Source: studioPreferences.omtOutput2Source ?? 'Preview',
+      output1Name: studioPreferences.omtOutput1Name || 'Switchboard - OMT 1 (PGM)',
+      output2Name: studioPreferences.omtOutput2Name || 'Switchboard - OMT 2 (PVW)',
+      discoveryPort: studioPreferences.omtDiscoveryPort ?? 6399,
+      streamPortBase: studioPreferences.omtStreamPortBase ?? 6400,
+      quality: studioPreferences.omtQuality ?? 'High',
+      alphaChannel: Boolean(studioPreferences.omtAlphaChannel),
+      audioFormat: studioPreferences.omtAudioFormat ?? 'float32',
+      fps,
+      width,
+      height,
+    });
+  }, [
+    studioPreferences.omtEnabled,
+    studioPreferences.omtOutput1Enabled,
+    studioPreferences.omtOutput2Enabled,
+    studioPreferences.omtOutput1Source,
+    studioPreferences.omtOutput2Source,
+    studioPreferences.omtOutput1Name,
+    studioPreferences.omtOutput2Name,
+    studioPreferences.omtDiscoveryPort,
+    studioPreferences.omtStreamPortBase,
+    studioPreferences.omtQuality,
+    studioPreferences.omtAlphaChannel,
+    studioPreferences.omtAudioFormat,
+    studioPreferences.outputSize,
+    studioPreferences.masterFrameRate,
+  ]);
+
+  // Native Electron OMT receivers: WebGL/Canvas2D video upload + Program-gated AudioWorklet playback
+  useEffect(() => {
+    const unsubStatus = omtClient.onStatus((ev) => {
+      if (ev.type === 'status' && ev.id) {
+        setInputs((prev) =>
+          prev.map((inp) => {
+            if (inp.id !== ev.id || inp.type !== 'omt') return inp;
+            const nextState =
+              ev.state === 'connected' ||
+              ev.state === 'connecting' ||
+              ev.state === 'reconnecting' ||
+              ev.state === 'error' ||
+              ev.state === 'idle'
+                ? ev.state
+                : inp.omtStatus;
+            return {
+              ...inp,
+              omtStatus: nextState,
+              ...(typeof ev.fps === 'number' ? { omtFps: ev.fps } : {}),
+              ...(typeof ev.droppedFrames === 'number'
+                ? { omtDroppedFrames: ev.droppedFrames }
+                : {}),
+              ...(typeof ev.error === 'string'
+                ? { omtError: ev.error }
+                : ev.state === 'connected'
+                ? { omtError: undefined }
+                : {}),
+            };
+          })
+        );
+      }
+    });
+    return () => {
+      unsubStatus();
+    };
+  }, []);
+
+  useEffect(() => {
+    const activeOmtInputs = inputs.filter((i) => i.type === 'omt' && i.omtSourceAddress);
+    const activeIds = new Set(activeOmtInputs.map((i) => i.id));
+
+    // Clean up removed OMT inputs
+    for (const id of Array.from(omtRenderersRef.current.keys())) {
+      if (!activeIds.has(id)) {
+        omtFrameUnsubRef.current.get(id)?.();
+        omtFrameUnsubRef.current.delete(id);
+        omtAudioUnsubRef.current.get(id)?.();
+        omtAudioUnsubRef.current.delete(id);
+        omtRenderersRef.current.get(id)?.dispose();
+        omtRenderersRef.current.delete(id);
+        registryRef.current.omtCanvases?.delete(id);
+        omtAudioPlayersRef.current.get(id)?.dispose();
+        omtAudioPlayersRef.current.delete(id);
+        void omtClient.disconnect(id);
+      }
+    }
+
+    // Start receivers for newly added OMT inputs & keep audio gated to Program
+    for (const inp of activeOmtInputs) {
+      let renderer = omtRenderersRef.current.get(inp.id);
+      if (!renderer) {
+        renderer = new OmtWebglRenderer();
+        omtRenderersRef.current.set(inp.id, renderer);
+        registryRef.current.omtCanvases?.set(inp.id, renderer.canvas);
+
+        const audioPlayer = new OmtAudioWorkletPlayer();
+        omtAudioPlayersRef.current.set(inp.id, audioPlayer);
+        void audioPlayer.ensureReady();
+
+        const unsubVideo = omtClient.onVideoFrame(inp.id, (frame) => {
+          renderer?.renderBgraFrame(frame.width, frame.height, frame.stride, frame.buffer);
+        });
+        const unsubAudio = omtClient.onAudioFrame(inp.id, (frame) => {
+          audioPlayer.pushPlanarFloat32(frame.buffer, frame.channels, frame.samplesPerChannel);
+        });
+        omtFrameUnsubRef.current.set(inp.id, unsubVideo);
+        omtAudioUnsubRef.current.set(inp.id, unsubAudio);
+
+        void omtClient.connect(inp.id, inp.omtSourceAddress!, inp.omtDiscoveryServer);
+      }
+
+      const audioPlayer = omtAudioPlayersRef.current.get(inp.id);
+      if (audioPlayer) {
+        const isOnProgram =
+          programId === inp.id || overlays.some((o) => o.active && o.inputId === inp.id);
+        audioPlayer.setMuted(!isOnProgram || Boolean(inp.audio.muted));
+        audioPlayer.setVolume(inp.audio.volume);
+      }
+    }
+  }, [inputs, programId, overlays]);
+
+  // Publish Program output as a named native OMT sender when running in Desktop Electron with libomt
+  useEffect(() => {
+    if (!studioPreferences.omtEnabled || !omtClient.isNativeAvailable()) return;
+    if (studioPreferences.omtOutput1Enabled === false) return;
+
+    const senderId = 'omt-out-pgm';
+    const senderName = studioPreferences.omtOutput1Name || 'Switchboard - OMT 1 (PGM)';
+    const fps = Math.max(24, Math.min(60, Math.round(parseFloat(studioPreferences.masterFrameRate) || 30)));
+    let active = true;
+    const captureCanvas = document.createElement('canvas');
+    const captureCtx = captureCanvas.getContext('2d', { willReadFrequently: true });
+    let timer: number | null = null;
+
+    void omtClient.startOutput(senderId, senderName, 0).then((ok) => {
+      if (!ok || !active || !captureCtx) return;
+      const sendTick = () => {
+        if (!active) return;
+        const src = programCanvasRef.current;
+        if (src && src.width > 0 && src.height > 0) {
+          const outW = Math.min(1280, src.width);
+          const outH = Math.round((outW * src.height) / Math.max(1, src.width));
+          if (captureCanvas.width !== outW || captureCanvas.height !== outH) {
+            captureCanvas.width = outW;
+            captureCanvas.height = outH;
+          }
+          captureCtx.drawImage(src, 0, 0, outW, outH);
+          const img = captureCtx.getImageData(0, 0, outW, outH);
+          // Convert RGBA -> BGRA for native libomt sender
+          const d = img.data;
+          for (let i = 0; i < d.length; i += 4) {
+            const tmp = d[i];
+            d[i] = d[i + 2];
+            d[i + 2] = tmp;
+          }
+          omtClient.sendOutputFrame(senderId, outW, outH, img.data.buffer.slice(0), fps);
+        }
+      };
+      timer = window.setInterval(sendTick, Math.round(1000 / Math.min(30, fps)));
+    });
+
+    return () => {
+      active = false;
+      if (timer !== null) window.clearInterval(timer);
+    };
+  }, [
+    studioPreferences.omtEnabled,
+    studioPreferences.omtOutput1Enabled,
+    studioPreferences.omtOutput1Name,
     studioPreferences.masterFrameRate,
   ]);
 
@@ -2422,24 +3286,75 @@ export default function App() {
     }
   }, [teleprompterWindow.open, teleprompterWindow.minimized]);
 
+  const openVideoCallsWindow = useCallback(() => {
+    setVideoCallsWindow({ open: true, minimized: false });
+    setFocusedFloatingWindow('videocalls');
+  }, []);
+
+  const openTitleDesignerWindow = useCallback(() => {
+    setTitleDesignerWindow({ open: true, minimized: false });
+    setFocusedFloatingWindow('title');
+  }, []);
+
+  const toggleTitleDesignerWindow = useCallback(() => {
+    if (titleDesignerWindow.open && !titleDesignerWindow.minimized) {
+      setTitleDesignerWindow({ open: false, minimized: false });
+    } else {
+      setTitleDesignerWindow({ open: true, minimized: false });
+      setFocusedFloatingWindow('title');
+    }
+  }, [titleDesignerWindow.open, titleDesignerWindow.minimized]);
+
   useEffect(() => {
     let active = true;
+    let timerId: number | null = null;
+    let backoffMs = 30000;
+    let lastFetchTs = 0;
+
+    const scheduleNext = (delayMs: number) => {
+      if (!active) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        void sampleSystemStats();
+      }, delayMs);
+    };
+
     const sampleSystemStats = async () => {
+      if (!active) return;
+      if (document.hidden) {
+        scheduleNext(30000);
+        return;
+      }
+
+      lastFetchTs = Date.now();
       let cpuPercent: number | null = null;
       let memPercent: number | null = null;
+      let nextDelay = 30000;
 
       try {
         const res = await fetch('/api/health');
         if (res.ok) {
+          backoffMs = 30000;
           const data = (await res.json()) as {
             cpuPercent?: unknown;
             memPercent?: unknown;
           };
           if (typeof data.cpuPercent === 'number') cpuPercent = data.cpuPercent;
           if (typeof data.memPercent === 'number') memPercent = data.memPercent;
+        } else if (res.status === 429) {
+          const retryAfterSec = Number(res.headers.get('Retry-After'));
+          backoffMs = Math.min(120000, backoffMs * 2);
+          nextDelay =
+            Number.isFinite(retryAfterSec) && retryAfterSec > 0
+              ? Math.min(120000, Math.round(retryAfterSec * 1000))
+              : backoffMs;
+        } else {
+          backoffMs = Math.min(120000, Math.round(backoffMs * 1.5));
+          nextDelay = backoffMs;
         }
       } catch {
-        // Fallback to browser metrics below
+        backoffMs = Math.min(120000, Math.round(backoffMs * 1.5));
+        nextDelay = backoffMs;
       }
 
       if (memPercent === null) {
@@ -2462,13 +3377,22 @@ export default function App() {
         gpuPercent: tracker.gpuPercent,
         fps: tracker.fps,
       }));
+      scheduleNext(nextDelay);
     };
 
-    void sampleSystemStats();
-    const timer = window.setInterval(sampleSystemStats, 2000);
+    const handleVisibility = () => {
+      if (!document.hidden && active && Date.now() - lastFetchTs >= 15000) {
+        scheduleNext(3000);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    // Delay first health check so initial load stays lightweight
+    scheduleNext(10000);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (timerId !== null) window.clearTimeout(timerId);
     };
   }, []);
 
@@ -2898,7 +3822,8 @@ export default function App() {
                 pgmCanvas.width,
                 pgmCanvas.height,
                 s.bibleState,
-                bibleOpacityRef.current
+                bibleOpacityRef.current,
+                timeMs
               );
             }
 
@@ -3003,7 +3928,8 @@ export default function App() {
                 vw,
                 vh,
                 s.bibleState,
-                bibleOpacityRef.current
+                bibleOpacityRef.current,
+                timeMs
               );
             }
             if (songsOpacityRef.current > 0.01 && s.songsState.lines.length > 0) {
@@ -3582,15 +4508,36 @@ export default function App() {
 
   const handleAssignAndToggleOverlay = useCallback((inputId: string, ch: OverlayChannelNumber) => {
     audioEngine.ensureContext();
+    let turningOn = true;
     setOverlays((prev) =>
       prev.map((o) => {
         if (o.channel !== ch) return o;
         if (o.inputId === inputId) {
-          return { ...o, active: !o.active };
+          turningOn = !o.active;
+          return { ...o, active: turningOn };
         }
+        turningOn = true;
         return { ...o, inputId, active: true };
       })
     );
+    // Trigger GT Title entrance animation whenever a GT Title overlay goes live
+    if (turningOn) {
+      const now = performance.now();
+      setInputs((prev) =>
+        prev.map((inp) =>
+          inp.id === inputId && inp.type === 'title' && inp.titleConfig?.gtMode
+            ? {
+                ...inp,
+                titleConfig: {
+                  ...inp.titleConfig,
+                  gtAnimationState: 'in',
+                  gtAnimationTriggerMs: now,
+                },
+              }
+            : inp
+        )
+      );
+    }
   }, []);
 
   const handleUpdateOverlay = useCallback(
@@ -3929,7 +4876,9 @@ export default function App() {
       mainStreamCtrlsRef.current.forEach((c) => ctrls.push(c));
       mainStreamCtrlsRef.current.clear();
       await Promise.allSettled(ctrls.map((c) => c.stop()));
+      clearAllSlotErrorResets();
       setSlotStreamStates({});
+      setSlotStreamHealth({});
       setIsStreaming(false);
       setMainStreamState('idle');
       setMainStreamMessage('Stream ended');
@@ -3955,6 +4904,7 @@ export default function App() {
     );
     const initialStates: Record<string, StreamConnectionState> = {};
     targetSlots.forEach((s) => {
+      cancelSlotErrorReset(s.id);
       initialStates[s.id] = 'connecting';
     });
     setSlotStreamStates(initialStates);
@@ -3971,9 +4921,30 @@ export default function App() {
           streamKey: slot.streamKey,
           fps: slot.fps,
           bitrateKbps: slot.bitrateKbps,
+          onHealth: (health) => {
+            setSlotStreamHealth((prev) =>
+              prev[slot.id] === health ? prev : { ...prev, [slot.id]: health }
+            );
+          },
           onStatus: (state, message) => {
+            if (state === 'error') {
+              setSlotStreamHealth((prev) => ({ ...prev, [slot.id]: 'error' }));
+              scheduleSlotErrorReset(slot.id);
+            } else if (state === 'idle') {
+              cancelSlotErrorReset(slot.id);
+              setSlotStreamHealth((prev) => {
+                const next = { ...prev };
+                delete next[slot.id];
+                return next;
+              });
+            }
             setSlotStreamStates((prev) => {
-              const next = { ...prev, [slot.id]: state };
+              const next = { ...prev };
+              if (state === 'idle') {
+                delete next[slot.id];
+              } else {
+                next[slot.id] = state;
+              }
               const liveRemaining = Object.values(next).filter((st) => st === 'live').length;
               if (state === 'error') {
                 mainStreamCtrlsRef.current.delete(slot.id);
@@ -3995,8 +4966,10 @@ export default function App() {
             });
           },
         });
+        cancelSlotErrorReset(slot.id);
         mainStreamCtrlsRef.current.set(slot.id, ctrl);
         setSlotStreamStates((prev) => ({ ...prev, [slot.id]: 'live' }));
+        setSlotStreamHealth((prev) => ({ ...prev, [slot.id]: 'strong' }));
         return { slot, ctrl };
       })
     );
@@ -4031,9 +5004,11 @@ export default function App() {
           : 'Unable to start live stream.';
       mainStreamCtrlRef.current = null;
       mainStreamCtrlsRef.current.clear();
+      clearAllSlotErrorResets();
       setSlotStreamStates({});
+      setSlotStreamHealth({});
       setIsStreaming(false);
-      setMainStreamState('error');
+      setMainStreamState('idle');
       setMainStreamMessage(firstErr);
       showToast(firstErr);
     }
@@ -4046,7 +5021,234 @@ export default function App() {
     studioPreferences.alertOnStreamDrop,
     triggerAlertToast,
     showToast,
+    cancelSlotErrorReset,
+    clearAllSlotErrorResets,
+    scheduleSlotErrorReset,
   ]);
+
+  const handleToggleStreamSlotEnabled = useCallback((slotId: string) => {
+    setStreamSlots((prev) => {
+      const next = prev.map((s) => (s.id === slotId ? { ...s, enabled: !s.enabled } : s));
+      try {
+        localStorage.setItem(STREAM_SLOTS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const handleStopAllStreams = useCallback(async () => {
+    const ctrls: BroadcastStreamController[] = [];
+    if (mainStreamCtrlRef.current) {
+      ctrls.push(mainStreamCtrlRef.current);
+      mainStreamCtrlRef.current = null;
+    }
+    mainStreamCtrlsRef.current.forEach((c) => ctrls.push(c));
+    mainStreamCtrlsRef.current.clear();
+    await Promise.allSettled(ctrls.map((c) => c.stop()));
+    clearAllSlotErrorResets();
+    setSlotStreamStates({});
+    setSlotStreamHealth({});
+    setIsStreaming(false);
+    setMainStreamState('idle');
+    setMainStreamMessage('All streams ended');
+    if (ctrls.length > 0) {
+      showToast(
+        ctrls.length > 1
+          ? `Stopped all ${ctrls.length} live streams`
+          : `Stream ended (${streamConfig.destinationName})`
+      );
+    }
+  }, [streamConfig.destinationName, showToast, clearAllSlotErrorResets]);
+
+  const handleStartSelectedStreamSlots = useCallback(
+    async (slotIds: string[]) => {
+      audioEngine.ensureContext();
+      const canvas = programCanvasRef.current;
+      if (!canvas) return;
+
+      const targets = streamSlots.filter(
+        (s) =>
+          slotIds.includes(s.id) &&
+          !mainStreamCtrlsRef.current.has(s.id) &&
+          slotStreamStates[s.id] !== 'connecting'
+      );
+      if (targets.length === 0) return;
+
+      setMainStreamState((prev) => (prev === 'live' ? 'live' : 'connecting'));
+      setSlotStreamStates((prev) => {
+        const next = { ...prev };
+        targets.forEach((s) => {
+          cancelSlotErrorReset(s.id);
+          next[s.id] = 'connecting';
+        });
+        return next;
+      });
+
+      const audioStream = audioEngine.getRecordingAudioStream();
+      const results = await Promise.allSettled(
+        targets.map(async (slot) => {
+          const ctrl = await startBroadcastStream({
+            canvas,
+            audioStream,
+            rtmpUrl: slot.rtmpUrl,
+            whipUrl: slot.whipUrl,
+            transportMode: slot.transportMode,
+            streamKey: slot.streamKey,
+            fps: slot.fps,
+            bitrateKbps: slot.bitrateKbps,
+            onHealth: (health) => {
+              setSlotStreamHealth((prev) =>
+                prev[slot.id] === health ? prev : { ...prev, [slot.id]: health }
+              );
+            },
+            onStatus: (state, message) => {
+              if (state === 'error') {
+                setSlotStreamHealth((prev) => ({ ...prev, [slot.id]: 'error' }));
+                scheduleSlotErrorReset(slot.id);
+              } else if (state === 'idle') {
+                cancelSlotErrorReset(slot.id);
+                setSlotStreamHealth((prev) => {
+                  const next = { ...prev };
+                  delete next[slot.id];
+                  return next;
+                });
+              }
+              setSlotStreamStates((prev) => {
+                const next = { ...prev };
+                if (state === 'idle') {
+                  delete next[slot.id];
+                } else {
+                  next[slot.id] = state;
+                }
+                const liveRemaining = Object.values(next).filter((st) => st === 'live').length;
+                if (state === 'error') {
+                  mainStreamCtrlsRef.current.delete(slot.id);
+                  if (studioPreferences.alertsEnabled && studioPreferences.alertOnStreamDrop) {
+                    triggerAlertToast(
+                      `stream-drop-${slot.id}`,
+                      `Alert: Stream dropped on ${slot.destinationName}`
+                    );
+                  }
+                } else if (state === 'idle') {
+                  mainStreamCtrlsRef.current.delete(slot.id);
+                }
+                if (liveRemaining === 0 && state !== 'connecting' && state !== 'live') {
+                  setIsStreaming(false);
+                  setMainStreamState(state);
+                  setMainStreamMessage(message);
+                }
+                return next;
+              });
+            },
+          });
+          cancelSlotErrorReset(slot.id);
+          mainStreamCtrlsRef.current.set(slot.id, ctrl);
+          setSlotStreamStates((prev) => ({ ...prev, [slot.id]: 'live' }));
+          setSlotStreamHealth((prev) => ({ ...prev, [slot.id]: 'strong' }));
+          return { slot, ctrl };
+        })
+      );
+
+      const succeeded = results.filter(
+        (
+          r
+        ): r is PromiseFulfilledResult<{ slot: StreamSlotConfig; ctrl: BroadcastStreamController }> =>
+          r.status === 'fulfilled'
+      );
+      const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+
+      if (succeeded.length > 0) {
+        if (!mainStreamCtrlRef.current) {
+          mainStreamCtrlRef.current = succeeded[0].value.ctrl;
+        }
+        setIsStreaming(true);
+        setMainStreamState('live');
+        const totalLive = mainStreamCtrlsRef.current.size;
+        const names = succeeded.map((s) => s.value.slot.destinationName).join(' + ');
+        setMainStreamMessage(
+          totalLive > 1 ? `Live on ${totalLive} channels` : `Live -> ${names}`
+        );
+        showToast(
+          succeeded.length > 1
+            ? `Started ${succeeded.length} streams: ${names}`
+            : `Stream live -> ${names}`
+        );
+      }
+      if (failed.length > 0) {
+        const firstErr =
+          failed[0]?.reason instanceof Error
+            ? failed[0].reason.message
+            : 'Unable to start stream channel.';
+        if (mainStreamCtrlsRef.current.size === 0) {
+          setIsStreaming(false);
+          setMainStreamState('error');
+          setMainStreamMessage(firstErr);
+        }
+        setSlotStreamStates((prev) => {
+          const next = { ...prev };
+          targets.forEach((t, idx) => {
+            if (results[idx]?.status === 'rejected') {
+              next[t.id] = 'error';
+              scheduleSlotErrorReset(t.id);
+            }
+          });
+          return next;
+        });
+        showToast(firstErr);
+      }
+    },
+    [
+      streamSlots,
+      slotStreamStates,
+      studioPreferences.alertsEnabled,
+      studioPreferences.alertOnStreamDrop,
+      triggerAlertToast,
+      showToast,
+      cancelSlotErrorReset,
+      scheduleSlotErrorReset,
+    ]
+  );
+
+  const handleToggleSingleStreamSlot = useCallback(
+    async (slotId: string) => {
+      const existing = mainStreamCtrlsRef.current.get(slotId);
+      const isActive = Boolean(existing) || slotStreamStates[slotId] === 'connecting';
+      if (isActive) {
+        if (existing) {
+          mainStreamCtrlsRef.current.delete(slotId);
+          if (mainStreamCtrlRef.current === existing) {
+            const firstRemaining = mainStreamCtrlsRef.current.values().next().value ?? null;
+            mainStreamCtrlRef.current = firstRemaining;
+          }
+          await existing.stop().catch(() => {});
+        }
+        setSlotStreamHealth((prev) => {
+          const next = { ...prev };
+          delete next[slotId];
+          return next;
+        });
+        setSlotStreamStates((prev) => {
+          const next = { ...prev };
+          delete next[slotId];
+          const liveRemaining = Object.values(next).filter((st) => st === 'live').length;
+          const connectingRemaining = Object.values(next).filter((st) => st === 'connecting').length;
+          if (liveRemaining === 0 && connectingRemaining === 0) {
+            setIsStreaming(false);
+            setMainStreamState('idle');
+            setMainStreamMessage('Stream ended');
+          }
+          return next;
+        });
+        const found = streamSlots.find((s) => s.id === slotId);
+        showToast(`Stopped stream: ${found?.destinationName || slotId}`);
+        return;
+      }
+      await handleStartSelectedStreamSlots([slotId]);
+    },
+    [slotStreamStates, streamSlots, handleStartSelectedStreamSlots, showToast]
+  );
 
   // Aitum Vertical Handlers (TikTok / Instagram / Shorts 9:16)
   const handleToggleVerticalStreaming = useCallback(async () => {
@@ -4753,6 +5955,15 @@ export default function App() {
       delaySourceId?: string;
       delaySeconds?: number;
       callLabel?: string;
+      callRoomId?: string;
+      callMode?: 'host' | 'remote';
+      callRemoteUrl?: string;
+      callPasswordEnabled?: boolean;
+      callPassword?: string;
+      callReturnFeed?: boolean;
+      omtSourceAddress?: string;
+      omtSourceName?: string;
+      omtDiscoveryServer?: string;
       inputNumber?: number;
     }
   ) => {
@@ -4764,12 +5975,39 @@ export default function App() {
         : type === 'multiview'
         ? 'virtual'
         : type === 'ndi_sim' ||
+          type === 'omt' ||
           type === 'stream' ||
           type === 'videocall' ||
           type === 'zoom' ||
           type === 'delay'
         ? 'cameras'
         : 'media';
+
+    const isRemoteCall = type === 'videocall' && options?.callMode === 'remote';
+    const resolvedCallRoomId =
+      type === 'videocall'
+        ? isRemoteCall
+          ? options?.callRoomId || parseCallTargetUrl(options?.callRemoteUrl || '')?.roomId || ''
+          : options?.callRoomId || generateCallRoomId()
+        : undefined;
+    const resolvedCallPassEnabled =
+      type === 'videocall' && !isRemoteCall && Boolean(options?.callPasswordEnabled && options?.callPassword?.trim());
+    const resolvedCallPassword =
+      type === 'videocall'
+        ? isRemoteCall
+          ? (
+              options?.callPassword?.trim() ||
+              parseCallTargetUrl(options?.callRemoteUrl || '')?.password ||
+              ''
+            ).slice(0, 64)
+          : resolvedCallPassEnabled
+          ? options!.callPassword!.trim().slice(0, 64)
+          : ''
+        : '';
+
+    if (type === 'videocall' && !isRemoteCall && resolvedCallRoomId && resolvedCallPassEnabled) {
+      syncCallPasswordOnServer(resolvedCallRoomId, resolvedCallPassword);
+    }
 
     const newInp: BroadcastInput = {
       id,
@@ -4791,6 +6029,30 @@ export default function App() {
         ? { delaySeconds: options.delaySeconds }
         : {}),
       ...(options?.callLabel ? { callLabel: options.callLabel } : {}),
+      ...(type === 'videocall'
+        ? {
+            callMode: isRemoteCall ? ('remote' as const) : ('host' as const),
+            callRoomId: resolvedCallRoomId,
+            ...(isRemoteCall && options?.callRemoteUrl
+              ? { callRemoteUrl: options.callRemoteUrl.trim() }
+              : {}),
+            callState: isRemoteCall ? ('connecting' as const) : ('waiting' as const),
+            callReturnFeed: options?.callReturnFeed !== false,
+            callPasswordEnabled: isRemoteCall ? Boolean(resolvedCallPassword) : resolvedCallPassEnabled,
+            callPassword: resolvedCallPassword,
+          }
+        : {}),
+      ...(type === 'omt'
+        ? {
+            omtSourceAddress: options?.omtSourceAddress || '',
+            omtSourceName: options?.omtSourceName || options?.name || 'OMT Feed',
+            omtDiscoveryServer: options?.omtDiscoveryServer,
+            omtStatus: 'connecting' as const,
+            omtFps: 0,
+            omtDroppedFrames: 0,
+            hasAudio: true,
+          }
+        : {}),
       ...(type === 'telestrator'
         ? { telestratorStrokes: telestratorStrokesRef.current }
         : {}),
@@ -4834,6 +6096,29 @@ export default function App() {
     addOrFillBlankInput(newInp);
     if (type === 'multiview') setDockTab('layers');
     if (type === 'title') setDockTab('overlays');
+    if (type === 'videocall' && newInp.callRoomId) {
+      setSelectedInputId(newInp.id);
+      setDockTab('color');
+      setDockOpen(true);
+      if (newInp.callMode === 'remote') {
+        showToast(`Connecting to remote Switchboard call: ${newInp.name}`);
+        return;
+      }
+      const url = buildCallInviteUrl(
+        newInp.callRoomId,
+        newInp.callPasswordEnabled ? newInp.callPassword : null
+      );
+      navigator.clipboard?.writeText(url).then(
+        () =>
+          showToast(
+            newInp.callPasswordEnabled
+              ? `${newInp.name} ready — invite link with password copied`
+              : `${newInp.name} ready — invite link copied`
+          ),
+        () => showToast(`${newInp.name} ready — invite link: ${url}`)
+      );
+      return;
+    }
     showToast(`Added ${newInp.name}`);
   };
 
@@ -5142,11 +6427,26 @@ export default function App() {
       aud.pause();
       audiosRef.current.delete(id);
     }
+    const callSess = callSessionsRef.current.get(id);
+    if (callSess) {
+      callSess.destroy();
+      callSessionsRef.current.delete(id);
+    }
     const vid = reg.videos.get(id);
     if (vid) {
       vid.pause();
       reg.videos.delete(id);
     }
+    omtFrameUnsubRef.current.get(id)?.();
+    omtFrameUnsubRef.current.delete(id);
+    omtAudioUnsubRef.current.get(id)?.();
+    omtAudioUnsubRef.current.delete(id);
+    omtRenderersRef.current.get(id)?.dispose();
+    omtRenderersRef.current.delete(id);
+    reg.omtCanvases?.delete(id);
+    omtAudioPlayersRef.current.get(id)?.dispose();
+    omtAudioPlayersRef.current.delete(id);
+    void omtClient.disconnect(id);
     detachVideoAltAudio(id);
     detachVideoSubOverlay(id);
     nativeSubCleanupRef.current.get(id)?.();
@@ -5281,6 +6581,9 @@ export default function App() {
 
   const handleRemoveInput = (id: string) => {
     const removed = inputs.find((i) => i.id === id);
+    if (removed?.type === 'videocall' && removed.callMode !== 'remote' && removed.callRoomId) {
+      revokeCallRoomOnServer(removed.callRoomId);
+    }
     cleanupInputMedia(id);
 
     const remaining = inputs.filter((i) => i.id !== id);
@@ -6414,30 +7717,65 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!studioPreferences.webControllerEnabled) {
+      if (remoteWsRef.current) {
+        remoteWsRef.current.close();
+        remoteWsRef.current = null;
+      }
+      setRemoteClientsCount(0);
+      return;
+    }
+
     let closedByCleanup = false;
     let reconnectTimer: number | null = null;
+    let reconnectAttempts = 0;
+    const MAX_CONSECUTIVE_FAILS = 4;
+
+    const scheduleReconnect = () => {
+      if (closedByCleanup || reconnectAttempts >= MAX_CONSECUTIVE_FAILS) return;
+      const delay = Math.min(60000, 5000 * Math.pow(2, Math.min(4, reconnectAttempts)));
+      reconnectAttempts += 1;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      reconnectTimer = window.setTimeout(connectStudioRemoteBridge, delay);
+    };
 
     const connectStudioRemoteBridge = () => {
+      if (closedByCleanup) return;
+      if (document.hidden) {
+        reconnectTimer = window.setTimeout(connectStudioRemoteBridge, 10000);
+        return;
+      }
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/remote?role=studio`);
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(`${protocol}//${window.location.host}/ws/remote?role=studio`);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
       remoteWsRef.current = ws;
 
       ws.onopen = () => {
+        reconnectAttempts = 0;
         const cfg = latestRemotePrefsRef.current;
-        ws.send(
-          JSON.stringify({
-            type: 'config',
-            enabled: cfg.enabled,
-            readOnly: cfg.readOnly,
-            passcode: cfg.passcode,
-          })
-        );
-        ws.send(
-          JSON.stringify({
-            type: 'snapshot',
-            snapshot: latestRemoteSnapshotRef.current,
-          })
-        );
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'config',
+              enabled: cfg.enabled,
+              readOnly: cfg.readOnly,
+              passcode: cfg.passcode,
+            })
+          );
+          ws.send(
+            JSON.stringify({
+              type: 'snapshot',
+              snapshot: latestRemoteSnapshotRef.current,
+            })
+          );
+        } catch {
+          // ignore send errors on closed/blocked socket
+        }
       };
 
       ws.onmessage = (event) => {
@@ -6500,19 +7838,26 @@ export default function App() {
 
       ws.onclose = () => {
         if (remoteWsRef.current === ws) remoteWsRef.current = null;
-        if (!closedByCleanup) {
-          reconnectTimer = window.setTimeout(connectStudioRemoteBridge, 3000);
-        }
+        scheduleReconnect();
       };
     };
+
+    const handleVisibility = () => {
+      if (!document.hidden && !closedByCleanup && !remoteWsRef.current && reconnectAttempts >= MAX_CONSECUTIVE_FAILS) {
+        reconnectAttempts = 0;
+        connectStudioRemoteBridge();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     connectStudioRemoteBridge();
     return () => {
       closedByCleanup = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       remoteWsRef.current?.close();
     };
-  }, []);
+  }, [studioPreferences.webControllerEnabled]);
 
   useEffect(() => {
     const ws = remoteWsRef.current;
@@ -6755,11 +8100,36 @@ export default function App() {
   useEffect(() => {
     let closedByCleanup = false;
     let reconnectTimer: number | null = null;
+    let reconnectAttempts = 0;
+    const MAX_CONSECUTIVE_FAILS = 4;
+
+    const scheduleReconnect = () => {
+      if (closedByCleanup || reconnectAttempts >= MAX_CONSECUTIVE_FAILS) return;
+      const delay = Math.min(60000, 5000 * Math.pow(2, Math.min(4, reconnectAttempts)));
+      reconnectAttempts += 1;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      reconnectTimer = window.setTimeout(connectTelestratorStudio, delay);
+    };
 
     const connectTelestratorStudio = () => {
+      if (closedByCleanup) return;
+      if (document.hidden) {
+        reconnectTimer = window.setTimeout(connectTelestratorStudio, 10000);
+        return;
+      }
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/telestrator?role=studio`);
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(`${protocol}//${window.location.host}/ws/telestrator?role=studio`);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
       telestratorWsRef.current = ws;
+
+      ws.onopen = () => {
+        reconnectAttempts = 0;
+      };
 
       ws.onmessage = (event) => {
         try {
@@ -6796,15 +8166,23 @@ export default function App() {
 
       ws.onclose = () => {
         if (telestratorWsRef.current === ws) telestratorWsRef.current = null;
-        if (!closedByCleanup) {
-          reconnectTimer = window.setTimeout(connectTelestratorStudio, 2500);
-        }
+        scheduleReconnect();
       };
     };
 
-    connectTelestratorStudio();
+    const handleVisibility = () => {
+      if (!document.hidden && !closedByCleanup && !telestratorWsRef.current && reconnectAttempts >= MAX_CONSECUTIVE_FAILS) {
+        reconnectAttempts = 0;
+        connectTelestratorStudio();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    // Delay initial socket upgrade slightly so page boot stays lightweight
+    reconnectTimer = window.setTimeout(connectTelestratorStudio, 1500);
     return () => {
       closedByCleanup = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       telestratorWsRef.current?.close();
       telestratorWsRef.current = null;
@@ -6857,8 +8235,7 @@ export default function App() {
   // Global Broadcast Hotkeys (paused automatically whenever a modal or editable field is active)
   const anyModalOpen =
     addModalOpen ||
-    replayModalOpen ||
-    titleDesignerOpen ||
+    (titleDesignerWindow.open && !titleDesignerWindow.minimized && focusedFloatingWindow === 'title') ||
     settingsModal.open ||
     verticalSettingsOpen ||
     streamSettingsOpen ||
@@ -6976,11 +8353,52 @@ export default function App() {
 
   const handleIntroComplete = useCallback(() => {
     setShowIntro(false);
+    try {
+      if (!localStorage.getItem(PRODUCTION_SETUP_DONE_KEY)) {
+        setProductionSetupModal({ open: true, isFirstRun: true });
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
+
+  const handleConfirmProductionSetup = useCallback(
+    (selection: {
+      outputSize: StudioPreferences['outputSize'];
+      masterFrameRate: StudioPreferences['masterFrameRate'];
+      outputAspectRatio: StudioPreferences['outputAspectRatio'];
+    }) => {
+      setStudioPreferences((prev) => ({
+        ...prev,
+        outputSize: selection.outputSize,
+        masterFrameRate: selection.masterFrameRate,
+        outputAspectRatio: selection.outputAspectRatio,
+      }));
+      try {
+        localStorage.setItem(PRODUCTION_SETUP_DONE_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+      setProductionSetupModal({ open: false, isFirstRun: false });
+      showToast(
+        `Production set to ${formatResolutionDisplay(selection.outputSize)} · ${getFrameRateLabel(selection.masterFrameRate)}`
+      );
+    },
+    [showToast]
+  );
 
   return (
     <div className="w-screen h-screen overflow-hidden bg-studio-outer flex flex-col">
       {showIntro && <IntroSplash onComplete={handleIntroComplete} />}
+      <ProductionSetupModal
+        open={productionSetupModal.open}
+        isFirstRun={productionSetupModal.isFirstRun}
+        currentResolution={studioPreferences.outputSize}
+        currentFrameRate={studioPreferences.masterFrameRate}
+        currentAspectRatio={studioPreferences.outputAspectRatio}
+        onConfirm={handleConfirmProductionSetup}
+        onClose={() => setProductionSetupModal({ open: false, isFirstRun: false })}
+      />
       <div className="w-full h-full flex flex-col overflow-hidden bg-studio-bg bg-[radial-gradient(ellipse_at_top,_var(--t-glow),_transparent_52%),radial-gradient(ellipse_at_bottom_right,_var(--t-glow-2),_transparent_62%)] text-studio-fg">
       {/* TOP BAR: Wordmark — Studio Nav — Settings */}
       <header className="shrink-0 flex items-center justify-between gap-4 px-3 py-1.5 bg-studio-card/90 backdrop-blur-xl border-b border-studio-border/85 shadow-[inset_0_-1px_0_var(--t-glow),0_4px_20px_rgba(0,0,0,0.55)] sticky top-0 z-30">
@@ -7005,62 +8423,69 @@ export default function App() {
           </span>
         </a>
 
-        <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-zinc-300">
+        <nav className="hidden md:flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsWindowMinimized(false);
+              setFocusedFloatingWindow('settings');
+              setSettingsModal({ open: true, tab: 'options' });
+            }}
+            title="Open Presets & Show Files"
+            className="px-2.5 py-1 rounded-md border bg-zinc-950/80 hover:bg-studio-sec/75 text-zinc-200 hover:text-white border-white/12 hover:border-studio-pri/50 transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1.5"
+          >
+            <Bookmark className="w-3.5 h-3.5 text-studio-pri-hi" />
+            <span>Presets</span>
+          </button>
           <button
             type="button"
             onClick={toggleTeleprompterWindow}
-            className={`hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+            title="Open Teleprompter Studio"
+            className={`px-2.5 py-1 rounded-md border transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
               teleprompterWindow.open && !teleprompterWindow.minimized
-                ? 'text-studio-pri-hi font-semibold'
-                : ''
+                ? 'bg-studio-sec/85 text-white border-studio-pri/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                : 'bg-zinc-950/80 hover:bg-studio-sec/75 text-zinc-200 hover:text-white border-white/12 hover:border-studio-pri/50'
             }`}
           >
-            <ScrollText className="w-3.5 h-3.5" />
+            <ScrollText className="w-3.5 h-3.5 text-studio-pri-hi" />
             <span>Teleprompter</span>
           </button>
           <button
             type="button"
-            onClick={() => setTitleDesignerOpen(true)}
-            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            onClick={toggleTitleDesignerWindow}
+            title="Open Title Studio"
+            className={`px-2.5 py-1 rounded-md border transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+              titleDesignerWindow.open && !titleDesignerWindow.minimized
+                ? 'bg-studio-sec/85 text-white border-studio-pri/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                : 'bg-zinc-950/80 hover:bg-studio-sec/75 text-zinc-200 hover:text-white border-white/12 hover:border-studio-pri/50'
+            }`}
           >
-            Title Designer
+            <Type className="w-3.5 h-3.5 text-studio-pri-hi" />
+            <span>Title Studio</span>
           </button>
           <button
             type="button"
             onClick={toggleRunSheetWindow}
-            className={`hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 ${
-              runSheetWindow.open && !runSheetWindow.minimized ? 'text-studio-pri-hi font-semibold' : ''
+            title="Open Service Run Sheet"
+            className={`px-2.5 py-1 rounded-md border transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+              runSheetWindow.open && !runSheetWindow.minimized
+                ? 'bg-studio-sec/85 text-white border-studio-pri/65 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+                : 'bg-zinc-950/80 hover:bg-studio-sec/75 text-zinc-200 hover:text-white border-white/12 hover:border-studio-pri/50'
             }`}
           >
-            Run Sheet
-          </button>
-          <button
-            type="button"
-            onClick={() => setStageMonitorOpen(true)}
-            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-          >
-            Stage Monitor
-          </button>
-          <button
-            type="button"
-            onClick={() => setReplayModalOpen(true)}
-            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-          >
-            Instant Replay
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsModal({ open: true, tab: 'options' })}
-            className="hover:text-studio-pri-hi hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-          >
-            Presets
+            <ListOrdered className="w-3.5 h-3.5 text-studio-pri-hi" />
+            <span>Run Sheet</span>
           </button>
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setSettingsModal({ open: true, tab: 'display' })}
+            onClick={() => {
+              setSettingsWindowMinimized(false);
+              setFocusedFloatingWindow('settings');
+              setSettingsModal({ open: true, tab: 'display' });
+            }}
             title="Open Main Studio Settings"
             className="px-3 py-1 text-xs font-semibold rounded-md border bg-studio-sec/80 hover:bg-studio-sec-hover/88 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_2px_10px_var(--t-glow-2)] transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1.5"
           >
@@ -7096,8 +8521,13 @@ export default function App() {
         recordingSeconds={recordingSeconds}
         isStreaming={isStreaming}
         streamSeconds={streamSeconds}
+        streamSlots={streamSlots}
+        slotStreamStates={slotStreamStates}
+        slotStreamHealth={slotStreamHealth}
         isExternalOpen={isExternalOpen}
         onFullscreenExternal={handleFullscreenExternal}
+        isStageMonitorOpen={stageMonitorOpen}
+        onOpenStageMonitor={() => setStageMonitorOpen(true)}
         masterLevels={masterLevels}
         isReplayActive={Boolean(activeReplay)}
         replaySpeed={activeReplay?.speed ?? 1}
@@ -7235,7 +8665,11 @@ export default function App() {
             const found = inputs.find((i) => i.id === inputId);
             showToast(`Stinger source assigned: ${found?.name || inputId}`);
           }}
-          onOpenAddModal={() => setAddModalOpen(true)}
+          onOpenAddModal={() => {
+            setAddInputWindowMinimized(false);
+            setFocusedFloatingWindow('addinput');
+            setAddModalOpen(true);
+          }}
           onRemoveInput={handleRemoveInput}
           onDuplicateInput={handleDuplicateInput}
           onRenameInput={handleRenameInput}
@@ -7252,11 +8686,11 @@ export default function App() {
           activeStreamSlotId={activeStreamSlotId}
           onSelectStreamSlot={(slotId) => {
             setActiveStreamSlotId(slotId);
-            const found = streamSlots.find((s) => s.id === slotId);
-            if (found) {
-              showToast(`Active stream selected: ${found.destinationName}`);
-            }
           }}
+          onToggleStreamSlotEnabled={handleToggleStreamSlotEnabled}
+          onToggleSingleStreamSlot={handleToggleSingleStreamSlot}
+          onStartSelectedStreamSlots={handleStartSelectedStreamSlots}
+          onStopAllStreams={handleStopAllStreams}
           onOpenStreamSettings={(slotId) => {
             if (slotId) setActiveStreamSlotId(slotId);
             setStreamSettingsOpen(true);
@@ -7281,7 +8715,11 @@ export default function App() {
           onUpdateNdiPrefs={(patch) =>
             setStudioPreferences((prev) => ({ ...prev, ...patch }))
           }
-          onOpenOutputsSettings={() => setSettingsModal({ open: true, tab: 'outputs' })}
+          onOpenOutputsSettings={() => {
+            setSettingsWindowMinimized(false);
+            setFocusedFloatingWindow('settings');
+            setSettingsModal({ open: true, tab: 'outputs' });
+          }}
           onToggleInputSubtitles={handleToggleInputSubtitles}
           onSelectVideoSubtitleTrack={handleSelectVideoSubtitleTrack}
           onSelectVideoAudioTrack={handleSelectVideoAudioTrack}
@@ -7306,8 +8744,13 @@ export default function App() {
           onToggleSongsLive={handleToggleSongsLive}
           systemPerformance={{
             ...perfState,
+            targetFps,
+            frameRateLabel: getFrameRateLabel(studioPreferences.masterFrameRate),
             resolution: studioPreferences.outputSize,
           }}
+          onOpenProductionSetup={() =>
+            setProductionSetupModal({ open: true, isFirstRun: false })
+          }
           previewColor={studioPreferences.previewColor}
           outputColor={studioPreferences.outputColor}
           inputSize={studioPreferences.inputSize}
@@ -7316,6 +8759,7 @@ export default function App() {
           onUpdateColorGroup={handleUpdateColorGroup}
           onDeleteColorGroup={handleDeleteColorGroup}
           onAssignInputColorGroup={handleAssignInputColorGroup}
+          onCopyCallInvite={handleCopyCallInvite}
           rightDock={
             <StudioDock
               isOpen={dockOpen}
@@ -7376,6 +8820,11 @@ export default function App() {
                 if (selectedInput) setPreviewId(selectedInput.id);
                 setEyedropperActive((prev) => !prev);
               }}
+              onCopyCallInvite={handleCopyCallInvite}
+              onReconnectCallGuest={handleReconnectCallGuest}
+              onKickCallGuest={handleKickCallGuest}
+              onToggleCallReturnFeed={handleToggleCallReturnFeed}
+              onRegenerateCallLink={handleRegenerateCallLink}
             />
           }
         />
@@ -7384,7 +8833,15 @@ export default function App() {
       {/* MODALS & FULLSCREEN MODES */}
       <AddInputModal
         open={addModalOpen}
-        onClose={() => setAddModalOpen(false)}
+        minimized={addInputWindowMinimized}
+        onMinimize={() => setAddInputWindowMinimized(true)}
+        onFocus={() => setFocusedFloatingWindow('addinput')}
+        zIndex={focusedFloatingWindow === 'addinput' ? 68 : 61}
+        isFocused={focusedFloatingWindow === 'addinput'}
+        onClose={() => {
+          setAddModalOpen(false);
+          setAddInputWindowMinimized(false);
+        }}
         existingInputs={inputs}
         nextNumber={nextNumber}
         onAddWebcam={handleAddWebcam}
@@ -7393,62 +8850,117 @@ export default function App() {
         onAddMediaFile={handleAddMediaFile}
         onAddMultiMedia={handleAddMultiMedia}
         onAddGeneratedInput={handleAddGeneratedInput}
-      />
-
-      <ReplayModal
-        open={replayModalOpen}
-        onClose={() => setReplayModalOpen(false)}
-        bufferFrameCount={bufferFrameCount}
-        bufferFps={10}
-        clips={replayClips}
-        onCaptureClip={handleCaptureReplay}
-        onPlayClip={handlePlayReplay}
-        onDeleteClip={(id) => setReplayClips((prev) => prev.filter((c) => c.id !== id))}
-        isReplayActive={Boolean(activeReplay)}
-        onStopReplay={() => setActiveReplay(null)}
-      />
-
-      <TitleDesignerModal
-        open={titleDesignerOpen}
-        onClose={() => setTitleDesignerOpen(false)}
-        titleInputs={inputs.filter((i) => i.type === 'title')}
-        onUpdateTitle={(id, cfg: TitleConfig) =>
-          handleUpdateInput(id, (c) => ({ ...c, titleConfig: cfg }))
-        }
-        onCreateTitleInput={(name, cfg) => {
-          const id = `inp-title-${Date.now()}`;
+        onAddVideoCall={(name, options) => {
+          const roomId = generateCallRoomId();
+          const passEnabled = Boolean(options?.passwordEnabled && options?.password?.trim());
+          const passVal = passEnabled ? options!.password!.trim().slice(0, 64) : '';
+          if (passEnabled) {
+            syncCallPasswordOnServer(roomId, passVal);
+          }
           const newInp: BroadcastInput = {
-            id,
+            id: `inp-gen-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
             number: nextNumber,
-            name,
-            type: 'title',
-            category: 'titles',
+            name: name.trim() || `Guest ${inputs.filter((i) => i.type === 'videocall').length + 1}`,
+            type: 'videocall',
+            category: 'cameras',
+            isPlaying: false,
+            loop: true,
             colorCorrection: DEFAULT_COLOR(),
             chromaKey: DEFAULT_CHROMA(false),
             ptz: DEFAULT_PTZ(),
             audio: { ...DEFAULT_AUDIO(false), muted: true },
             hasAudio: false,
-            titleConfig: cfg,
+            callMode: 'host',
+            callRoomId: roomId,
+            callState: 'waiting',
+            callReturnFeed: true,
+            callPasswordEnabled: passEnabled,
+            callPassword: passVal,
           };
-          addOrFillBlankInput(newInp, { selectPreview: false });
-          showToast(`Created title: ${name}`);
+          addOrFillBlankInput(newInp);
+          showToast(
+            passEnabled
+              ? `${newInp.name} added (password protected)`
+              : `${newInp.name} added — invite link ready`
+          );
         }}
-        onSendToOverlay1={(id) => handleAssignAndToggleOverlay(id, 1)}
-        graphicPresets={graphicPresets}
-        onSaveGraphicPreset={(preset) => {
-          setGraphicPresets((prev) => [preset, ...prev]);
-          showToast(`Saved template: ${preset.name}`);
+        onConnectToCall={({ name, targetUrl, password }) => {
+          const parsed = parseCallTargetUrl(targetUrl);
+          if (!parsed) {
+            showToast('Invalid Switchboard call link or room code');
+            return;
+          }
+          const newInp: BroadcastInput = {
+            id: `inp-gen-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            number: nextNumber,
+            name: name.trim() || `Remote Call (${parsed.roomId.slice(0, 10)})`,
+            type: 'videocall',
+            category: 'cameras',
+            isPlaying: false,
+            loop: true,
+            colorCorrection: DEFAULT_COLOR(),
+            chromaKey: DEFAULT_CHROMA(false),
+            ptz: DEFAULT_PTZ(),
+            audio: { ...DEFAULT_AUDIO(false), muted: true },
+            hasAudio: false,
+            callMode: 'remote',
+            callRoomId: parsed.roomId,
+            callRemoteUrl: targetUrl.trim(),
+            callPassword: (password?.trim() || parsed.password || '').slice(0, 64),
+            callState: 'connecting',
+            callReturnFeed: true,
+          };
+          addOrFillBlankInput(newInp);
+          showToast(`Connecting to remote Switchboard call: ${newInp.name}`);
         }}
-        onDeleteGraphicPreset={(id) => {
-          setGraphicPresets((prev) => prev.filter((g) => g.id !== id));
+        onUpdateCallPassword={handleUpdateCallPassword}
+        onRenameCall={(inputId, nextName) => handleRenameInput(inputId, nextName)}
+        onCopyCallInvite={handleCopyCallInvite}
+        onReconnectCallGuest={handleReconnectCallGuest}
+        onDeleteCallLink={(inputId) => {
+          const target = inputs.find((i) => i.id === inputId);
+          if (target?.callMode !== 'remote') {
+            revokeCallRoomOnServer(target?.callRoomId);
+          }
+          handleRemoveInput(inputId);
+          showToast(
+            target?.callMode === 'remote'
+              ? `Disconnected ${target?.name || 'remote call'}`
+              : `Deleted link for ${target?.name || 'video call'}`
+          );
         }}
-        onTriggerGraphicLive={handleTriggerGraphicLive}
+        onCopyAllLinks={handleCopyAllCallLinks}
+        onToggleReturnFeed={handleToggleCallReturnFeed}
+        callMasterControls={callMasterControls}
+        callReturnFeedSettings={callReturnFeedSettings}
+        onUpdateCallReturnFeedSettings={handleUpdateCallReturnFeedSettings}
+        onOpenVideoCallSettings={() => {
+          setSettingsWindowMinimized(false);
+          setFocusedFloatingWindow('settings');
+          setSettingsModal({ open: true, tab: 'video-calls' });
+        }}
+        replayBufferFrameCount={bufferFrameCount}
+        replayBufferFps={10}
+        replayClips={replayClips}
+        onCaptureReplayClip={handleCaptureReplay}
+        onPlayReplayClip={handlePlayReplay}
+        onDeleteReplayClip={(id) => setReplayClips((prev) => prev.filter((c) => c.id !== id))}
+        isReplayActive={Boolean(activeReplay)}
+        onStopReplay={() => setActiveReplay(null)}
       />
 
       <StudioSettingsModal
         open={settingsModal.open}
+        minimized={settingsWindowMinimized}
+        onMinimize={() => setSettingsWindowMinimized(true)}
+        onFocus={() => setFocusedFloatingWindow('settings')}
+        zIndex={focusedFloatingWindow === 'settings' ? 68 : 61}
+        isFocused={focusedFloatingWindow === 'settings'}
         initialTab={settingsModal.tab}
-        onClose={() => setSettingsModal((s) => ({ ...s, open: false }))}
+        onClose={() => {
+          setSettingsModal((s) => ({ ...s, open: false }));
+          setSettingsWindowMinimized(false);
+        }}
         onSaveSettings={handleSaveMainSettings}
         preferences={studioPreferences}
         onUpdatePreferences={(patch) =>
@@ -7521,11 +9033,103 @@ export default function App() {
         }}
         remoteClientsCount={remoteClientsCount}
         ndiSrtStatus={ndiSrtStatus}
+        omtStatus={omtStatus}
         onExportShowFile={handleExportShowFile}
         onImportShowFile={handleImportShowFile}
         desktopDisplays={desktopDisplays}
         audioOutputDevices={audioOutputDevices}
         onRefreshAudioDevices={refreshAudioOutputDevices}
+        onAddVideoCall={(name, options) => {
+          const roomId = generateCallRoomId();
+          const passEnabled = Boolean(options?.passwordEnabled && options?.password?.trim());
+          const passVal = passEnabled ? options!.password!.trim().slice(0, 64) : '';
+          if (passEnabled) {
+            syncCallPasswordOnServer(roomId, passVal);
+          }
+          const newInp: BroadcastInput = {
+            id: `inp-gen-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            number: nextNumber,
+            name: name.trim() || `Guest ${inputs.filter((i) => i.type === 'videocall').length + 1}`,
+            type: 'videocall',
+            category: 'cameras',
+            isPlaying: false,
+            loop: true,
+            colorCorrection: DEFAULT_COLOR(),
+            chromaKey: DEFAULT_CHROMA(false),
+            ptz: DEFAULT_PTZ(),
+            audio: { ...DEFAULT_AUDIO(false), muted: true },
+            hasAudio: false,
+            callMode: 'host',
+            callRoomId: roomId,
+            callState: 'waiting',
+            callReturnFeed: true,
+            callPasswordEnabled: passEnabled,
+            callPassword: passVal,
+          };
+          addOrFillBlankInput(newInp);
+          showToast(
+            passEnabled
+              ? `${newInp.name} added (password protected)`
+              : `${newInp.name} added — invite link ready`
+          );
+        }}
+        onConnectToCall={({ name, targetUrl, password }) => {
+          const parsed = parseCallTargetUrl(targetUrl);
+          if (!parsed) {
+            showToast('Invalid Switchboard call link or room code');
+            return;
+          }
+          const newInp: BroadcastInput = {
+            id: `inp-gen-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            number: nextNumber,
+            name: name.trim() || `Remote Call (${parsed.roomId.slice(0, 10)})`,
+            type: 'videocall',
+            category: 'cameras',
+            isPlaying: false,
+            loop: true,
+            colorCorrection: DEFAULT_COLOR(),
+            chromaKey: DEFAULT_CHROMA(false),
+            ptz: DEFAULT_PTZ(),
+            audio: { ...DEFAULT_AUDIO(false), muted: true },
+            hasAudio: false,
+            callMode: 'remote',
+            callRoomId: parsed.roomId,
+            callRemoteUrl: targetUrl.trim(),
+            callPassword: (password?.trim() || parsed.password || '').slice(0, 64),
+            callState: 'connecting',
+            callReturnFeed: true,
+          };
+          addOrFillBlankInput(newInp);
+          showToast(`Connecting to remote Switchboard call: ${newInp.name}`);
+        }}
+        onUpdateCallPassword={handleUpdateCallPassword}
+        onRenameCall={(inputId, nextName) => handleRenameInput(inputId, nextName)}
+        onCopyCallInvite={handleCopyCallInvite}
+        onReconnectCallGuest={handleReconnectCallGuest}
+        onDeleteCallLink={(inputId) => {
+          const target = inputs.find((i) => i.id === inputId);
+          if (target?.callMode !== 'remote') {
+            revokeCallRoomOnServer(target?.callRoomId);
+          }
+          handleRemoveInput(inputId);
+          showToast(
+            target?.callMode === 'remote'
+              ? `Disconnected ${target?.name || 'remote call'}`
+              : `Deleted link for ${target?.name || 'video call'}`
+          );
+        }}
+        onCopyAllCallLinks={handleCopyAllCallLinks}
+        onToggleCallReturnFeed={handleToggleCallReturnFeed}
+        callReturnFeedSettings={callReturnFeedSettings}
+        onUpdateCallReturnFeedSettings={handleUpdateCallReturnFeedSettings}
+        callMasterControls={callMasterControls}
+        onUpdateCallMasterControls={handleUpdateCallMasterControls}
+        onReconnectAllCallGuests={handleReconnectAllCallGuests}
+        onDisconnectAllCallGuests={handleDisconnectAllCallGuests}
+        onPopOutVideoCalls={() => {
+          setSettingsModal((s) => ({ ...s, open: false }));
+          openVideoCallsWindow();
+        }}
       />
 
       <StageMonitorModal
@@ -7607,7 +9211,7 @@ export default function App() {
 
       {/* Non-blocking Broadcast Toast */}
       {toast && (
-        <div className="fixed bottom-4 right-4 z-50 px-4 py-2.5 bg-zinc-900/95 backdrop-blur-md border border-studio-pri/50 text-xs font-medium text-white rounded-xl shadow-xl">
+        <div className="fixed bottom-4 right-4 z-50 px-4 py-2.5 bg-studio-card border-2 border-studio-pri/65 text-xs font-medium text-white rounded-xl shadow-[0_14px_38px_rgba(0,0,0,0.9)]">
           {toast}
         </div>
       )}
@@ -7630,6 +9234,8 @@ export default function App() {
         savedScriptures={savedScriptures}
         onSaveScripture={handleSaveScripture}
         onRemoveSavedScripture={handleRemoveSavedScripture}
+        graphicPresets={graphicPresets}
+        titleInputs={inputs.filter((i) => i.type === 'title')}
         onShowToast={showToast}
       />
 
@@ -7710,14 +9316,222 @@ export default function App() {
         onShowToast={showToast}
       />
 
+      <GTTitleDesignerWindow
+        open={titleDesignerWindow.open}
+        minimized={titleDesignerWindow.minimized}
+        onMinimize={() => setTitleDesignerWindow((w) => ({ ...w, minimized: true }))}
+        onClose={() => setTitleDesignerWindow({ open: false, minimized: false })}
+        onFocus={() => setFocusedFloatingWindow('title')}
+        zIndex={focusedFloatingWindow === 'title' ? 48 : 45}
+        isFocused={focusedFloatingWindow === 'title'}
+        titleInputs={inputs.filter((i) => i.type === 'title')}
+        onUpdateTitle={(id, cfg: TitleConfig) =>
+          handleUpdateInput(id, (c) => ({ ...c, titleConfig: cfg }))
+        }
+        onCreateTitleInput={(name, cfg) => {
+          const id = `inp-title-${Date.now()}`;
+          const newInp: BroadcastInput = {
+            id,
+            number: nextNumber,
+            name,
+            type: 'title',
+            category: 'titles',
+            colorCorrection: DEFAULT_COLOR(),
+            chromaKey: DEFAULT_CHROMA(false),
+            ptz: DEFAULT_PTZ(),
+            audio: { ...DEFAULT_AUDIO(false), muted: true },
+            hasAudio: false,
+            titleConfig: cfg,
+          };
+          addOrFillBlankInput(newInp, { selectPreview: false });
+          showToast(`Created GT title: ${name}`);
+          return id;
+        }}
+        onToggleOverlayChannel={(id, ch) => handleAssignAndToggleOverlay(id, ch)}
+        activeOverlayInputIds={{
+          1: overlays.find((o) => o.channel === 1 && o.active)?.inputId ?? null,
+          2: overlays.find((o) => o.channel === 2 && o.active)?.inputId ?? null,
+          3: overlays.find((o) => o.channel === 3 && o.active)?.inputId ?? null,
+          4: overlays.find((o) => o.channel === 4 && o.active)?.inputId ?? null,
+        }}
+        graphicPresets={graphicPresets}
+        onSaveGraphicPreset={(preset) => {
+          setGraphicPresets((prev) => [preset, ...prev]);
+          showToast(`Saved GT template: ${preset.name}`);
+        }}
+        onDeleteGraphicPreset={(id) => {
+          setGraphicPresets((prev) => prev.filter((g) => g.id !== id));
+        }}
+        onTriggerGraphicLive={handleTriggerGraphicLive}
+        onShowToast={showToast}
+      />
+
+      <VideoCallManagerWindow
+        open={videoCallsWindow.open}
+        minimized={videoCallsWindow.minimized}
+        onMinimize={() => setVideoCallsWindow((w) => ({ ...w, minimized: true }))}
+        onClose={() => setVideoCallsWindow({ open: false, minimized: false })}
+        onFocus={() => setFocusedFloatingWindow('videocalls')}
+        zIndex={focusedFloatingWindow === 'videocalls' ? 46 : 44}
+        isFocused={focusedFloatingWindow === 'videocalls'}
+        inputs={inputs}
+        onAddVideoCall={(name, options) => {
+          const roomId = generateCallRoomId();
+          const passEnabled = Boolean(options?.passwordEnabled && options?.password?.trim());
+          const passVal = passEnabled ? options!.password!.trim().slice(0, 64) : '';
+          if (passEnabled) {
+            syncCallPasswordOnServer(roomId, passVal);
+          }
+          const newInp: BroadcastInput = {
+            id: `inp-gen-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            number: nextNumber,
+            name: name.trim() || `Guest ${inputs.filter((i) => i.type === 'videocall').length + 1}`,
+            type: 'videocall',
+            category: 'cameras',
+            isPlaying: false,
+            loop: true,
+            colorCorrection: DEFAULT_COLOR(),
+            chromaKey: DEFAULT_CHROMA(false),
+            ptz: DEFAULT_PTZ(),
+            audio: { ...DEFAULT_AUDIO(false), muted: true },
+            hasAudio: false,
+            callMode: 'host',
+            callRoomId: roomId,
+            callState: 'waiting',
+            callReturnFeed: true,
+            callPasswordEnabled: passEnabled,
+            callPassword: passVal,
+          };
+          addOrFillBlankInput(newInp);
+          showToast(
+            passEnabled
+              ? `${newInp.name} added (password protected)`
+              : `${newInp.name} added — invite link ready`
+          );
+        }}
+        onConnectToCall={({ name, targetUrl, password }) => {
+          const parsed = parseCallTargetUrl(targetUrl);
+          if (!parsed) {
+            showToast('Invalid Switchboard call link or room code');
+            return;
+          }
+          const newInp: BroadcastInput = {
+            id: `inp-gen-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            number: nextNumber,
+            name: name.trim() || `Remote Call (${parsed.roomId.slice(0, 10)})`,
+            type: 'videocall',
+            category: 'cameras',
+            isPlaying: false,
+            loop: true,
+            colorCorrection: DEFAULT_COLOR(),
+            chromaKey: DEFAULT_CHROMA(false),
+            ptz: DEFAULT_PTZ(),
+            audio: { ...DEFAULT_AUDIO(false), muted: true },
+            hasAudio: false,
+            callMode: 'remote',
+            callRoomId: parsed.roomId,
+            callRemoteUrl: targetUrl.trim(),
+            callPassword: (password?.trim() || parsed.password || '').slice(0, 64),
+            callState: 'connecting',
+            callReturnFeed: true,
+          };
+          addOrFillBlankInput(newInp);
+          showToast(`Connecting to remote Switchboard call: ${newInp.name}`);
+        }}
+        onUpdateCallPassword={handleUpdateCallPassword}
+        onRenameCall={(inputId, nextName) => handleRenameInput(inputId, nextName)}
+        onCopyCallInvite={handleCopyCallInvite}
+        onReconnectCallGuest={handleReconnectCallGuest}
+        onDeleteCallLink={(inputId) => {
+          const target = inputs.find((i) => i.id === inputId);
+          if (target?.callMode !== 'remote') {
+            revokeCallRoomOnServer(target?.callRoomId);
+          }
+          handleRemoveInput(inputId);
+          showToast(
+            target?.callMode === 'remote'
+              ? `Disconnected ${target?.name || 'remote call'}`
+              : `Deleted link for ${target?.name || 'video call'}`
+          );
+        }}
+        onCopyAllLinks={handleCopyAllCallLinks}
+        onToggleReturnFeed={handleToggleCallReturnFeed}
+        returnFeedSettings={callReturnFeedSettings}
+        onUpdateReturnFeedSettings={handleUpdateCallReturnFeedSettings}
+        masterControls={callMasterControls}
+        onUpdateMasterControls={handleUpdateCallMasterControls}
+        onReconnectAllGuests={handleReconnectAllCallGuests}
+        onDisconnectAllGuests={handleDisconnectAllCallGuests}
+      />
+
       {/* Minimized Floating Window Restore Bar */}
-      {((bibleWindow.open && bibleWindow.minimized) ||
+      {((addModalOpen && addInputWindowMinimized) ||
+        (settingsModal.open && settingsWindowMinimized) ||
+        (bibleWindow.open && bibleWindow.minimized) ||
         (songsWindow.open && songsWindow.minimized) ||
         (runSheetWindow.open && runSheetWindow.minimized) ||
-        (teleprompterWindow.open && teleprompterWindow.minimized)) && (
-        <div className="fixed bottom-3 left-3 z-[47] flex items-center gap-2">
+        (teleprompterWindow.open && teleprompterWindow.minimized) ||
+        (titleDesignerWindow.open && titleDesignerWindow.minimized) ||
+        (videoCallsWindow.open && videoCallsWindow.minimized)) && (
+        <div className="fixed bottom-3 left-3 z-[47] flex flex-wrap items-center gap-2">
+          {addModalOpen && addInputWindowMinimized && (
+            <div className="flex items-center rounded-lg bg-studio-card border border-studio-pri/65 shadow-[0_10px_28px_rgba(0,0,0,0.85)] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setAddInputWindowMinimized(false);
+                  setFocusedFloatingWindow('addinput');
+                }}
+                title="Restore Add Input"
+                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-studio-sec/80 flex items-center gap-1.5 transition-colors"
+              >
+                <span>Add Input</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddModalOpen(false);
+                  setAddInputWindowMinimized(false);
+                }}
+                title="Close Add Input"
+                aria-label="Close Add Input"
+                className="px-1.5 py-1.5 text-zinc-400 hover:text-white hover:bg-rose-600/80 border-l border-white/10 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {settingsModal.open && settingsWindowMinimized && (
+            <div className="flex items-center rounded-lg bg-studio-card border border-studio-pri/65 shadow-[0_10px_28px_rgba(0,0,0,0.85)] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsWindowMinimized(false);
+                  setFocusedFloatingWindow('settings');
+                }}
+                title="Restore Settings"
+                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-studio-sec/80 flex items-center gap-1.5 transition-colors"
+              >
+                <Settings className="w-3.5 h-3.5 text-studio-pri-hi" />
+                <span>Settings</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsModal((s) => ({ ...s, open: false }));
+                  setSettingsWindowMinimized(false);
+                }}
+                title="Close Settings"
+                aria-label="Close Settings"
+                className="px-1.5 py-1.5 text-zinc-400 hover:text-white hover:bg-rose-600/80 border-l border-white/10 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {bibleWindow.open && bibleWindow.minimized && (
-            <div className="flex items-center rounded-lg bg-studio-card/95 border border-studio-pri/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
+            <div className="flex items-center rounded-lg bg-studio-card border border-studio-pri/65 shadow-[0_10px_28px_rgba(0,0,0,0.85)] overflow-hidden">
               <button
                 type="button"
                 onClick={openBibleWindow}
@@ -7740,7 +9554,7 @@ export default function App() {
           )}
 
           {songsWindow.open && songsWindow.minimized && (
-            <div className="flex items-center rounded-lg bg-studio-card/95 border border-studio-pri/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
+            <div className="flex items-center rounded-lg bg-studio-card border border-studio-pri/65 shadow-[0_10px_28px_rgba(0,0,0,0.85)] overflow-hidden">
               <button
                 type="button"
                 onClick={openSongsWindow}
@@ -7763,7 +9577,7 @@ export default function App() {
           )}
 
           {runSheetWindow.open && runSheetWindow.minimized && (
-            <div className="flex items-center rounded-lg bg-studio-card/95 border border-studio-pri/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
+            <div className="flex items-center rounded-lg bg-studio-card border border-studio-pri/65 shadow-[0_10px_28px_rgba(0,0,0,0.85)] overflow-hidden">
               <button
                 type="button"
                 onClick={openRunSheetWindow}
@@ -7786,7 +9600,7 @@ export default function App() {
           )}
 
           {teleprompterWindow.open && teleprompterWindow.minimized && (
-            <div className="flex items-center rounded-lg bg-studio-card/95 border border-studio-pri/60 shadow-[0_10px_28px_rgba(0,0,0,0.8)] overflow-hidden">
+            <div className="flex items-center rounded-lg bg-studio-card border border-studio-pri/65 shadow-[0_10px_28px_rgba(0,0,0,0.85)] overflow-hidden">
               <button
                 type="button"
                 onClick={openTeleprompterWindow}
@@ -7801,6 +9615,52 @@ export default function App() {
                 onClick={() => setTeleprompterWindow({ open: false, minimized: false })}
                 title="Close Teleprompter Studio"
                 aria-label="Close Teleprompter Studio"
+                className="px-1.5 py-1.5 text-zinc-400 hover:text-white hover:bg-rose-600/80 border-l border-white/10 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {titleDesignerWindow.open && titleDesignerWindow.minimized && (
+            <div className="flex items-center rounded-lg bg-studio-card border border-studio-pri/65 shadow-[0_10px_28px_rgba(0,0,0,0.85)] overflow-hidden">
+              <button
+                type="button"
+                onClick={openTitleDesignerWindow}
+                title="Restore Title Studio"
+                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-studio-sec/80 flex items-center gap-1.5 transition-colors"
+              >
+                <Type className="w-3.5 h-3.5 text-studio-pri-hi" />
+                <span>Title Studio</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTitleDesignerWindow({ open: false, minimized: false })}
+                title="Close Title Studio"
+                aria-label="Close Title Studio"
+                className="px-1.5 py-1.5 text-zinc-400 hover:text-white hover:bg-rose-600/80 border-l border-white/10 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {videoCallsWindow.open && videoCallsWindow.minimized && (
+            <div className="flex items-center rounded-lg bg-studio-card border border-studio-pri/65 shadow-[0_10px_28px_rgba(0,0,0,0.85)] overflow-hidden">
+              <button
+                type="button"
+                onClick={openVideoCallsWindow}
+                title="Restore Video Calls"
+                className="px-2.5 py-1.5 text-xs font-medium text-white hover:bg-studio-sec/80 flex items-center gap-1.5 transition-colors"
+              >
+                <PhoneCall className="w-3.5 h-3.5 text-studio-pri-hi" />
+                <span>Video Calls</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setVideoCallsWindow({ open: false, minimized: false })}
+                title="Close Video Calls"
+                aria-label="Close Video Calls"
                 className="px-1.5 py-1.5 text-zinc-400 hover:text-white hover:bg-rose-600/80 border-l border-white/10 transition-colors"
               >
                 <X className="w-3.5 h-3.5" />

@@ -21,6 +21,7 @@ interface FloatingStudioWindowProps {
   initialOffsetY?: number;
   minWidth?: number;
   minHeight?: number;
+  standout?: boolean;
   children: React.ReactNode;
 }
 
@@ -42,6 +43,7 @@ export const FloatingStudioWindow: React.FC<FloatingStudioWindowProps> = ({
   initialOffsetY = 0,
   minWidth = 540,
   minHeight = 380,
+  standout = false,
   children,
 }) => {
   const [rect, setRect] = useState<{ x: number; y: number; width: number; height: number }>(() => {
@@ -186,11 +188,23 @@ export const FloatingStudioWindow: React.FC<FloatingStudioWindowProps> = ({
         zIndex,
       }}
       className={`fixed flex flex-col rounded-xl bg-studio-card overflow-hidden select-none transition-shadow duration-150 ${
-        isFocused
-          ? 'border border-studio-pri/65 shadow-[0_26px_72px_rgba(0,0,0,0.92),0_0_0_1px_var(--t-glow-2)]'
-          : 'border border-white/20 shadow-[0_18px_48px_rgba(0,0,0,0.82)]'
+        standout
+          ? isFocused
+            ? 'border-2 border-studio-pri-hi shadow-[0_32px_96px_rgba(0,0,0,0.96),0_0_0_2px_rgba(255,255,255,0.14),0_0_36px_var(--t-glow-2)]'
+            : 'border-2 border-studio-pri/65 shadow-[0_24px_70px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.1)]'
+          : isFocused
+          ? 'border border-studio-pri/80 shadow-[0_28px_80px_rgba(0,0,0,0.95),0_0_0_1px_rgba(255,255,255,0.12)]'
+          : 'border border-white/25 shadow-[0_20px_54px_rgba(0,0,0,0.86)]'
       }`}
     >
+      {/* Crisp top accent trim for standout studio windows */}
+      {standout && (
+        <div
+          aria-hidden="true"
+          className="h-[3px] w-full shrink-0 bg-gradient-to-r from-studio-pri via-studio-pri-hi to-sky-400"
+        />
+      )}
+
       {/* Draggable Floating Window Header */}
       <div
         onPointerDown={(e) => beginPointerOp(e, 'move')}
@@ -198,13 +212,21 @@ export const FloatingStudioWindow: React.FC<FloatingStudioWindowProps> = ({
         onPointerUp={endPointerOp}
         onPointerCancel={endPointerOp}
         className={`shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b cursor-grab active:cursor-grabbing ${
-          isFocused
-            ? 'bg-gradient-to-r from-studio-elev via-studio-elev to-studio-elev border-studio-pri/30'
-            : 'bg-studio-elev border-white/[0.08]'
+          standout
+            ? 'bg-studio-elev border-studio-pri/45'
+            : isFocused
+            ? 'bg-studio-elev border-studio-pri/35'
+            : 'bg-studio-elev border-white/12'
         }`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <span className="w-7 h-7 rounded-md bg-studio-sec/85 border border-studio-pri/55 flex items-center justify-center text-studio-pri-hi shrink-0">
+          <span
+            className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 ${
+              standout
+                ? 'bg-studio-pri text-white border border-white/30 shadow-[0_2px_10px_var(--t-glow-2)]'
+                : 'bg-studio-sec border border-studio-pri/60 text-studio-pri-hi'
+            }`}
+          >
             {icon}
           </span>
           <div className="min-w-0">

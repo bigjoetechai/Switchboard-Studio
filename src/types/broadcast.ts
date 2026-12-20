@@ -721,6 +721,12 @@ export interface BibleDisplayState {
   verseFontScale?: BibleFontScale;
   verseFontSizeCustom?: number;
   scriptureFontSizeCustom?: number;
+  dualVersionEnabled?: boolean;
+  secondaryVersion?: BibleVersionCode | null;
+  secondaryScripture?: BibleScriptureItem | null;
+  secondaryFontSizeCustom?: number;
+  autoSplitLong?: boolean;
+  splitMaxChars?: number;
 }
 
 export type SongsLayoutMode = 'lower-third' | 'full-screen' | 'upper-third' | 'center-band';
@@ -759,6 +765,35 @@ export interface SongsDisplayState {
   slideIndex: number;
   slideLabel: string;
   lines: string[];
+  fx?: BibleFxType;
+  fxDurationMs?: number;
+  fxTriggerMs?: number;
+  titleFontScale?: BibleFontScale;
+  titleFontSizeCustom?: number;
+  lyricFontSizeCustom?: number;
+  customTitlePresetId?: string | null;
+  customTitleConfig?: TitleConfig | null;
+}
+
+export interface ShowProfile {
+  id: string;
+  name: string;
+  updatedAt: string;
+  outputSize: VideoResolution;
+  masterFrameRate: StudioPreferences['masterFrameRate'];
+  outputAspectRatio: StudioPreferences['outputAspectRatio'];
+  bibleVersion: BibleVersionCode;
+  bibleLayout: BibleLayoutMode;
+  bibleFontScale: BibleFontScale;
+  bibleVerseFontScale: BibleFontScale;
+  bibleFx: BibleFxType;
+  bibleShowVerseNumber: boolean;
+  bibleDualVersionEnabled: boolean;
+  bibleSecondaryVersion: BibleVersionCode | null;
+  bibleAutoSplitLong: boolean;
+  songsLayout: SongsLayoutMode;
+  songsFx: BibleFxType;
+  songsFontScale: BibleFontScale;
 }
 
 export interface StudioActivatorItem {

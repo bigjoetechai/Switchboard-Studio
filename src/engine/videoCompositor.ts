@@ -2124,6 +2124,47 @@ export function renderBibleOverlayToContext(
     ctx.fillStyle = accent;
     ctx.fillText(refText, w / 2, refY);
 
+    // Optional Dual-Version Secondary Scripture (Full Screen)
+    const secFS = bible.dualVersionEnabled && bible.secondaryScripture ? bible.secondaryScripture : null;
+    if (secFS) {
+      const secTextRaw =
+        secFS.rawVerses && secFS.rawVerses.length > 0
+          ? secFS.rawVerses.map((v) => (showVerseNumber ? `${v.verse} ${v.text}` : v.text)).join(' ')
+          : secFS.text;
+      let secFontPx = bible.secondaryFontSizeCustom
+        ? Math.max(12, Math.round(bible.secondaryFontSizeCustom * hScale))
+        : Math.max(14, Math.round(bodyFontPx * 0.72));
+      const secMaxH = h * 0.22;
+      let secLines: string[] = [];
+      while (secFontPx >= 12) {
+        ctx.font = `500 ${secFontPx}px ${fontStack}`;
+        secLines = wrapCanvasText(ctx, secTextRaw, maxTextW);
+        if (secLines.length * secFontPx * 1.32 <= secMaxH) break;
+        secFontPx -= 1.5;
+      }
+      const secLineH = secFontPx * 1.32;
+      const dividerY = refY + refFontPx * 1.45;
+      const divW = Math.min(w * 0.26, 260);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.fillRect((w - divW) / 2, dividerY, divW, Math.max(1, h * 0.002));
+
+      const secVer = secFS.version.toUpperCase();
+      const secTagPx = Math.max(10, Math.round(secFontPx * 0.56));
+      let secY = dividerY + Math.max(8, h * 0.014);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.font = `700 ${secTagPx}px ${fontStack}`;
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.75)';
+      ctx.fillText(secVer, w / 2, secY);
+      secY += secTagPx * 1.45;
+
+      ctx.font = `500 ${secFontPx}px ${fontStack}`;
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
+      secLines.slice(0, 4).forEach((ln, idx) => {
+        ctx.fillText(ln, w / 2, secY + idx * secLineH);
+      });
+    }
+
     if (copyrightText) {
       const cpPx = Math.max(10, Math.round(h * 0.017));
       ctx.font = `500 ${cpPx}px ${fontStack}`;
@@ -2183,9 +2224,37 @@ export function renderBibleOverlayToContext(
     ? Math.max(10, Math.round(verseFontSizeCustom * hScale))
     : Math.max(10, Math.round(bodyFontPx * 0.62 * verseScaleFactor));
   const headerRowH = headerFontPx * 1.32;
+  // Optional Dual-Version Secondary Scripture (Lower/Upper Third & Side Card)
+  const secCard = bible.dualVersionEnabled && bible.secondaryScripture ? bible.secondaryScripture : null;
+  let secFontPx = 0;
+  let secLineH = 0;
+  let secLines: string[] = [];
+  let secBlockH = 0;
+  if (secCard) {
+    const secTextRaw =
+      secCard.rawVerses && secCard.rawVerses.length > 0
+        ? secCard.rawVerses.map((v) => (showVerseNumber ? `${v.verse} ${v.text}` : v.text)).join(' ')
+        : secCard.text;
+    secFontPx = bible.secondaryFontSizeCustom
+      ? Math.max(10, Math.round(bible.secondaryFontSizeCustom * hScale))
+      : Math.max(10, Math.round(bodyFontPx * 0.8));
+    const secMaxH = isSide ? h * 0.24 : h * 0.095;
+    while (secFontPx >= 10) {
+      ctx.font = `500 ${secFontPx}px ${fontStack}`;
+      secLines = wrapCanvasText(ctx, secTextRaw, maxTextW);
+      if (secLines.length * secFontPx * 1.22 <= secMaxH) break;
+      secFontPx -= 1;
+    }
+    secLineH = secFontPx * 1.22;
+    secBlockH = Math.max(10, secFontPx * 0.55) + secLines.slice(0, 3).length * secLineH;
+  }
+
   const cpFontPx = copyrightText ? Math.max(9, Math.round(bodyFontPx * 0.42)) : 0;
   const cpRowH = copyrightText ? cpFontPx * 1.4 : 0;
-  const boxH = Math.min(h * 0.78, padY * 2 + headerRowH + styledLines.length * lineH + cpRowH + 2);
+  const boxH = Math.min(
+    h * 0.82,
+    padY * 2 + headerRowH + styledLines.length * lineH + secBlockH + cpRowH + 2
+  );
 
   let boxX = (w - boxW) / 2;
   let boxY = h - boxH - h * 0.042;
@@ -2274,10 +2343,32 @@ export function renderBibleOverlayToContext(
     }
   });
 
+  let nextSectionY = bodyTop + styledLines.length * lineH;
+  if (secCard && secLines.length > 0) {
+    const divY = nextSectionY + Math.max(3, secFontPx * 0.22);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(textStartX, divY, maxTextW, 1);
+
+    const secStartY = divY + Math.max(4, secFontPx * 0.28);
+    const secVerLabel = `${secCard.version.toUpperCase()}  `;
+    ctx.font = `700 ${Math.max(9, Math.round(secFontPx * 0.72))}px ${fontStack}`;
+    const tagW = ctx.measureText(secVerLabel).width;
+    ctx.fillStyle = 'rgba(167, 139, 250, 0.92)';
+    ctx.fillText(secVerLabel, textStartX, secStartY + secFontPx * 0.12);
+
+    ctx.font = `500 ${secFontPx}px ${fontStack}`;
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
+    secLines.slice(0, 3).forEach((ln, idx) => {
+      const lx = idx === 0 ? textStartX + tagW : textStartX;
+      ctx.fillText(ln, lx, secStartY + idx * secLineH);
+    });
+    nextSectionY = secStartY + secLines.slice(0, 3).length * secLineH;
+  }
+
   if (copyrightText) {
     ctx.font = `500 ${cpFontPx}px ${fontStack}`;
     ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
-    ctx.fillText(copyrightText.slice(0, 120), textStartX, bodyTop + styledLines.length * lineH + 2);
+    ctx.fillText(copyrightText.slice(0, 120), textStartX, nextSectionY + 2);
   }
 
   ctx.filter = 'none';
@@ -2289,7 +2380,8 @@ export function renderSongsOverlayToContext(
   w: number,
   h: number,
   songs: SongsDisplayState,
-  opacity = 1
+  opacity = 1,
+  timeMs?: number
 ) {
   const nonEmptyLines = songs.lines.map((l) => l.trim()).filter(Boolean);
   if (nonEmptyLines.length === 0 || opacity <= 0.01) return;
@@ -2305,18 +2397,117 @@ export function renderSongsOverlayToContext(
     showTitleHeader,
     songTitle,
     slideLabel,
+    fx,
+    fxDurationMs,
+    fxTriggerMs,
+    titleFontScale = 'md',
+    titleFontSizeCustom,
+    lyricFontSizeCustom,
+    customTitleConfig,
   } = songs;
+
+  const nowMs = timeMs ?? (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const fxMode = fx || 'none';
+  const fxDur = Math.max(200, Math.min(4000, fxDurationMs ?? 800));
+  const rawP =
+    fxMode !== 'none' && fxTriggerMs && fxTriggerMs > 0
+      ? Math.max(0, Math.min(1, (nowMs - fxTriggerMs) / fxDur))
+      : 1;
+  const eased = 1 - Math.pow(1 - rawP, 3);
+  const isTypeOnFx = fxMode === 'type-on' || fxMode === 'zoom-type-on';
+  const isTypeFx =
+    fxMode === 'typewriter' || fxMode === 'zoom-typewriter' || isTypeOnFx;
+  const isZoomFx =
+    fxMode === 'zoom-in' || fxMode === 'zoom-typewriter' || fxMode === 'zoom-type-on';
+
+  let masterAlpha = Math.max(0, Math.min(1, opacity));
+  let fxDx = 0;
+  let fxDy = 0;
+  let fxScale = 1;
+  let fxBlur = 0;
+  if (rawP < 1) {
+    if (fxMode === 'fade') masterAlpha *= eased;
+    else if (fxMode === 'slide-up') {
+      masterAlpha *= eased;
+      fxDy = (1 - eased) * h * 0.08;
+    } else if (fxMode === 'slide-left') {
+      masterAlpha *= eased;
+      fxDx = (1 - eased) * w * 0.09;
+    } else if (fxMode === 'zoom-in') {
+      masterAlpha *= eased;
+      fxScale = 0.85 + 0.15 * eased;
+    } else if (fxMode === 'zoom-typewriter' || fxMode === 'zoom-type-on') {
+      masterAlpha *= Math.min(1, rawP * 2.4);
+      fxScale = 0.84 + 0.16 * eased;
+    } else if (fxMode === 'blur-reveal') {
+      masterAlpha *= eased;
+      fxBlur = (1 - eased) * 10;
+    }
+  }
+
+  const typingActive = isTypeFx && rawP < 1;
+  const showTypingCursor = isTypeOnFx && rawP < 1 && Math.floor(nowMs / 220) % 2 === 0;
+  const metaHeaderText = showTitleHeader && songTitle
+    ? slideLabel
+      ? `${songTitle.toUpperCase()}  ·  ${slideLabel.toUpperCase()}`
+      : songTitle.toUpperCase()
+    : '';
+
+  // Custom Title Studio Layout support
+  if (customTitleConfig) {
+    const joinedLyrics = nonEmptyLines.join('\n');
+    const lyricChars = Array.from(joinedLyrics);
+    const typedCount = typingActive ? Math.max(0, Math.floor(lyricChars.length * rawP)) : lyricChars.length;
+    const cursorChar = showTypingCursor ? '|' : '';
+    const visibleLyrics = typingActive
+      ? lyricChars.slice(0, typedCount).join('') + cursorChar
+      : joinedLyrics;
+    const mappedCfg = buildBibleTitleConfig(
+      customTitleConfig,
+      visibleLyrics,
+      metaHeaderText || songTitle || slideLabel
+    );
+    ctx.save();
+    ctx.globalAlpha = masterAlpha;
+    if (fxBlur > 0.2) ctx.filter = `blur(${fxBlur.toFixed(1)}px)`;
+    if (fxDx !== 0 || fxDy !== 0) ctx.translate(fxDx, fxDy);
+    if (isZoomFx && fxScale !== 1) {
+      ctx.translate(w / 2, h / 2);
+      ctx.scale(fxScale, fxScale);
+      ctx.translate(-w / 2, -h / 2);
+    }
+    drawTitleGraphic(ctx, w, h, mappedCfg, nowMs);
+    ctx.filter = 'none';
+    ctx.restore();
+    return;
+  }
+
   const accent = accentColor || '#8B5CF6';
   const alpha = Math.max(0, Math.min(1, bgOpacity));
   const txtAlpha = Math.max(0, Math.min(1, textOpacity));
-  const masterAlpha = Math.max(0, Math.min(1, opacity));
   const isVertical = h > w;
+  const hScale = h / 1080;
 
   const scaleFactor =
     fontScale === 'sm' ? 0.84 : fontScale === 'lg' ? 1.16 : fontScale === 'xl' ? 1.32 : 1.0;
+  const titleScaleFactor =
+    titleFontScale === 'sm'
+      ? 0.82
+      : titleFontScale === 'lg'
+      ? 1.2
+      : titleFontScale === 'xl'
+      ? 1.4
+      : 1.0;
 
   ctx.save();
   ctx.globalAlpha = masterAlpha;
+  if (fxBlur > 0.2) ctx.filter = `blur(${fxBlur.toFixed(1)}px)`;
+  if (fxDx !== 0 || fxDy !== 0) ctx.translate(fxDx, fxDy);
+  if (isZoomFx && fxScale !== 1) {
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(fxScale, fxScale);
+    ctx.translate(-w / 2, -h / 2);
+  }
 
   const drawStyledTextLine = (
     text: string,
@@ -2352,6 +2543,48 @@ export function renderSongsOverlayToContext(
     ctx.restore();
   };
 
+  const drawWrappedLyricsWithTyping = (
+    wrapped: string[],
+    centerX: number,
+    startY: number,
+    lineH: number,
+    bodyFontPx: number
+  ) => {
+    const totalChars = wrapped.reduce((sum, ln) => sum + Array.from(ln).length, 0);
+    let charsRemaining = typingActive ? Math.max(0, Math.floor(totalChars * rawP)) : totalChars;
+    let cursorDrawn = false;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = `600 ${bodyFontPx}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
+
+    wrapped.forEach((line, idx) => {
+      const fullW = ctx.measureText(line).width;
+      const lineX = centerX - fullW / 2;
+      const lineY = startY + idx * lineH;
+      const chars = Array.from(line);
+      let vis = line;
+      if (typingActive) {
+        if (charsRemaining <= 0) vis = '';
+        else if (chars.length <= charsRemaining) {
+          vis = line;
+          charsRemaining -= chars.length;
+        } else {
+          vis = chars.slice(0, charsRemaining).join('');
+          charsRemaining = 0;
+        }
+      }
+      if (vis) {
+        drawStyledTextLine(vis, lineX, lineY, bodyFontPx, '#F8FAFC');
+      }
+      if (showTypingCursor && !cursorDrawn && charsRemaining <= 0) {
+        cursorDrawn = true;
+        const curX = lineX + (vis ? ctx.measureText(vis).width : 0);
+        ctx.fillStyle = accent;
+        ctx.fillRect(curX + 2, lineY + bodyFontPx * 0.08, Math.max(2, bodyFontPx * 0.08), bodyFontPx * 0.9);
+      }
+    });
+  };
+
   const wrapSongLines = (maxW: number, fontPx: number): string[] => {
     ctx.font = `600 ${fontPx}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
     const wrapped: string[] = [];
@@ -2377,8 +2610,10 @@ export function renderSongsOverlayToContext(
     ctx.fillRect(0, 0, w, h);
 
     const maxTextW = w * 0.84;
-    const maxBodyH = h * 0.62;
-    let bodyFontPx = Math.round((isVertical ? w * 0.062 : h * 0.064) * scaleFactor);
+    const maxBodyH = lyricFontSizeCustom ? h * 0.74 : h * 0.62;
+    let bodyFontPx = lyricFontSizeCustom
+      ? Math.max(14, Math.round(lyricFontSizeCustom * hScale))
+      : Math.round((isVertical ? w * 0.062 : h * 0.064) * scaleFactor);
     let wrapped: string[] = [];
 
     while (bodyFontPx >= 14) {
@@ -2391,95 +2626,87 @@ export function renderSongsOverlayToContext(
     const blockH = wrapped.length * lineH;
     const startY = (h - blockH) / 2;
 
-    if (showTitleHeader && songTitle) {
-      const metaPx = Math.max(12, Math.round(bodyFontPx * 0.46));
+    if (metaHeaderText) {
+      const metaPx = titleFontSizeCustom
+        ? Math.max(11, Math.round(titleFontSizeCustom * hScale))
+        : Math.max(12, Math.round(bodyFontPx * 0.46 * titleScaleFactor));
       ctx.font = `700 ${metaPx}px "Plus Jakarta Sans", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      const metaText = slideLabel
-        ? `${songTitle.toUpperCase()}  ·  ${slideLabel.toUpperCase()}`
-        : songTitle.toUpperCase();
-      drawStyledTextLine(metaText, w / 2, Math.max(h * 0.1, startY - metaPx * 1.1), metaPx, accent);
+      drawStyledTextLine(metaHeaderText, w / 2, Math.max(h * 0.1, startY - metaPx * 1.1), metaPx, accent);
     }
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.font = `600 ${bodyFontPx}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
-    wrapped.forEach((line, idx) => {
-      drawStyledTextLine(line, w / 2, startY + idx * lineH, bodyFontPx, '#F8FAFC');
-    });
+    drawWrappedLyricsWithTyping(wrapped, w / 2, startY, lineH, bodyFontPx);
 
+    ctx.filter = 'none';
     ctx.restore();
     return;
   }
 
   // Lower Third, Upper Third, or Center Band
   const isCenter = layout === 'center-band';
-  const boxW = isVertical ? w * 0.92 : w * 0.88;
-  const padX = Math.max(16, boxW * 0.036);
-  const padY = Math.max(10, h * 0.022);
+  const boxW = isVertical ? w * 0.92 : w * 0.86;
+  const padX = Math.max(14, boxW * 0.032);
+  const padY = Math.max(9, h * 0.018);
   const maxTextW = boxW - padX * 2;
-  const maxBodyH = isCenter ? h * 0.42 : h * 0.24;
+  const maxBodyH = isCenter ? h * 0.42 : lyricFontSizeCustom ? h * 0.34 : h * 0.2;
 
-  let bodyFontPx = Math.round(
-    (isCenter ? (isVertical ? w * 0.048 : h * 0.05) : isVertical ? w * 0.04 : h * 0.042) *
-      scaleFactor
-  );
+  let bodyFontPx = lyricFontSizeCustom
+    ? Math.max(12, Math.round(lyricFontSizeCustom * hScale))
+    : Math.round(
+        (isCenter ? (isVertical ? w * 0.048 : h * 0.05) : isVertical ? w * 0.038 : h * 0.038) *
+          scaleFactor
+      );
   let wrapped: string[] = [];
 
   while (bodyFontPx >= 12) {
     wrapped = wrapSongLines(maxTextW, bodyFontPx);
-    if (wrapped.length * bodyFontPx * 1.34 <= maxBodyH) break;
+    if (wrapped.length * bodyFontPx * 1.3 <= maxBodyH) break;
     bodyFontPx -= 1.5;
   }
 
-  const lineH = bodyFontPx * 1.34;
-  const headerFontPx = Math.max(11, Math.round(bodyFontPx * 0.52));
-  const headerH = showTitleHeader && songTitle ? headerFontPx * 1.65 : 0;
-  const boxH = Math.min(h * 0.75, padY * 2 + headerH + wrapped.length * lineH + 4);
+  const lineH = bodyFontPx * 1.3;
+  const headerFontPx = titleFontSizeCustom
+    ? Math.max(10, Math.round(titleFontSizeCustom * hScale))
+    : Math.max(11, Math.round(bodyFontPx * 0.5 * titleScaleFactor));
+  const headerH = metaHeaderText ? headerFontPx * 1.6 : 0;
+  const boxH = Math.min(h * 0.78, padY * 2 + headerH + wrapped.length * lineH + 4);
 
   const boxX = (w - boxW) / 2;
-  let boxY = h - boxH - h * 0.05;
+  let boxY = h - boxH - h * 0.046;
   if (layout === 'upper-third') {
-    boxY = h * 0.055;
+    boxY = h * 0.046;
   } else if (isCenter) {
     boxY = (h - boxH) / 2;
   }
 
   if (alpha > 0.02) {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
-    ctx.shadowBlur = 18;
+    ctx.shadowBlur = 16;
     ctx.fillStyle = `rgba(9, 12, 19, ${alpha})`;
     drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 10);
     ctx.fill();
     ctx.shadowBlur = 0;
 
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-    ctx.lineWidth = Math.max(1, w * 0.0014);
+    ctx.lineWidth = Math.max(1, w * 0.0013);
     drawRoundedRectPath(ctx, boxX, boxY, boxW, boxH, 10);
     ctx.stroke();
   }
 
   let cursorY = boxY + padY;
 
-  if (showTitleHeader && songTitle) {
+  if (metaHeaderText) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.font = `700 ${headerFontPx}px "Plus Jakarta Sans", sans-serif`;
-    const headerText = slideLabel
-      ? `${songTitle.toUpperCase()}  ·  ${slideLabel.toUpperCase()}`
-      : songTitle.toUpperCase();
-    drawStyledTextLine(headerText, w / 2, cursorY, headerFontPx, accent);
+    drawStyledTextLine(metaHeaderText, w / 2, cursorY, headerFontPx, accent);
     cursorY += headerH;
   }
 
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  ctx.font = `600 ${bodyFontPx}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
-  wrapped.forEach((line, idx) => {
-    drawStyledTextLine(line, w / 2, cursorY + idx * lineH, bodyFontPx, '#F8FAFC');
-  });
+  drawWrappedLyricsWithTyping(wrapped, w / 2, cursorY, lineH, bodyFontPx);
 
+  ctx.filter = 'none';
   ctx.restore();
 }
 

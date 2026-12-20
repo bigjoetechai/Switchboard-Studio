@@ -1098,7 +1098,7 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                     }
                     className={selectClass}
                   >
-                    <option value="twitter-dark">Sky Black / Twitter (Default)</option>
+                    <option value="twitter-dark">Slate Navy &amp; Orange (Default)</option>
                     <option value="bold-tech">Bold Tech (tweakcn)</option>
                     <option value="cosmic-night">Cosmic Night (tweakcn)</option>
                     <option value="cobalt-dark">Switchboard Cobalt Dark</option>

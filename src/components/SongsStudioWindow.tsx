@@ -17,9 +17,14 @@ import {
   Sparkles,
   Save,
   X,
+  Wand2,
+  Play,
 } from 'lucide-react';
 import {
   BibleFontScale,
+  BibleFxType,
+  BroadcastInput,
+  SavedGraphicPreset,
   SongItem,
   SongsDisplayState,
   SongsLayoutMode,
@@ -47,6 +52,8 @@ interface SongsStudioWindowProps {
   onRemoveQueuedSong: (id: string) => void;
   songsState: SongsDisplayState;
   onChangeSongsState: (updater: (prev: SongsDisplayState) => SongsDisplayState) => void;
+  graphicPresets?: SavedGraphicPreset[];
+  titleInputs?: BroadcastInput[];
   onShowToast?: (msg: string) => void;
 }
 
@@ -71,6 +78,19 @@ const FONT_SCALE_OPTIONS: { id: BibleFontScale; label: string }[] = [
   { id: 'md', label: 'M' },
   { id: 'lg', label: 'L' },
   { id: 'xl', label: 'XL' },
+];
+
+const FX_OPTIONS: { id: BibleFxType; label: string; desc: string }[] = [
+  { id: 'none', label: 'None', desc: 'Instant cut' },
+  { id: 'fade', label: 'Fade', desc: 'Smooth crossfade' },
+  { id: 'typewriter', label: 'Type', desc: 'Type letters smoothly' },
+  { id: 'zoom-typewriter', label: 'Zoom + Type', desc: 'Zoom in & type text' },
+  { id: 'type-on', label: 'Type On', desc: 'Type letters with cursor' },
+  { id: 'zoom-type-on', label: 'Zoom + Type On', desc: 'Zoom & type with cursor' },
+  { id: 'slide-up', label: 'Slide Up', desc: 'Rise from bottom' },
+  { id: 'slide-left', label: 'Slide Left', desc: 'Glide from right' },
+  { id: 'zoom-in', label: 'Zoom In', desc: 'Gentle scale pop' },
+  { id: 'blur-reveal', label: 'Blur Reveal', desc: 'Focus sharpen in' },
 ];
 
 function normalizeSearchText(str: string): string {
@@ -217,6 +237,8 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
   onRemoveQueuedSong,
   songsState,
   onChangeSongsState,
+  graphicPresets = [],
+  titleInputs = [],
   onShowToast,
 }) => {
   const [leftTab, setLeftTab] = useState<'library' | 'queue'>('library');
@@ -226,6 +248,7 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
   );
   const [instantLiveOnClick, setInstantLiveOnClick] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [showFxMenu, setShowFxMenu] = useState(false);
 
   // Add / Edit song inline composer
   const [editorMode, setEditorMode] = useState<'closed' | 'create' | 'edit'>('closed');
@@ -276,34 +299,53 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
     [queuedSongIds, songs]
   );
 
-  // Live 16:9 broadcast output preview canvas
+  // Live 16:9 broadcast output preview canvas (animates smoothly while FX is playing)
   useEffect(() => {
     if (!open || minimized) return;
-    const canvas = previewCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    let raf = 0;
 
-    const w = canvas.width;
-    const h = canvas.height;
-    const grad = ctx.createLinearGradient(0, 0, w, h);
-    grad.addColorStop(0, '#161B33');
-    grad.addColorStop(0.55, '#1E1B4B');
-    grad.addColorStop(1, '#161B33');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+    const drawFrame = (nowMs: number) => {
+      const canvas = previewCanvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(w * 0.05, h * 0.05, w * 0.9, h * 0.9);
-    ctx.beginPath();
-    ctx.moveTo(w / 2, 0);
-    ctx.lineTo(w / 2, h);
-    ctx.moveTo(0, h / 2);
-    ctx.lineTo(w, h / 2);
-    ctx.stroke();
+      const w = canvas.width;
+      const h = canvas.height;
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#161B33');
+      grad.addColorStop(0.55, '#1E1B4B');
+      grad.addColorStop(1, '#161B33');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
 
-    renderSongsOverlayToContext(ctx, w, h, songsState, 1);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(w * 0.05, h * 0.05, w * 0.9, h * 0.9);
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 0);
+      ctx.lineTo(w / 2, h);
+      ctx.moveTo(0, h / 2);
+      ctx.lineTo(w, h / 2);
+      ctx.stroke();
+
+      renderSongsOverlayToContext(ctx, w, h, songsState, 1, nowMs);
+
+      const dur = Math.max(200, Math.min(4000, songsState.fxDurationMs ?? 800));
+      const fxActive =
+        songsState.fx &&
+        songsState.fx !== 'none' &&
+        songsState.fxTriggerMs &&
+        nowMs - songsState.fxTriggerMs < dur + 80;
+      if (fxActive) {
+        raf = requestAnimationFrame(drawFrame);
+      }
+    };
+
+    raf = requestAnimationFrame(drawFrame);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, [open, minimized, songsState]);
 
   const stageSlide = (
@@ -329,6 +371,8 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
       slideLabel: slide.label,
       lines: slide.lines,
       active: forceLive ? true : instantLiveOnClick ? true : prev.active,
+      fxTriggerMs:
+        prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
     }));
   };
 
@@ -799,8 +843,8 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
               </div>
             </div>
 
-            {/* Slide Transport Controls */}
-            <div className="grid grid-cols-[auto_1fr_auto_auto] gap-1.5">
+            {/* Slide Transport Controls + FX Popover */}
+            <div className="relative grid grid-cols-[auto_1fr_auto_auto_auto] gap-1.5">
               <button
                 type="button"
                 onClick={() => handleStepSlide(-1)}
@@ -818,6 +862,10 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                   onChangeSongsState((prev) => ({
                     ...prev,
                     active: !prev.active,
+                    fxTriggerMs:
+                      !prev.active && prev.fx && prev.fx !== 'none'
+                        ? performance.now()
+                        : prev.fxTriggerMs,
                   }))
                 }
                 className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all disabled:opacity-45 whitespace-nowrap ${
@@ -851,6 +899,20 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
 
               <button
                 type="button"
+                onClick={() => setShowFxMenu((v) => !v)}
+                title="Animation Effects (FX)"
+                className={`px-2 py-1.5 rounded-md border flex items-center gap-1 text-xs font-medium transition-colors ${
+                  showFxMenu || (songsState.fx && songsState.fx !== 'none')
+                    ? 'bg-studio-sec/85 text-white border-studio-pri/65'
+                    : 'bg-zinc-900 hover:bg-studio-sec/70 text-zinc-200 hover:text-white border-white/10 hover:border-studio-pri/45'
+                }`}
+              >
+                <Wand2 className="w-3.5 h-3.5 text-studio-pri-hi" />
+                <span>FX</span>
+              </button>
+
+              <button
+                type="button"
                 disabled={!selectedSong}
                 onClick={() => {
                   if (!selectedSong) return;
@@ -867,54 +929,373 @@ export const SongsStudioWindow: React.FC<SongsStudioWindowProps> = ({
                 )}
                 <span>Queue</span>
               </button>
+
+              {showFxMenu && (
+                <div className="absolute right-0 top-full mt-1.5 z-30 w-72 rounded-xl bg-studio-elev border border-white/15 shadow-2xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-white flex items-center gap-1.5">
+                      <Wand2 className="w-3.5 h-3.5 text-studio-pri-hi" />
+                      <span>Transition FX</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowFxMenu(false)}
+                      className="p-0.5 text-zinc-400 hover:text-white"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1">
+                    {FX_OPTIONS.map((opt) => {
+                      const active = (songsState.fx || 'none') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            onChangeSongsState((prev) => ({
+                              ...prev,
+                              fx: opt.id,
+                              fxTriggerMs: opt.id !== 'none' ? performance.now() : undefined,
+                            }))
+                          }
+                          className={`px-2 py-1.5 rounded-md border text-left transition-colors ${
+                            active
+                              ? 'bg-studio-pri text-white border-studio-pri-hi'
+                              : 'bg-studio-bg text-zinc-300 border-white/10 hover:text-white hover:border-studio-pri/50'
+                          }`}
+                        >
+                          <div className="text-[10.5px] font-semibold leading-tight">{opt.label}</div>
+                          <div className="text-[9px] opacity-75 truncate">{opt.desc}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-[10.5px] text-zinc-400 mb-1">
+                      <span>Duration</span>
+                      <span className="font-mono-tabular text-zinc-200">
+                        {songsState.fxDurationMs ?? 800} ms
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={300}
+                      max={4000}
+                      step={50}
+                      value={songsState.fxDurationMs ?? 800}
+                      onChange={(e) =>
+                        onChangeSongsState((prev) => ({
+                          ...prev,
+                          fxDurationMs: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-studio-pri cursor-pointer"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={songsState.lines.length === 0 || (songsState.fx || 'none') === 'none'}
+                    onClick={() =>
+                      onChangeSongsState((prev) => ({
+                        ...prev,
+                        fxTriggerMs: performance.now(),
+                      }))
+                    }
+                    className="w-full py-1.5 rounded-md bg-studio-sec hover:bg-studio-pri text-white border border-studio-pri/60 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>Preview FX</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Broadcast Styling Controls + Song Search directly below Accent */}
             <div className="p-2.5 rounded-lg bg-studio-bg border border-white/[0.08] space-y-2.5 text-xs">
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Display Layout</label>
+              <div className="space-y-1.5">
+                <label className="block text-[11px] text-zinc-400">Display Layout</label>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
-                  {LAYOUT_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() =>
-                        onChangeSongsState((prev) => ({ ...prev, layout: opt.id }))
-                      }
-                      className={`py-1 px-1.5 rounded-md border text-[10.5px] font-medium transition-all whitespace-nowrap ${
-                        songsState.layout === opt.id
-                          ? 'bg-studio-sec/85 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
-                          : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">Font Size</label>
-                  <div className="grid grid-cols-4 gap-1">
-                    {FONT_SCALE_OPTIONS.map((opt) => (
+                  {LAYOUT_OPTIONS.map((opt) => {
+                    const isActive = !songsState.customTitlePresetId && songsState.layout === opt.id;
+                    return (
                       <button
                         key={opt.id}
                         type="button"
                         onClick={() =>
-                          onChangeSongsState((prev) => ({ ...prev, fontScale: opt.id }))
+                          onChangeSongsState((prev) => ({
+                            ...prev,
+                            layout: opt.id,
+                            customTitlePresetId: null,
+                            customTitleConfig: null,
+                          }))
                         }
-                        className={`py-1 rounded-md border text-[11px] font-semibold transition-all ${
-                          songsState.fontScale === opt.id
-                            ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                        className={`py-1 px-1.5 rounded-md border text-[10.5px] font-medium transition-all whitespace-nowrap ${
+                          isActive
+                            ? 'bg-studio-sec/85 text-white border-studio-pri/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
                             : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
                         }`}
                       >
                         {opt.label}
                       </button>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
+
+                <div className="pt-1">
+                  <label className="block text-[10.5px] text-zinc-400 mb-0.5">
+                    Title Studio Layout
+                  </label>
+                  <select
+                    value={songsState.customTitlePresetId || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        onChangeSongsState((prev) => ({
+                          ...prev,
+                          customTitlePresetId: null,
+                          customTitleConfig: null,
+                        }));
+                        return;
+                      }
+                      if (val.startsWith('preset:')) {
+                        const id = val.slice(7);
+                        const preset = graphicPresets.find((p) => p.id === id);
+                        if (preset) {
+                          onChangeSongsState((prev) => ({
+                            ...prev,
+                            customTitlePresetId: val,
+                            customTitleConfig: preset.config,
+                            fxTriggerMs:
+                              prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
+                          }));
+                        }
+                      } else if (val.startsWith('input:')) {
+                        const id = val.slice(6);
+                        const ti = titleInputs.find((i) => i.id === id);
+                        if (ti?.titleConfig) {
+                          onChangeSongsState((prev) => ({
+                            ...prev,
+                            customTitlePresetId: val,
+                            customTitleConfig: ti.titleConfig!,
+                            fxTriggerMs:
+                              prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
+                          }));
+                        }
+                      }
+                    }}
+                    className="w-full px-2 py-1 text-[11px] bg-studio-card border border-white/15 rounded-md text-white focus:outline-none focus:border-studio-pri"
+                  >
+                    <option value="">Built-in Songs Layout</option>
+                    {graphicPresets.length > 0 && (
+                      <optgroup label="Saved Title Studio Presets">
+                        {graphicPresets.map((p) => (
+                          <option key={p.id} value={`preset:${p.id}`}>
+                            Preset: {p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {titleInputs.length > 0 && (
+                      <optgroup label="Title Inputs">
+                        {titleInputs.map((ti) => (
+                          <option key={ti.id} value={`input:${ti.id}`}>
+                            Input #{ti.number}: {ti.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              {/* Separate Lyric Size & Title Size Controls (S/M/L/XL + Custom px) */}
+              <div className="space-y-2">
+                {(() => {
+                  const isFS = songsState.layout === 'full-screen';
+                  const isCenter = songsState.layout === 'center-band';
+                  const lyrMult =
+                    songsState.fontScale === 'sm'
+                      ? 0.84
+                      : songsState.fontScale === 'lg'
+                      ? 1.16
+                      : songsState.fontScale === 'xl'
+                      ? 1.32
+                      : 1.0;
+                  const titScale = songsState.titleFontScale ?? 'md';
+                  const titMult =
+                    titScale === 'sm' ? 0.82 : titScale === 'lg' ? 1.2 : titScale === 'xl' ? 1.4 : 1.0;
+                  const defaultLyrPx = Math.round((isFS ? 69 : isCenter ? 54 : 41) * lyrMult);
+                  const defaultTitPx = Math.round((isFS ? 32 : 21) * titMult);
+                  const activeLyrPx = songsState.lyricFontSizeCustom ?? defaultLyrPx;
+                  const activeTitPx = songsState.titleFontSizeCustom ?? defaultTitPx;
+
+                  const updateCustomLyr = (next: number) =>
+                    onChangeSongsState((prev) => ({
+                      ...prev,
+                      lyricFontSizeCustom: Math.max(16, Math.min(140, Math.round(next))),
+                    }));
+                  const updateCustomTit = (next: number) =>
+                    onChangeSongsState((prev) => ({
+                      ...prev,
+                      titleFontSizeCustom: Math.max(12, Math.min(96, Math.round(next))),
+                    }));
+
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {/* Lyric Size */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                          <span>Lyric Size</span>
+                          {songsState.lyricFontSizeCustom && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onChangeSongsState((prev) => ({
+                                  ...prev,
+                                  lyricFontSizeCustom: undefined,
+                                }))
+                              }
+                              className="text-[10px] text-studio-pri-hi hover:text-white"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {FONT_SCALE_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                onChangeSongsState((prev) => ({
+                                  ...prev,
+                                  fontScale: opt.id,
+                                  lyricFontSizeCustom: undefined,
+                                }))
+                              }
+                              className={`py-1 rounded-md border text-[11px] font-semibold transition-all ${
+                                !songsState.lyricFontSizeCustom && songsState.fontScale === opt.id
+                                  ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                                  : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="Decrease lyric font size"
+                            onClick={() => updateCustomLyr(activeLyrPx - 2)}
+                            className="w-7 h-6 rounded border border-white/15 bg-studio-bg hover:bg-studio-sec/50 text-zinc-200 text-xs font-bold"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            aria-label="Custom lyric font size"
+                            min={16}
+                            max={140}
+                            value={activeLyrPx}
+                            onChange={(e) => {
+                              const val = parseInt(e.target.value, 10);
+                              if (Number.isFinite(val)) updateCustomLyr(val);
+                            }}
+                            className="flex-1 min-w-0 h-6 px-1.5 rounded border border-white/15 bg-studio-bg text-center text-[11px] font-mono-tabular text-zinc-100 focus:outline-none focus:border-studio-pri"
+                          />
+                          <span className="text-[10px] text-zinc-500">px</span>
+                          <button
+                            type="button"
+                            aria-label="Increase lyric font size"
+                            onClick={() => updateCustomLyr(activeLyrPx + 2)}
+                            className="w-7 h-6 rounded border border-white/15 bg-studio-bg hover:bg-studio-sec/50 text-zinc-200 text-xs font-bold"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Title Size */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                          <span>Title Size</span>
+                          {songsState.titleFontSizeCustom && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onChangeSongsState((prev) => ({
+                                  ...prev,
+                                  titleFontSizeCustom: undefined,
+                                }))
+                              }
+                              className="text-[10px] text-studio-pri-hi hover:text-white"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {FONT_SCALE_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                onChangeSongsState((prev) => ({
+                                  ...prev,
+                                  titleFontScale: opt.id,
+                                  titleFontSizeCustom: undefined,
+                                }))
+                              }
+                              className={`py-1 rounded-md border text-[11px] font-semibold transition-all ${
+                                !songsState.titleFontSizeCustom && titScale === opt.id
+                                  ? 'bg-studio-sec/85 text-white border-studio-pri/60'
+                                  : 'bg-studio-bg text-zinc-300 border-white/10 hover:bg-studio-sec/45 hover:text-white'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="Decrease title font size"
+                            onClick={() => updateCustomTit(activeTitPx - 2)}
+                            className="w-7 h-6 rounded border border-white/15 bg-studio-bg hover:bg-studio-sec/50 text-zinc-200 text-xs font-bold"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            aria-label="Custom title font size"
+                            min={12}
+                            max={96}
+                            value={activeTitPx}
+                            onChange={(e) => {
+                              const val = parseInt(e.target.value, 10);
+                              if (Number.isFinite(val)) updateCustomTit(val);
+                            }}
+                            className="flex-1 min-w-0 h-6 px-1.5 rounded border border-white/15 bg-studio-bg text-center text-[11px] font-mono-tabular text-zinc-100 focus:outline-none focus:border-studio-pri"
+                          />
+                          <span className="text-[10px] text-zinc-500">px</span>
+                          <button
+                            type="button"
+                            aria-label="Increase title font size"
+                            onClick={() => updateCustomTit(activeTitPx + 2)}
+                            className="w-7 h-6 rounded border border-white/15 bg-studio-bg hover:bg-studio-sec/50 text-zinc-200 text-xs font-bold"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div>
                   <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-1">

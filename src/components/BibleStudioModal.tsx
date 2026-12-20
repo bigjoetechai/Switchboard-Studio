@@ -38,7 +38,9 @@ import {
   DEFAULT_PINNED_BIBLE_VERSIONS,
   MAX_PINNED_BIBLE_VERSIONS,
   formatBibleReference,
+  normalizeBibleSearchText,
   parseBibleReference,
+  splitScriptureIntoSlides,
 } from '../data/bibleData';
 import { renderBibleOverlayToContext } from '../engine/videoCompositor';
 import { importBibleFile } from '../utils/bibleImporter';
@@ -216,6 +218,8 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
   const [selectedEndVerse, setSelectedEndVerse] = useState<number>(
     bibleState.scripture?.endVerse || 16
   );
+  const [splitBaseScripture, setSplitBaseScripture] = useState<BibleScriptureItem | null>(null);
+  const [activeSplitIndex, setActiveSplitIndex] = useState<number>(0);
 
   const [pinnedVersions, setPinnedVersions] = useState<BibleVersionCode[]>(() => {
     try {
@@ -414,12 +418,36 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
     return Array.from({ length: currentBook.chapters }, (_, i) => i + 1);
   }, [activeImportedBible, bookId, currentBook.chapters]);
 
+  const extraBookAliases = useMemo(() => {
+    const map: Record<number, string[]> = {};
+    const addAlias = (bId: number, val?: string) => {
+      const clean = val?.trim();
+      if (!clean) return;
+      if (!map[bId]) map[bId] = [];
+      if (!map[bId].includes(clean)) map[bId].push(clean);
+    };
+    // Prioritize active imported Bible first, then any other imported Bibles
+    const ordered = activeImportedBible
+      ? [activeImportedBible, ...importedBibles.filter((b) => b.code !== activeImportedBible.code)]
+      : importedBibles;
+    for (const ib of ordered) {
+      if (ib.bookNames) {
+        for (const [k, v] of Object.entries(ib.bookNames)) addAlias(Number(k), v);
+      }
+      if (ib.bookAbbreviations) {
+        for (const [k, v] of Object.entries(ib.bookAbbreviations)) addAlias(Number(k), v);
+      }
+    }
+    return map;
+  }, [activeImportedBible, importedBibles]);
+
   const liveParsedPreview = useMemo(() => {
     if (!quickInput.trim()) return null;
     const parsed = parseBibleReference(quickInput, {
       currentBookId: bookId,
       currentChapter: chapter,
       availableVersions: availableVersionCodes,
+      extraBookAliases,
     });
     if (!parsed) return null;
     const bookInfo = BIBLE_BOOKS.find((b) => b.id === parsed.bookId);
@@ -433,7 +461,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
         parsed.endVerse
       ),
     };
-  }, [quickInput, bookId, chapter, availableVersionCodes, getDisplayBookName]);
+  }, [quickInput, bookId, chapter, availableVersionCodes, extraBookAliases, getDisplayBookName]);
 
   const isCurrentVersionPinned = pinnedVersions.includes(bibleState.version);
 
@@ -620,6 +648,87 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
     }
   }, [open, minimized, leftTab, selectedStartVerse, chapterVerses.length]);
 
+  // Auto-load matching Dual-Version secondary scripture whenever primary scripture or secondary version changes
+  useEffect(() => {
+    if (!open || !bibleState.dualVersionEnabled || !bibleState.scripture) {
+      return;
+    }
+    const secVer =
+      bibleState.secondaryVersion && bibleState.secondaryVersion !== bibleState.version
+        ? bibleState.secondaryVersion
+        : availableVersionCodes.find((c) => c !== bibleState.version) || null;
+    if (!secVer) return;
+    if (secVer !== bibleState.secondaryVersion) {
+      onChangeBibleState((prev) => ({ ...prev, secondaryVersion: secVer }));
+    }
+
+    const prim = bibleState.scripture;
+    const imp = importedBibles.find((b) => b.code === secVer);
+    let cancelled = false;
+
+    const commitSecondary = (verses: BibleVerseRow[]) => {
+      if (cancelled || verses.length === 0) return;
+      const slice = verses.filter((v) => v.verse >= prim.startVerse && v.verse <= prim.endVerse);
+      if (slice.length === 0) return;
+      const bookInfo = BIBLE_BOOKS.find((b) => b.id === prim.bookId);
+      const localName = imp?.bookNames?.[prim.bookId]?.trim() || bookInfo?.name || prim.bookName;
+      const secItem: BibleScriptureItem = {
+        id: `sec-${secVer}-${prim.bookId}-${prim.chapter}-${prim.startVerse}-${prim.endVerse}`,
+        bookId: prim.bookId,
+        bookName: localName,
+        chapter: prim.chapter,
+        startVerse: prim.startVerse,
+        endVerse: prim.endVerse,
+        version: secVer,
+        reference: formatBibleReference(localName, prim.chapter, prim.startVerse, prim.endVerse),
+        text: slice.map((v) => v.text).join(' '),
+        rawVerses: slice.map((v) => ({ verse: v.verse, text: v.text, html: v.html })),
+      };
+      onChangeBibleState((prev) => ({ ...prev, secondaryScripture: secItem }));
+    };
+
+    if (imp) {
+      const localVerses = imp.books[prim.bookId]?.[prim.chapter];
+      if (localVerses && localVerses.length > 0) {
+        commitSecondary(localVerses);
+      } else {
+        onChangeBibleState((prev) =>
+          prev.secondaryScripture ? { ...prev, secondaryScripture: null } : prev
+        );
+      }
+      return;
+    }
+
+    fetch(
+      `/api/bible/chapter?version=${encodeURIComponent(secVer)}&book=${prim.bookId}&chapter=${prim.chapter}`
+    )
+      .then(async (res) => {
+        const data = (await res.json()) as { verses?: BibleVerseRow[] };
+        if (res.ok && Array.isArray(data.verses)) {
+          commitSecondary(data.verses);
+        }
+      })
+      .catch(() => {
+        // ignore secondary fetch failures when offline
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    open,
+    bibleState.dualVersionEnabled,
+    bibleState.secondaryVersion,
+    bibleState.version,
+    bibleState.scripture?.bookId,
+    bibleState.scripture?.chapter,
+    bibleState.scripture?.startVerse,
+    bibleState.scripture?.endVerse,
+    importedBibles,
+    availableVersionCodes,
+  ]);
+
   // Live 16:9 broadcast output preview canvas (animates smoothly while FX is playing)
   useEffect(() => {
     if (!open || minimized) return;
@@ -773,6 +882,44 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
     }
   };
 
+  const applyScriptureWithAutoSplit = useCallback(
+    (built: BibleScriptureItem, forceLive?: boolean, splitIdx = 0) => {
+      if (bibleState.autoSplitLong) {
+        const slides = splitScriptureIntoSlides(built, bibleState.splitMaxChars ?? 190);
+        if (slides.length > 1) {
+          const clamped = Math.max(0, Math.min(slides.length - 1, splitIdx));
+          setSplitBaseScripture(built);
+          setActiveSplitIndex(clamped);
+          onChangeBibleState((prev) => ({
+            ...prev,
+            scripture: slides[clamped],
+            active: forceLive ? true : instantLiveOnClick ? true : prev.active,
+            fxTriggerMs:
+              prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
+          }));
+          return;
+        }
+      }
+      setSplitBaseScripture(null);
+      setActiveSplitIndex(0);
+      onChangeBibleState((prev) => ({
+        ...prev,
+        scripture: { ...built, slideIndex: undefined, totalSlides: undefined },
+        active: forceLive ? true : instantLiveOnClick ? true : prev.active,
+        fxTriggerMs:
+          prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
+      }));
+    },
+    [bibleState.autoSplitLong, bibleState.splitMaxChars, instantLiveOnClick, onChangeBibleState]
+  );
+
+  const activeSplitSlides = useMemo(() => {
+    if (!bibleState.autoSplitLong) return [];
+    const base = splitBaseScripture || bibleState.scripture;
+    if (!base) return [];
+    return splitScriptureIntoSlides(base, bibleState.splitMaxChars ?? 190);
+  }, [bibleState.autoSplitLong, bibleState.splitMaxChars, splitBaseScripture, bibleState.scripture]);
+
   const handleSelectVerse = (verseNum: number, shiftKey: boolean, forceLive = false) => {
     let nextStart = verseNum;
     let nextEnd = verseNum;
@@ -792,17 +939,26 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
       bibleState.version
     );
     if (built) {
-      onChangeBibleState((prev) => ({
-        ...prev,
-        scripture: built,
-        active: forceLive ? true : instantLiveOnClick ? true : prev.active,
-        fxTriggerMs:
-          prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
-      }));
+      applyScriptureWithAutoSplit(built, forceLive, 0);
     }
   };
 
   const handleStepVerse = (delta: -1 | 1) => {
+    // Step through Auto-Split sub-slides first before jumping to next/previous verse
+    if (bibleState.autoSplitLong && activeSplitSlides.length > 1) {
+      const nextSplit = activeSplitIndex + delta;
+      if (nextSplit >= 0 && nextSplit < activeSplitSlides.length) {
+        setActiveSplitIndex(nextSplit);
+        onChangeBibleState((prev) => ({
+          ...prev,
+          scripture: activeSplitSlides[nextSplit],
+          fxTriggerMs:
+            prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
+        }));
+        return;
+      }
+    }
+
     if (chapterVerses.length === 0) return;
     const maxV = chapterVerses[chapterVerses.length - 1].verse;
     const target = delta > 0 ? selectedEndVerse + 1 : selectedStartVerse - 1;
@@ -831,6 +987,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
       currentBookId: bookId,
       currentChapter: chapter,
       availableVersions: availableVersionCodes,
+      extraBookAliases,
     });
 
     if (parsed) {
@@ -879,13 +1036,10 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
     setLeftTab('search');
     setSearchError('');
 
-    // Offline multi-word tokenized search inside imported Bible if selected
+    // Offline accent- and special-letter-insensitive search inside imported Bible if selected
     if (activeImportedBible) {
-      const needle = trimmed.toLowerCase();
-      const tokens = needle
-        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-        .split(/\s+/)
-        .filter(Boolean);
+      const needleNorm = normalizeBibleSearchText(trimmed);
+      const tokens = needleNorm.split(/\s+/).filter(Boolean);
       const exactMatches: BibleSearchResult[] = [];
       const tokenMatches: BibleSearchResult[] = [];
       for (const bKey of Object.keys(activeImportedBible.books)) {
@@ -895,8 +1049,8 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
         for (const cKey of Object.keys(chMap)) {
           const cNum = Number(cKey);
           for (const v of chMap[cNum]) {
-            const hay = v.text.toLowerCase();
-            if (hay.includes(needle)) {
+            const hayNorm = normalizeBibleSearchText(v.text);
+            if (needleNorm && hayNorm.includes(needleNorm)) {
               exactMatches.push({
                 book: bNum,
                 bookName: bName,
@@ -904,7 +1058,7 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
                 verse: v.verse,
                 text: v.text,
               });
-            } else if (tokens.length > 1 && tokens.every((tk) => hay.includes(tk))) {
+            } else if (tokens.length > 1 && tokens.every((tk) => hayNorm.includes(tk))) {
               tokenMatches.push({
                 book: bNum,
                 bookName: bName,
@@ -1785,7 +1939,15 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
               </span>
               <span className="font-mono-tabular text-studio-pri-hi truncate">
                 {bibleState.scripture
-                  ? `${bibleState.scripture.reference} · ${bibleState.scripture.version}`
+                  ? `${bibleState.scripture.reference}${
+                      bibleState.autoSplitLong && activeSplitSlides.length > 1
+                        ? ` (${activeSplitIndex + 1}/${activeSplitSlides.length})`
+                        : ''
+                    } · ${bibleState.scripture.version}${
+                      bibleState.dualVersionEnabled && bibleState.secondaryVersion
+                        ? ` + ${bibleState.secondaryVersion}`
+                        : ''
+                    }`
                   : 'No verse selected'}
               </span>
             </div>
@@ -2347,7 +2509,140 @@ export const BibleStudioModal: React.FC<BibleStudioModalProps> = ({
                   />
                   <span>Version ({bibleState.version})</span>
                 </label>
+
+                <label
+                  title="Automatically break long scriptures across readable slides"
+                  className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bibleState.autoSplitLong)}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      const base = splitBaseScripture || bibleState.scripture;
+                      if (enabled && base) {
+                        const slides = splitScriptureIntoSlides(
+                          base,
+                          bibleState.splitMaxChars ?? 190
+                        );
+                        setSplitBaseScripture(slides.length > 1 ? base : null);
+                        setActiveSplitIndex(0);
+                        onChangeBibleState((prev) => ({
+                          ...prev,
+                          autoSplitLong: true,
+                          scripture: slides[0] || prev.scripture,
+                        }));
+                      } else {
+                        setSplitBaseScripture(null);
+                        setActiveSplitIndex(0);
+                        onChangeBibleState((prev) => ({
+                          ...prev,
+                          autoSplitLong: false,
+                          scripture: base
+                            ? { ...base, slideIndex: undefined, totalSlides: undefined }
+                            : prev.scripture,
+                        }));
+                      }
+                    }}
+                    className="rounded border-white/20 bg-zinc-900 accent-studio-pri"
+                  />
+                  <span>
+                    Auto-Split
+                    {bibleState.autoSplitLong && activeSplitSlides.length > 1
+                      ? ` (${activeSplitIndex + 1}/${activeSplitSlides.length})`
+                      : ''}
+                  </span>
+                </label>
               </div>
+            </div>
+
+            {/* Dual-Version Scripture Display */}
+            <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none font-medium">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bibleState.dualVersionEnabled)}
+                    onChange={(e) => {
+                      const nextOn = e.target.checked;
+                      const fallbackSec =
+                        availableVersionCodes.find((c) => c !== bibleState.version) || null;
+                      onChangeBibleState((prev) => ({
+                        ...prev,
+                        dualVersionEnabled: nextOn,
+                        secondaryVersion: prev.secondaryVersion || fallbackSec,
+                        secondaryScripture: nextOn ? prev.secondaryScripture : null,
+                      }));
+                    }}
+                    className="rounded border-white/20 bg-zinc-900 accent-studio-pri"
+                  />
+                  <span>Dual Version</span>
+                </label>
+
+                {bibleState.dualVersionEnabled && (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="Secondary Bible version"
+                      value={bibleState.secondaryVersion || ''}
+                      onChange={(e) =>
+                        onChangeBibleState((prev) => ({
+                          ...prev,
+                          secondaryVersion: (e.target.value || null) as BibleVersionCode | null,
+                        }))
+                      }
+                      className="px-2 py-0.5 text-[11px] bg-studio-card border border-white/15 rounded text-white focus:outline-none focus:border-studio-pri"
+                    >
+                      {availableVersionCodes
+                        .filter((code) => code !== bibleState.version)
+                        .map((code) => (
+                          <option key={code} value={code}>
+                            {code}
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      title="Decrease secondary version font size"
+                      onClick={() =>
+                        onChangeBibleState((prev) => ({
+                          ...prev,
+                          secondaryFontSizeCustom: Math.max(
+                            14,
+                            (prev.secondaryFontSizeCustom ?? 24) - 2
+                          ),
+                        }))
+                      }
+                      className="w-6 h-5 rounded border border-white/15 bg-studio-card hover:bg-studio-sec/50 text-zinc-200 text-[11px] font-bold"
+                    >
+                      −
+                    </button>
+                    <span className="text-[10px] font-mono-tabular text-zinc-300 w-7 text-center">
+                      {bibleState.secondaryFontSizeCustom ?? 'auto'}
+                    </span>
+                    <button
+                      type="button"
+                      title="Increase secondary version font size"
+                      onClick={() =>
+                        onChangeBibleState((prev) => ({
+                          ...prev,
+                          secondaryFontSizeCustom: Math.min(
+                            80,
+                            (prev.secondaryFontSizeCustom ?? 24) + 2
+                          ),
+                        }))
+                      }
+                      className="w-6 h-5 rounded border border-white/15 bg-studio-card hover:bg-studio-sec/50 text-zinc-200 text-[11px] font-bold"
+                    >
+                      +
+                    </button>
+                  </div>
+                )}
+              </div>
+              {bibleState.dualVersionEnabled && bibleState.secondaryScripture && (
+                <p className="text-[10.5px] text-zinc-400 truncate">
+                  2nd: <span className="text-studio-pri-hi font-semibold">{bibleState.secondaryScripture.version}</span> · {bibleState.secondaryScripture.text}
+                </p>
+              )}
             </div>
           </div>
         </div>

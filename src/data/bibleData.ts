@@ -1,4 +1,4 @@
-import { BibleDisplayState, BibleVersionCode } from '../types/broadcast';
+import { BibleDisplayState, BibleScriptureItem, BibleVersionCode } from '../types/broadcast';
 
 export interface BibleVersionInfo {
   code: BibleVersionCode;
@@ -240,18 +240,45 @@ export interface ParsedBibleReference {
   versionCode?: BibleVersionCode;
 }
 
+/**
+ * Normalizes Bible text & search queries for accent-, diacritic-, and
+ * West African special-letter-insensitive matching (e.g. Ga/Twi/Ewe:
+ * "nyonmo" matches "Nyɔŋmɔ", "ejaake" matches "Ejaakɛ").
+ */
+export function normalizeBibleSearchText(str: string): string {
+  return str
+    .toLowerCase()
+    .replace(/ɔ/g, 'o')
+    .replace(/ɛ/g, 'e')
+    .replace(/ŋ/g, 'n')
+    .replace(/ƒ/g, 'f')
+    .replace(/ɣ/g, 'g')
+    .replace(/ʋ/g, 'v')
+    .replace(/ɖ/g, 'd')
+    .replace(/ɩ/g, 'i')
+    .replace(/ʊ/g, 'u')
+    .replace(/œ/g, 'oe')
+    .replace(/æ/g, 'ae')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export interface ParseBibleContext {
   currentBookId?: number;
   currentChapter?: number;
   availableVersions?: BibleVersionCode[];
+  /** Optional localized book names & abbreviations keyed by bookId (1..66) */
+  extraBookAliases?: Record<number, string[]>;
 }
 
-function findBibleBook(bookRawInput: string): BibleBookInfo | undefined {
-  let bookRaw = bookRawInput
-    .replace(/\./g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+function findBibleBook(
+  bookRawInput: string,
+  extraBookAliases?: Record<number, string[]>
+): BibleBookInfo | undefined {
+  let bookRaw = normalizeBibleSearchText(bookRawInput.replace(/\./g, ' '));
 
   // Normalize ordinal/Roman book prefixes: "1st", "first", "i " -> "1 "
   bookRaw = bookRaw
@@ -265,19 +292,29 @@ function findBibleBook(bookRawInput: string): BibleBookInfo | undefined {
   const bookCompact = bookRaw.replace(/\s+/g, '');
   if (!bookCompact) return undefined;
 
-  // 1. Exact full name or alias match
-  const exact = BIBLE_BOOKS.find((b) => {
-    const lowerName = b.name.toLowerCase();
-    const compactName = lowerName.replace(/\s+/g, '');
-    if (lowerName === bookRaw || compactName === bookCompact) return true;
-    return b.aliases.some((a) => a === bookRaw || a.replace(/\s+/g, '') === bookCompact);
-  });
+  const getAllAliases = (b: BibleBookInfo): string[] => {
+    const extras = extraBookAliases?.[b.id] || [];
+    const normExtras = extras
+      .map((e) => normalizeBibleSearchText(e.replace(/\./g, ' ')))
+      .filter(Boolean);
+    return [normalizeBibleSearchText(b.name), ...b.aliases, ...normExtras];
+  };
+
+  // 1. Exact full name or alias match (including localized names/abbreviations)
+  const exact = BIBLE_BOOKS.find((b) =>
+    getAllAliases(b).some((a) => a === bookRaw || a.replace(/\s+/g, '') === bookCompact)
+  );
   if (exact) return exact;
 
-  // 2. Prefix match (min 2 chars for unambiguous numbered books, 3+ chars generally)
+  // 2. Prefix match (min 3 chars generally, or 2+ chars matching localized name/abbrev)
   return BIBLE_BOOKS.find((b) => {
-    const compactName = b.name.toLowerCase().replace(/\s+/g, '');
-    return bookCompact.length >= 3 && compactName.startsWith(bookCompact);
+    if (bookCompact.length < 2) return false;
+    const candidates = getAllAliases(b).map((a) => a.replace(/\s+/g, ''));
+    return candidates.some((c) => {
+      if (bookCompact.length >= 3) return c.startsWith(bookCompact);
+      // 2-char match only for exact localized prefix on short books (avoid false positives)
+      return c === bookCompact;
+    });
   });
 }
 
@@ -340,9 +377,9 @@ function parseChapterVerseTail(
 }
 
 /**
- * Parses natural & shorthand Bible references:
- * - "matt 2 3" -> Matthew 2:3
- * - "joh 1 2" -> John 1:2
+ * Parses natural & shorthand Bible references (including localized Unicode book names):
+ * - "matt 2 3" / "mateo 5 1" -> Matthew 2:3 / Mateo 5:1
+ * - "joh 1 2" / "yoh 3 16" -> John 1:2 / Yohane 3:16
  * - "joh 1 2-6" / "joh 1 2 to 6" / "joh 1 2 6" -> John 1:2-6
  * - "1:2-6" / "1:2" / "2 3" / "2 3-6" -> current book chapter & verse(s)
  * - "v 16" / ":16-18" -> current book & current chapter verse(s)
@@ -399,7 +436,6 @@ export function parseBibleReference(
     cleaned
   );
   if (chapterOnlyOrPair) {
-    // Reject bare single number unless explicitly prefixed with "ch"/"chapter" so plain numbers don't mis-fire
     const isBareSingleNumber = /^\d+$/.test(cleaned);
     if (!isBareSingleNumber) {
       const parsedTail = parseChapterVerseTail(cleaned, currentBook.chapters === 1);
@@ -415,15 +451,14 @@ export function parseBibleReference(
     }
   }
 
-  // 3. Book + Chapter/Verse reference:
-  //    "matt 2 3", "joh 1 2", "1 cor 13 4-7", "1st jn 4:8", "romans chapter 8 verse 28"
+  // 3. Book + Chapter/Verse reference (Unicode letter aware for localized names like Ŋmalɛ / Yohane / Mateo):
   const bookRefMatch =
-    /^((?:[1-3](?:st|nd|rd)?|first|second|third|iii|ii|i)\s+[a-zA-Z][a-zA-Z\s.]*|[1-3]?[a-zA-Z][a-zA-Z\s.]*?)\s+((?:(?:chapters?|chap|ch)\.?\s*)?\d.*)$/i.exec(
+    /^((?:[1-3](?:st|nd|rd)?|first|second|third|iii|ii|i)\s+\p{L}[\p{L}\p{M}\s.'’-]*|[1-3]?\p{L}[\p{L}\p{M}\s.'’-]*?)\s+((?:(?:chapters?|chap|ch)\.?\s*)?\d.*)$/iu.exec(
       cleaned
     );
   if (!bookRefMatch) return null;
 
-  const matchedBook = findBibleBook(bookRefMatch[1]);
+  const matchedBook = findBibleBook(bookRefMatch[1], context?.extraBookAliases);
   if (!matchedBook) return null;
 
   const parsedTail = parseChapterVerseTail(bookRefMatch[2], matchedBook.chapters === 1);
@@ -436,6 +471,120 @@ export function parseBibleReference(
     endVerse: Math.max(1, parsedTail.endVerse),
     versionCode,
   };
+}
+
+/**
+ * Splits a long scripture text into clean broadcast-sized slides along sentence,
+ * clause, or word boundaries. Returns a single-item array if already short.
+ */
+export function splitScriptureIntoSlides(
+  scripture: BibleScriptureItem,
+  maxChars = 190
+): BibleScriptureItem[] {
+  const limit = Math.max(80, Math.min(480, Math.round(maxChars)));
+
+  const splitSingleText = (text: string): string[] => {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    if (clean.length <= limit) return [clean];
+
+    // Prefer sentence boundaries, then clause boundaries, then word boundaries
+    const chunks: string[] = [];
+    let remaining = clean;
+    while (remaining.length > limit) {
+      const windowSlice = remaining.slice(0, limit + 1);
+      // 1. Sentence end near the second half of the window
+      let splitAt = -1;
+      for (const m of windowSlice.matchAll(/[.!?]["'”’)]?\s+/g)) {
+        const endIdx = (m.index ?? 0) + m[0].length;
+        if (endIdx >= limit * 0.45 && endIdx <= limit) splitAt = endIdx;
+      }
+      // 2. Clause boundary (; : , —)
+      if (splitAt === -1) {
+        for (const m of windowSlice.matchAll(/[;:,\u2014]["'”’)]?\s+/g)) {
+          const endIdx = (m.index ?? 0) + m[0].length;
+          if (endIdx >= limit * 0.45 && endIdx <= limit) splitAt = endIdx;
+        }
+      }
+      // 3. Word boundary
+      if (splitAt === -1) {
+        const lastSpace = windowSlice.lastIndexOf(' ');
+        splitAt = lastSpace > limit * 0.3 ? lastSpace + 1 : limit;
+      }
+      const part = remaining.slice(0, splitAt).trim();
+      if (part) chunks.push(part);
+      remaining = remaining.slice(splitAt).trim();
+    }
+    if (remaining) chunks.push(remaining);
+    return chunks;
+  };
+
+  // Multi-verse range: pack whole verses first, splitting individual long verses if needed
+  if (scripture.rawVerses && scripture.rawVerses.length > 1) {
+    const slideRawGroups: { verse: number; text: string; html?: string }[][] = [];
+    let curGroup: { verse: number; text: string; html?: string }[] = [];
+    let curLen = 0;
+
+    for (const rv of scripture.rawVerses) {
+      const vLen = rv.text.length + 4;
+      if (curGroup.length > 0 && curLen + vLen > limit) {
+        slideRawGroups.push(curGroup);
+        curGroup = [];
+        curLen = 0;
+      }
+      if (rv.text.length > limit) {
+        if (curGroup.length > 0) {
+          slideRawGroups.push(curGroup);
+          curGroup = [];
+          curLen = 0;
+        }
+        const parts = splitSingleText(rv.text);
+        for (const p of parts) {
+          slideRawGroups.push([{ verse: rv.verse, text: p }]);
+        }
+      } else {
+        curGroup.push(rv);
+        curLen += vLen;
+      }
+    }
+    if (curGroup.length > 0) slideRawGroups.push(curGroup);
+
+    if (slideRawGroups.length <= 1) {
+      return [{ ...scripture, slideIndex: 0, totalSlides: 1 }];
+    }
+
+    return slideRawGroups.map((group, idx) => ({
+      ...scripture,
+      id: `${scripture.id}-s${idx}`,
+      text: group.map((g) => g.text).join(' '),
+      html: group.some((g) => Boolean(g.html))
+        ? group.map((g) => g.html || g.text).join(' ')
+        : undefined,
+      rawVerses: group,
+      slideIndex: idx,
+      totalSlides: slideRawGroups.length,
+    }));
+  }
+
+  // Single verse
+  const baseText =
+    scripture.rawVerses && scripture.rawVerses.length === 1
+      ? scripture.rawVerses[0].text
+      : scripture.text;
+  const parts = splitSingleText(baseText);
+  if (parts.length <= 1) {
+    return [{ ...scripture, slideIndex: 0, totalSlides: 1 }];
+  }
+
+  return parts.map((part, idx) => ({
+    ...scripture,
+    id: `${scripture.id}-s${idx}`,
+    text: part,
+    html: undefined,
+    rawVerses: [{ verse: scripture.startVerse, text: part }],
+    slideIndex: idx,
+    totalSlides: parts.length,
+  }));
 }
 
 export const INITIAL_BIBLE_DISPLAY_STATE: BibleDisplayState = {

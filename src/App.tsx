@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Bookmark, ListOrdered, Music, PhoneCall, ScrollText, Settings, Type, X } from 'lucide-react';
+import { BookOpen, Bookmark, Layers, ListOrdered, Music, PhoneCall, ScrollText, Settings, Type, X } from 'lucide-react';
 import {
   INITIAL_INPUTS,
   INITIAL_INPUT_COLOR_GROUPS,
@@ -40,6 +40,7 @@ import {
   SavedGraphicPreset,
   ServiceCueItem,
   ShortcutBinding,
+  ShowProfile,
   SongItem,
   SongsDisplayState,
   StingerConfig,
@@ -137,6 +138,7 @@ import {
   PRODUCTION_SETUP_DONE_KEY,
   ProductionSetupModal,
 } from './components/ProductionSetupModal';
+import { ShowProfilesModal } from './components/ShowProfilesModal';
 import {
   DesktopCapturePickerModal,
   ExternalOutputModal,
@@ -358,6 +360,7 @@ export default function App() {
     open: boolean;
     isFirstRun: boolean;
   }>({ open: false, isFirstRun: false });
+  const [showProfilesOpen, setShowProfilesOpen] = useState<boolean>(false);
   const [focusedFloatingWindow, setFocusedFloatingWindow] = useState<
     'bible' | 'songs' | 'runsheet' | 'teleprompter' | 'title' | 'videocalls' | 'addinput' | 'settings'
   >('bible');
@@ -3833,7 +3836,8 @@ export default function App() {
                 pgmCanvas.width,
                 pgmCanvas.height,
                 s.songsState,
-                songsOpacityRef.current
+                songsOpacityRef.current,
+                timeMs
               );
             }
           }
@@ -3938,7 +3942,8 @@ export default function App() {
                 vw,
                 vh,
                 s.songsState,
-                songsOpacityRef.current
+                songsOpacityRef.current,
+                timeMs
               );
             }
             if (ftbOpacityRef.current > 0.005) {
@@ -7531,6 +7536,7 @@ export default function App() {
             slideIndex: 0,
             slideLabel: song.slides[0].label,
             lines: song.slides[0].lines,
+            fxTriggerMs: prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
           }));
           showToast(`Cue Live · Song: ${song.title}`);
         }
@@ -7541,6 +7547,7 @@ export default function App() {
           active: true,
           version: cue.scripture!.version,
           scripture: cue.scripture!,
+          fxTriggerMs: prev.fx && prev.fx !== 'none' ? performance.now() : prev.fxTriggerMs,
         }));
         showToast(`Cue Live · ${cue.scripture.reference}`);
       } else if (cue.kind === 'input' && cue.inputId) {
@@ -7579,6 +7586,19 @@ export default function App() {
         };
       }
     }
+    if (bibleState.active && bibleState.scripture) {
+      const scr = bibleState.scripture;
+      const nextVerseNum = scr.endVerse + 1;
+      const imp = importedBibles.find((b) => b.code === scr.version);
+      const chVerses = imp?.books[scr.bookId]?.[scr.chapter];
+      const nextVerseObj = chVerses?.find((v) => v.verse === nextVerseNum);
+      if (nextVerseObj) {
+        return {
+          label: `${scr.bookName} ${scr.chapter}:${nextVerseObj.verse}`,
+          text: nextVerseObj.text,
+        };
+      }
+    }
     if (serviceCues.length > 0) {
       const nextCue = serviceCues[activeCueIndex + 1];
       if (nextCue) {
@@ -7589,7 +7609,17 @@ export default function App() {
       }
     }
     return null;
-  }, [songsState.active, songsState.songId, songsState.slideIndex, songsLibrary, serviceCues, activeCueIndex]);
+  }, [
+    songsState.active,
+    songsState.songId,
+    songsState.slideIndex,
+    songsLibrary,
+    bibleState.active,
+    bibleState.scripture,
+    importedBibles,
+    serviceCues,
+    activeCueIndex,
+  ]);
 
   // Live Studio WebSocket Host for Mobile Web Controller (/ws/remote?role=studio)
   const remoteHandlersRef = useRef({
@@ -8387,6 +8417,37 @@ export default function App() {
     [showToast]
   );
 
+  const handleApplyShowProfile = useCallback(
+    (profile: ShowProfile) => {
+      setStudioPreferences((prev) => ({
+        ...prev,
+        outputSize: profile.outputSize,
+        masterFrameRate: profile.masterFrameRate,
+        outputAspectRatio: profile.outputAspectRatio,
+      }));
+      setBibleState((prev) => ({
+        ...prev,
+        version: profile.bibleVersion,
+        layout: profile.bibleLayout,
+        fontScale: profile.bibleFontScale,
+        verseFontScale: profile.bibleVerseFontScale,
+        fx: profile.bibleFx,
+        showVerseNumber: profile.bibleShowVerseNumber,
+        dualVersionEnabled: profile.bibleDualVersionEnabled,
+        secondaryVersion: profile.bibleSecondaryVersion,
+        autoSplitLong: profile.bibleAutoSplitLong,
+      }));
+      setSongsState((prev) => ({
+        ...prev,
+        layout: profile.songsLayout,
+        fx: profile.songsFx,
+        fontScale: profile.songsFontScale,
+      }));
+      showToast(`Applied show profile "${profile.name}"`);
+    },
+    [showToast]
+  );
+
   return (
     <div className="w-screen h-screen overflow-hidden bg-studio-outer flex flex-col">
       {showIntro && <IntroSplash onComplete={handleIntroComplete} />}
@@ -8398,6 +8459,15 @@ export default function App() {
         currentAspectRatio={studioPreferences.outputAspectRatio}
         onConfirm={handleConfirmProductionSetup}
         onClose={() => setProductionSetupModal({ open: false, isFirstRun: false })}
+      />
+      <ShowProfilesModal
+        open={showProfilesOpen}
+        onClose={() => setShowProfilesOpen(false)}
+        studioPreferences={studioPreferences}
+        bibleState={bibleState}
+        songsState={songsState}
+        onApplyProfile={handleApplyShowProfile}
+        onShowToast={showToast}
       />
       <div className="w-full h-full flex flex-col overflow-hidden bg-studio-bg bg-[radial-gradient(ellipse_at_top,_var(--t-glow),_transparent_52%),radial-gradient(ellipse_at_bottom_right,_var(--t-glow-2),_transparent_62%)] text-studio-fg">
       {/* TOP BAR: Wordmark — Studio Nav — Settings */}
@@ -8479,6 +8549,15 @@ export default function App() {
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowProfilesOpen(true)}
+            title="Show Profiles (Save/Switch Production Setups)"
+            className="px-2.5 py-1 text-xs font-medium rounded-md border bg-zinc-950/80 hover:bg-studio-sec/75 text-zinc-200 hover:text-white border-white/12 hover:border-studio-pri/50 transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1.5"
+          >
+            <Layers className="w-3.5 h-3.5 text-studio-pri-hi" />
+            <span>Profiles</span>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -9256,6 +9335,8 @@ export default function App() {
         onRemoveQueuedSong={handleRemoveQueuedSong}
         songsState={songsState}
         onChangeSongsState={setSongsState}
+        graphicPresets={graphicPresets}
+        titleInputs={inputs.filter((i) => i.type === 'title')}
         onShowToast={showToast}
       />
 

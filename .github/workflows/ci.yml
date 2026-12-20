@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build:
+    name: Type-check & Compile
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Type-check (tsc)
+        run: npm run lint
+
+      - name: Generate desktop icons
+        run: node scripts/generate-desktop-icons.mjs
+
+      - name: Build web app & desktop server
+        run: npm run build:desktop
+
+      - name: Upload compiled web & server bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: switchboard-web-server
+          path: |
+            dist/
+            dist-server/
+            build/
+          retention-days: 7

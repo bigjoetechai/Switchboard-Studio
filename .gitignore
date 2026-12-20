@@ -8,3 +8,5 @@ coverage/
 *.log
 .env*
 !.env.example
+# Local runtime data (e.g. imported/licensed Bible libraries)
+.data/

@@ -5,8 +5,8 @@ import {
   RotateCcw,
   Layers,
   EyeOff,
-  Maximize2,
   Monitor,
+  Presentation,
   Radio,
   Disc,
   Square,
@@ -1003,7 +1003,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                 : 'bg-zinc-950/80 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
             }`}
           >
-            <Maximize2 className="w-3 h-3 shrink-0" />
+            <Monitor className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">Audience</span>
           </button>
           <button
@@ -1017,7 +1017,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                 : 'bg-zinc-950/80 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
             }`}
           >
-            <Monitor className="w-3.5 h-3.5 shrink-0" />
+            <Presentation className="w-3.5 h-3.5 shrink-0" />
           </button>
         </div>
 

@@ -1,0 +1,275 @@
+name: Auto Release & Compile
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+      - master
+    paths:
+      - 'package.json'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override (e.g. 1.0.1). Leave blank to use package.json.'
+        required: false
+        type: string
+      build_desktop:
+        description: 'Build desktop installers (Windows, macOS, Linux)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-version:
+    name: Detect Version Update
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.detect.outputs.should_release }}
+      version: ${{ steps.detect.outputs.version }}
+      tag: ${{ steps.detect.outputs.tag }}
+      build_desktop: ${{ steps.detect.outputs.build_desktop }}
+      prev_tag: ${{ steps.detect.outputs.prev_tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for version bump or tag
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          BUILD_DESKTOP="${{ inputs.build_desktop != false && 'true' || 'false' }}"
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW_VER="${{ inputs.version }}"
+            if [[ -z "$RAW_VER" ]]; then
+              RAW_VER="$PKG_VERSION"
+            fi
+            VERSION="${RAW_VER#v}"
+            TAG="v${VERSION}"
+            SHOULD_RELEASE="true"
+          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+            VERSION="${TAG#v}"
+            SHOULD_RELEASE="true"
+          else
+            BEFORE="${{ github.event.before }}"
+            PREV_VERSION=""
+            if [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]]; then
+              PREV_VERSION="$(git show "${BEFORE}:package.json" 2>/dev/null | node -e "const fs = require('fs'); const s = fs.readFileSync(0,'utf8'); console.log(s ? JSON.parse(s).version : '');" || true)"
+            fi
+            VERSION="$PKG_VERSION"
+            TAG="v${VERSION}"
+            if [[ "$VERSION" != "$PREV_VERSION" ]] && ! git rev-parse "$TAG" >/dev/null 2>&1; then
+              SHOULD_RELEASE="true"
+            else
+              SHOULD_RELEASE="false"
+            fi
+          fi
+
+          # Find previous release tag for commit-summary fallback
+          PREV_TAG="$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)"
+
+          # Create & push tag automatically when triggered by package.json bump or manual dispatch
+          if [[ "$SHOULD_RELEASE" == "true" ]] && ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" -m "Release ${TAG}"
+            git push origin "$TAG"
+          fi
+
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_desktop=${BUILD_DESKTOP}" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Detected: should_release=${SHOULD_RELEASE} tag=${TAG} prev_tag=${PREV_TAG}"
+
+  build-web-and-server:
+    name: Build Web & Server Bundle
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-version.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Type-check (tsc)
+        run: npm run lint
+
+      - name: Generate desktop icons
+        run: node scripts/generate-desktop-icons.mjs
+
+      - name: Build web app & desktop server
+        run: npm run build:desktop
+
+      - name: Package portable web & server archive
+        env:
+          TAG: ${{ needs.check-version.outputs.tag }}
+        run: |
+          tar -czf "switchboard-web-server-${TAG}.tar.gz" \
+            dist dist-server electron build/icon.png build/icon.ico package.json
+
+      - name: Upload web & server archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-web-server
+          path: switchboard-web-server-*.tar.gz
+          retention-days: 14
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.label }})
+    needs: [check-version, build-web-and-server]
+    if: needs.check-version.outputs.should_release == 'true' && needs.check-version.outputs.build_desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux
+            os: ubuntu-latest
+            platform_flag: --linux
+            native_dirs: linux-x64
+          - label: Windows
+            os: windows-latest
+            platform_flag: --win
+            native_dirs: win-x64
+          - label: macOS
+            os: macos-latest
+            platform_flag: --mac
+            native_dirs: "mac-arm64 mac-x64"
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-version.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Generate desktop icons
+        run: node scripts/generate-desktop-icons.mjs
+
+      - name: Ensure native resource directories exist
+        shell: bash
+        run: |
+          for dir in ${{ matrix.native_dirs }}; do
+            mkdir -p "native/${dir}"
+          done
+
+      - name: Build web app & desktop server
+        run: npm run build:desktop
+
+      - name: Package desktop installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder ${{ matrix.platform_flag }} --publish never
+
+      - name: Upload desktop installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-${{ matrix.label }}
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.AppImage
+            release/*.deb
+            release/*-mac.zip
+            release/*-arm64-mac.zip
+          if-no-files-found: warn
+          retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [check-version, build-web-and-server, build-desktop]
+    if: always() && needs.check-version.outputs.should_release == 'true' && needs.build-web-and-server.result == 'success'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.check-version.outputs.tag }}
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Build commit changelog summary
+        id: changelog
+        shell: bash
+        env:
+          PREV_TAG: ${{ needs.check-version.outputs.prev_tag }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Switchboard ${TAG}"
+            echo ""
+            if [[ -n "$PREV_TAG" ]]; then
+              echo "### Changes since ${PREV_TAG}"
+              git log "${PREV_TAG}..${TAG}" --pretty=format:"- %s (%h)" --no-merges || true
+            else
+              echo "### Recent Changes"
+              git log -n 20 --pretty=format:"- %s (%h)" --no-merges || true
+            fi
+            echo ""
+            echo ""
+            echo "### Build Artifacts"
+            echo "- \`switchboard-web-server-${TAG}.tar.gz\` — Compiled web app, bundled server, and Electron shell"
+            echo "- Desktop installers attached when platform builds succeed (Windows, macOS, Linux)"
+            echo ""
+          } > release-notes.md
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.check-version.outputs.tag }}
+          name: Switchboard ${{ needs.check-version.outputs.tag }}
+          body_path: release-notes.md
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(needs.check-version.outputs.tag, '-') }}
+          fail_on_unmatched_files: false
+          files: |
+            release-assets/*.tar.gz
+            release-assets/*.exe
+            release-assets/*.dmg
+            release-assets/*.AppImage
+            release-assets/*.deb
+            release-assets/*.zip

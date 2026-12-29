@@ -449,27 +449,27 @@ export const InputRack: React.FC<InputRackProps> = ({
   const sizeConfig =
     inputSize === '160x90'
       ? {
-          gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,160px)] auto-rows-[158px]',
+          gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(152px,1fr))] auto-rows-[158px]',
           cardH: 'h-[158px]',
           cardPxH: 158,
           thumbH: 'h-[80px]',
         }
       : inputSize === '256x144'
       ? {
-          gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,220px)] auto-rows-[206px]',
+          gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(208px,1fr))] auto-rows-[206px]',
           cardH: 'h-[206px]',
           cardPxH: 206,
           thumbH: 'h-[128px]',
         }
       : inputSize === '320x180'
       ? {
-          gridClass: 'grid-cols-1 sm:grid-cols-[repeat(auto-fill,268px)] auto-rows-[238px]',
+          gridClass: 'grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(256px,1fr))] auto-rows-[238px]',
           cardH: 'h-[238px]',
           cardPxH: 238,
           thumbH: 'h-[160px]',
         }
       : {
-          gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,176px)] auto-rows-[176px]',
+          gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(168px,1fr))] auto-rows-[176px]',
           cardH: 'h-[176px]',
           cardPxH: 176,
           thumbH: 'h-[98px]',

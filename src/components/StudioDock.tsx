@@ -427,7 +427,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
       className={`shrink-0 flex flex-col bg-studio-card/95 backdrop-blur-xl border border-white/[0.1] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)] ${
         isResizing ? '' : 'transition-[width] duration-200 ease-out'
       } ${
-        isOpen ? 'max-lg:!w-full max-lg:max-h-[340px]' : 'w-full lg:w-11'
+        isOpen ? 'max-lg:!w-full max-lg:max-h-[340px] lg:max-w-[36vw] xl:max-w-[38vw] 2xl:max-w-none' : 'w-full lg:w-11'
       }`}
     >
       {!isOpen ? (

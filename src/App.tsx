@@ -8881,7 +8881,7 @@ export default function App() {
         onApplyProfile={handleApplyShowProfile}
         onShowToast={showToast}
       />
-      <div className="w-full h-full flex flex-col overflow-hidden bg-studio-bg bg-[radial-gradient(ellipse_at_top,_var(--t-glow),_transparent_52%),radial-gradient(ellipse_at_bottom_right,_var(--t-glow-2),_transparent_62%)] text-studio-fg">
+      <div className="w-full h-full flex flex-col overflow-y-auto lg:overflow-hidden bg-studio-bg bg-[radial-gradient(ellipse_at_top,_var(--t-glow),_transparent_52%),radial-gradient(ellipse_at_bottom_right,_var(--t-glow-2),_transparent_62%)] text-studio-fg">
       {/* TOP BAR: Wordmark — Studio Nav — Settings */}
       <header className="shrink-0 flex items-center justify-between gap-4 px-3 py-1.5 bg-studio-card/90 backdrop-blur-xl border-b border-studio-border/85 shadow-[inset_0_-1px_0_var(--t-glow),0_4px_20px_rgba(0,0,0,0.55)] sticky top-0 z-30">
         <a
@@ -9133,7 +9133,7 @@ export default function App() {
       )}
 
       {/* LOWER DECK: INPUT CARDS + RIGHT STUDIO TOOLS DOCK ABOVE FULL-WIDTH BOTTOM PANEL */}
-      <main className="relative w-full flex-1 min-h-0 flex flex-col gap-1 px-1 pb-1 pt-0.5">
+      <main className="relative w-full flex-1 min-h-0 max-lg:min-h-[340px] max-lg:shrink-0 flex flex-col gap-1 px-1 pb-1 pt-0.5">
         <InputRack
           inputs={inputs}
           previewId={previewId}

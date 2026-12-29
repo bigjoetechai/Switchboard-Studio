@@ -500,7 +500,9 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
   return (
     <section
       style={deckStyle}
-      className={`shrink-0 w-full max-lg:!h-auto flex flex-col lg:flex-row items-stretch gap-1 px-1 pt-1 pb-0.5 ${
+      className={`shrink-0 w-full max-lg:!h-auto ${
+        layout.monitorDeckHeight === null ? 'lg:max-h-[42vh] xl:max-h-[44vh] 2xl:max-h-[46vh]' : ''
+      } flex flex-col lg:flex-row items-stretch gap-1 px-1 pt-1 pb-0.5 ${
         docksUnlocked ? 'ring-1 ring-inset ring-studio-pri/25 rounded-lg' : ''
       }`}
     >
@@ -1063,7 +1065,9 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
       {/* CENTER TRANSITION & T-BAR CONSOLE */}
       <div
         style={{ width: `${layout.centerWidth}px` }}
-        className="shrink-0 max-lg:!w-full flex flex-col justify-between bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg p-1.5 gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)] overflow-y-auto studio-scroll"
+        className={`shrink-0 max-lg:!w-full ${
+          !docksUnlocked ? 'max-xl:!w-[184px]' : ''
+        } flex flex-col justify-between bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg p-1.5 gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)] overflow-y-auto studio-scroll`}
       >
         {/* Fullscreen 1 (Audience / Secondary Display) + Dropdown + Stage Monitor (Fullscreen 2) */}
         <div className="grid grid-cols-[3fr_1fr] gap-1">
@@ -1666,7 +1670,9 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
       {/* VERTICAL PROGRAM WINDOW (Aitum Vertical 9:16 for TikTok / Instagram Live) */}
       <div
         style={{ width: `${layout.verticalWidth}px` }}
-        className="shrink-0 max-lg:!w-full min-h-0 flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]"
+        className={`shrink-0 max-lg:!w-full ${
+          !docksUnlocked ? 'max-xl:!w-[164px]' : ''
+        } min-h-0 flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]`}
       >
         <div className="flex items-center px-2 py-1 bg-fuchsia-950/90 border-b border-fuchsia-800/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
           <span className="px-1.5 py-0.5 text-[10px] font-semibold tracking-wider bg-fuchsia-600 text-white rounded shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] whitespace-nowrap shrink-0 flex items-center gap-1">

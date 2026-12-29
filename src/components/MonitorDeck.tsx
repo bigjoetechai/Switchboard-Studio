@@ -55,6 +55,9 @@ import {
   renderTelestratorStrokes,
 } from '../engine/telestratorRenderer';
 import { MediaTransportBar } from './MediaTransportBar';
+import { BrowserSurface } from './BrowserSurface';
+import { DockResizeHandle } from './DockResizeHandle';
+import { DEFAULT_DOCK_LAYOUT, DockLayoutState, clampNum } from '../utils/dockLayout';
 
 export interface MediaTimeInfo {
   currentTime: number;
@@ -88,6 +91,9 @@ interface MonitorDeckProps {
   streamSeconds: number;
   isExternalOpen: boolean;
   onFullscreenExternal: () => void;
+  inputs?: BroadcastInput[];
+  audienceOutputSource?: string;
+  onChangeAudienceSource?: (source: string) => void;
   isStageMonitorOpen?: boolean;
   onOpenStageMonitor?: () => void;
   masterLevels: { left: number; right: number };
@@ -150,19 +156,8 @@ interface MonitorDeckProps {
   onAddTelestratorInput?: () => void;
   hasTelestratorInput?: boolean;
   onCopyTelestratorUrl?: () => void;
-}
-
-function getSafeBrowserIframeUrl(raw?: string): string | null {
-  if (!raw || typeof raw !== 'string') return null;
-  try {
-    const parsed = new URL(raw.trim());
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.href;
-    }
-  } catch {
-    // ignore
-  }
-  return null;
+  dockLayout?: DockLayoutState;
+  onUpdateDockLayout?: (updater: (prev: DockLayoutState) => DockLayoutState) => void;
 }
 
 const TRANSITIONS: { id: TransitionType; label: string }[] = [
@@ -242,6 +237,9 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
   streamSeconds,
   isExternalOpen,
   onFullscreenExternal,
+  inputs = [],
+  audienceOutputSource = 'program',
+  onChangeAudienceSource,
   isStageMonitorOpen = false,
   onOpenStageMonitor,
   masterLevels,
@@ -304,7 +302,37 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
   onAddTelestratorInput,
   hasTelestratorInput = false,
   onCopyTelestratorUrl,
+  dockLayout,
+  onUpdateDockLayout,
 }) => {
+  const [audienceMenuOpen, setAudienceMenuOpen] = useState(false);
+  const audienceMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!audienceMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (audienceMenuRef.current && !audienceMenuRef.current.contains(e.target as Node)) {
+        setAudienceMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAudienceMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [audienceMenuOpen]);
+
+  const activeAudienceLabel = (() => {
+    if (!audienceOutputSource || audienceOutputSource === 'program') return 'Program';
+    if (audienceOutputSource === 'preview') return 'Preview';
+    const found = inputs.find((i) => i.id === audienceOutputSource);
+    return found ? `${found.number}. ${found.name}` : 'Program';
+  })();
+
   const aspectClass =
     outputAspectRatio === 'Standard'
       ? 'aspect-[4/3]'
@@ -313,6 +341,21 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
       : outputAspectRatio === 'Cinema'
       ? 'aspect-[21/9]'
       : 'aspect-video';
+  const monitorAspectRatioNum =
+    outputAspectRatio === 'Standard'
+      ? 4 / 3
+      : outputAspectRatio === 'Vertical'
+      ? 9 / 16
+      : outputAspectRatio === 'Cinema'
+      ? 21 / 9
+      : 16 / 9;
+  const monitorFitStyle: React.CSSProperties =
+    outputAspectRatio === 'Vertical'
+      ? {}
+      : {
+          width: `min(100cqw, ${(monitorAspectRatioNum * 100).toFixed(3)}cqh)`,
+          height: `min(100cqh, ${(100 / monitorAspectRatioNum).toFixed(3)}cqw)`,
+        };
   const tbarTrackRef = useRef<HTMLDivElement>(null);
   const [draggingTBar, setDraggingTBar] = useState(false);
   const previewDrawingRef = useRef<boolean>(false);
@@ -413,12 +456,8 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
     setPendingTextValue('');
   };
 
-  const previewBrowserUrl =
-    previewInput?.type === 'browser' ? getSafeBrowserIframeUrl(previewInput.sourceUrl) : null;
-  const programBrowserUrl =
-    programInput?.type === 'browser' && !ftbActive
-      ? getSafeBrowserIframeUrl(programInput.sourceUrl)
-      : null;
+  const showPreviewBrowser = previewInput?.type === 'browser';
+  const showProgramBrowser = programInput?.type === 'browser' && !ftbActive;
 
   React.useEffect(() => {
     if (!eyedropperActive || !onCancelEyedropper) return;
@@ -451,10 +490,25 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
       ? 'Instagram'
       : 'Shorts';
 
+  const layout = dockLayout ?? DEFAULT_DOCK_LAYOUT;
+  const docksUnlocked = !layout.locked && Boolean(onUpdateDockLayout);
+  const deckStyle: React.CSSProperties | undefined =
+    layout.monitorDeckHeight !== null
+      ? { height: `${layout.monitorDeckHeight}px` }
+      : undefined;
+
   return (
-    <section className="shrink-0 w-full grid grid-cols-1 lg:grid-cols-[1fr_206px_1fr_200px] items-stretch gap-1 px-1 pt-1 pb-0.5">
+    <section
+      style={deckStyle}
+      className={`shrink-0 w-full max-lg:!h-auto flex flex-col lg:flex-row items-stretch gap-1 px-1 pt-1 pb-0.5 ${
+        docksUnlocked ? 'ring-1 ring-inset ring-studio-pri/25 rounded-lg' : ''
+      }`}
+    >
       {/* PREVIEW MONITOR */}
-      <div className="flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
+      <div
+        style={{ flex: `${layout.previewFlex} 1 0%` }}
+        className="min-w-0 min-h-0 max-lg:!flex-none flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]"
+      >
         <div
           style={{
             backgroundColor: `${previewColor}2b`,
@@ -530,7 +584,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
         </div>
 
         <div className="flex-1 min-h-0 p-1 bg-studio-bg/85 flex items-center justify-center">
-          <div className="flex-1 min-w-0 h-full flex items-center justify-center">
+          <div className="flex-1 min-w-0 h-full max-lg:h-auto max-lg:w-full flex items-center justify-center lg:[container-type:size]">
             <div
               onClick={(e) => {
                 if (!eyedropperActive || !onSamplePreviewColor) return;
@@ -542,15 +596,14 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                 const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
                 onSamplePreviewColor(normX, normY);
               }}
-              style={
-                !eyedropperActive
-                  ? {
-                      boxShadow: `0 0 0 1px ${previewColor}aa`,
-                    }
-                  : undefined
-              }
+              style={{
+                ...(!eyedropperActive ? { boxShadow: `0 0 0 1px ${previewColor}aa` } : {}),
+                ...monitorFitStyle,
+              }}
               className={`relative ${
-                outputAspectRatio === 'Vertical' ? 'h-full max-h-[260px]' : 'w-full'
+                outputAspectRatio === 'Vertical'
+                  ? 'h-full max-h-[260px]'
+                  : 'max-lg:!w-full max-lg:!h-auto'
               } ${aspectClass} bg-black rounded-[6px] overflow-hidden ${
                 eyedropperActive ? 'cursor-crosshair ring-2 ring-studio-pri' : ''
               }`}
@@ -559,15 +612,13 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                 ref={previewCanvasRef}
                 width={960}
                 height={540}
-                className="w-full h-full block"
+                className="w-full h-full block object-contain"
               />
-            {previewBrowserUrl && (
-              <iframe
-                src={previewBrowserUrl}
-                title={previewInput?.name || 'Browser Preview'}
-                sandbox="allow-scripts allow-same-origin"
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full border-0 bg-white"
+            {showPreviewBrowser && previewInput && (
+              <BrowserSurface
+                input={previewInput}
+                role="preview"
+                onUpdateInput={onUpdateInput}
               />
             )}
             {!isPreviewTelestratorInput && telestratorDrawMode && (
@@ -989,27 +1040,148 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
         </div>
       </div>
 
+      {docksUnlocked && onUpdateDockLayout && (
+        <DockResizeHandle
+          orientation="vertical"
+          label="Resize Preview & Controls"
+          onDragDelta={(dx) => {
+            onUpdateDockLayout((prev) => ({
+              ...prev,
+              centerWidth: clampNum(Math.round(prev.centerWidth - dx), 160, 380),
+            }));
+          }}
+          onReset={() =>
+            onUpdateDockLayout((prev) => ({
+              ...prev,
+              previewFlex: DEFAULT_DOCK_LAYOUT.previewFlex,
+              centerWidth: DEFAULT_DOCK_LAYOUT.centerWidth,
+            }))
+          }
+        />
+      )}
+
       {/* CENTER TRANSITION & T-BAR CONSOLE */}
-      <div className="flex flex-col justify-between bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg p-1.5 gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
-        {/* Fullscreen External Display + Stage Monitor (~1/3 width beside Fullscreen) */}
+      <div
+        style={{ width: `${layout.centerWidth}px` }}
+        className="shrink-0 max-lg:!w-full flex flex-col justify-between bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg p-1.5 gap-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)] overflow-y-auto studio-scroll"
+      >
+        {/* Fullscreen 1 (Audience / Secondary Display) + Dropdown + Stage Monitor (Fullscreen 2) */}
         <div className="grid grid-cols-[3fr_1fr] gap-1">
-          <button
-            type="button"
-            onClick={onFullscreenExternal}
-            title="Open Audience Display"
-            className={`w-full py-1 px-2 text-[11px] rounded-md border flex items-center justify-center gap-1.5 transition-all duration-150 whitespace-nowrap min-w-0 ${
-              isExternalOpen
-                ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
-                : 'bg-zinc-950/80 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
-            }`}
-          >
-            <Monitor className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Audience</span>
-          </button>
+          <div ref={audienceMenuRef} className="relative flex min-w-0">
+            <button
+              type="button"
+              onClick={onFullscreenExternal}
+              title={`Open Audience / Secondary Display (${activeAudienceLabel})`}
+              className={`flex-1 min-w-0 py-1 px-2 text-[11px] rounded-l-md border flex items-center justify-center gap-1.5 transition-all duration-150 whitespace-nowrap ${
+                isExternalOpen
+                  ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md text-white border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)]'
+                  : 'bg-zinc-950/80 hover:bg-studio-sec/70 hover:backdrop-blur-md hover:border-studio-pri/45 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] text-zinc-200 hover:text-white border-white/10'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Audience</span>
+              {audienceOutputSource && audienceOutputSource !== 'program' && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    audienceOutputSource === 'preview' ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAudienceMenuOpen((v) => !v)}
+              title={`Select Audience / Secondary Output Source (Current: ${activeAudienceLabel})`}
+              aria-label="Select Audience output source"
+              aria-expanded={audienceMenuOpen}
+              className={`px-1.5 py-1 rounded-r-md border border-l-0 flex items-center justify-center transition-all duration-150 shrink-0 ${
+                audienceMenuOpen || isExternalOpen
+                  ? 'bg-studio-sec/75 hover:bg-studio-sec-hover/85 text-white border-studio-pri/50'
+                  : 'bg-zinc-950/80 hover:bg-studio-sec/70 hover:border-studio-pri/45 text-zinc-300 hover:text-white border-white/10'
+              }`}
+            >
+              <ChevronDown
+                className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                  audienceMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {audienceMenuOpen && (
+              <div className="absolute left-0 top-full mt-1 w-56 max-h-72 overflow-y-auto studio-scroll rounded-lg bg-studio-card/98 backdrop-blur-md border border-white/15 shadow-[0_18px_42px_rgba(0,0,0,0.75)] z-50 p-1 space-y-0.5">
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 border-b border-white/[0.08] mb-0.5">
+                  Secondary Display Output
+                </div>
+                {(
+                  [
+                    { id: 'program', label: 'Program (Live Output)', dot: 'bg-rose-500' },
+                    { id: 'preview', label: 'Preview Deck', dot: 'bg-emerald-500' },
+                  ] as const
+                ).map((item) => {
+                  const active = (audienceOutputSource || 'program') === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeAudienceSource?.(item.id);
+                        setAudienceMenuOpen(false);
+                      }}
+                      className={`w-full px-2 py-1.5 rounded text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                        active
+                          ? 'bg-studio-sec text-white font-medium'
+                          : 'text-zinc-200 hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${item.dot}`} />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {active && <Check className="w-3.5 h-3.5 text-studio-pri-hi shrink-0" />}
+                    </button>
+                  );
+                })}
+
+                {inputs.length > 0 && (
+                  <>
+                    <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 border-t border-white/[0.08] mt-1">
+                      Inputs
+                    </div>
+                    {inputs.map((inp) => {
+                      const active = audienceOutputSource === inp.id;
+                      return (
+                        <button
+                          key={inp.id}
+                          type="button"
+                          onClick={() => {
+                            onChangeAudienceSource?.(inp.id);
+                            setAudienceMenuOpen(false);
+                          }}
+                          className={`w-full px-2 py-1.5 rounded text-left text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                            active
+                              ? 'bg-studio-sec text-white font-medium'
+                              : 'text-zinc-200 hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="text-[10px] font-mono-tabular text-zinc-400 w-4 shrink-0 text-right">
+                              {inp.number}
+                            </span>
+                            <span className="truncate">{inp.name}</span>
+                          </span>
+                          {active && <Check className="w-3.5 h-3.5 text-studio-pri-hi shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => onOpenStageMonitor?.()}
-            title="Open Stage Monitor"
+            title="Open Stage Monitor (Fullscreen 2)"
             aria-label="Open Stage Monitor"
             className={`w-full py-1 px-1.5 text-[10px] rounded-md border flex items-center justify-center transition-all duration-150 whitespace-nowrap min-w-0 ${
               isStageMonitorOpen
@@ -1185,25 +1357,9 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
           </button>
         </div>
 
-        {/* Recording Time (displayed between FTB and Production Time while recording) */}
-        {isRecording && (
-          <div
-            title="Recording Time"
-            className="my-auto px-2 py-1 bg-red-950/55 border border-red-500/45 rounded-md shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] flex items-center justify-center gap-1.5 font-mono-tabular"
-          >
-            <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0 shadow-[0_0_8px_rgba(239,68,68,0.85)]" />
-            <span className="text-[11px] leading-tight tracking-wider text-red-400">REC</span>
-            <span className="text-[12.5px] leading-tight tracking-wider text-red-200">
-              {formatTimer(recordingSeconds)}
-            </span>
-          </div>
-        )}
-
-        {/* Production & System Clocks (left) + Live Streaming Channel Tally Indicators S1–S4 (right) */}
+        {/* Production & System Clocks (left) + Live Streaming Channel Tally Indicators S1–S4 & Recording Alert (right) */}
         <div
-          className={`${
-            isRecording ? '' : 'mt-auto'
-          } px-2 py-1.5 bg-studio-bg/95 border border-white/[0.07] rounded-md shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)] flex items-center justify-between gap-2 font-mono-tabular`}
+          className="mt-auto px-2 py-1.5 bg-studio-bg/95 border border-white/[0.07] rounded-md shadow-[inset_0_2px_6px_rgba(0,0,0,0.65)] flex items-center justify-between gap-2 font-mono-tabular"
         >
           {/* Left Side: Production Time, System Time, START/STOP */}
           <div className="flex flex-col items-start justify-center text-left gap-0.5 min-w-0 flex-1">
@@ -1247,70 +1403,108 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
 
           <div className="w-px self-stretch bg-white/[0.08] shrink-0" aria-hidden="true" />
 
-          {/* Right Side: Live Stream Channel Tally Indicators (S1–S4) */}
-          <div
-            aria-label="Live streaming channels"
-            className="grid grid-cols-2 gap-1 shrink-0"
-          >
-            {[1, 2, 3, 4].map((num) => {
-              const slot =
-                streamSlots.find((s) => s.slotNumber === num) ||
-                streamSlots[num - 1];
-              const state: StreamConnectionState = slot
-                ? slotStreamStates[slot.id] || 'idle'
-                : 'idle';
-              const health = slot ? slotStreamHealth[slot.id] || 'idle' : 'idle';
-              const isSlotError = state === 'error' || health === 'error';
-              const isSlotWeak = !isSlotError && (state === 'connecting' || (state === 'live' && health === 'weak'));
-              const isSlotStrong = !isSlotError && !isSlotWeak && state === 'live';
-              const channelName = slot?.destinationName?.trim() || `Stream ${num}`;
-              const statusLabel = isSlotError
-                ? 'Error'
-                : isSlotWeak
-                ? state === 'connecting'
-                  ? 'Connecting'
-                  : 'Weak / Dropping frames'
-                : isSlotStrong
-                ? 'LIVE · Strong'
-                : 'Off';
+          {/* Right Side: Live Stream Channel Tally Indicators (S1–S4) + Recording Time Alert under S3/S4 */}
+          <div className="flex flex-col items-stretch justify-center gap-1 shrink-0">
+            <div
+              aria-label="Live streaming channels"
+              className="grid grid-cols-2 gap-1 shrink-0"
+            >
+              {[1, 2, 3, 4].map((num) => {
+                const slot =
+                  streamSlots.find((s) => s.slotNumber === num) ||
+                  streamSlots[num - 1];
+                const state: StreamConnectionState = slot
+                  ? slotStreamStates[slot.id] || 'idle'
+                  : 'idle';
+                const health = slot ? slotStreamHealth[slot.id] || 'idle' : 'idle';
+                const isSlotError = state === 'error' || health === 'error';
+                const isSlotWeak = !isSlotError && (state === 'connecting' || (state === 'live' && health === 'weak'));
+                const isSlotStrong = !isSlotError && !isSlotWeak && state === 'live';
+                const channelName = slot?.destinationName?.trim() || `Stream ${num}`;
+                const statusLabel = isSlotError
+                  ? 'Error'
+                  : isSlotWeak
+                  ? state === 'connecting'
+                    ? 'Connecting'
+                    : 'Weak / Dropping frames'
+                  : isSlotStrong
+                  ? 'LIVE · Strong'
+                  : 'Off';
 
-              return (
-                <div
-                  key={num}
-                  title={`${channelName} (S${num}) — ${statusLabel}`}
-                  aria-label={`Stream channel S${num}: ${statusLabel}`}
-                  data-state={isSlotError ? 'error' : isSlotWeak ? 'weak' : isSlotStrong ? 'strong' : 'idle'}
-                  className={`px-1.5 py-1 rounded border flex items-center justify-center gap-1 text-[9.5px] font-semibold tracking-wide leading-none transition-all duration-150 select-none ${
-                    isSlotStrong
-                      ? 'bg-emerald-600/90 border-emerald-400/90 text-white shadow-[0_0_10px_rgba(16,185,129,0.55),inset_0_1px_0_rgba(255,255,255,0.22)]'
-                      : isSlotWeak
-                      ? 'bg-amber-500/85 border-amber-300 text-zinc-950 shadow-[0_0_10px_rgba(245,158,11,0.65)] animate-[pulse_0.65s_ease-in-out_infinite]'
-                      : isSlotError
-                      ? 'bg-red-600/90 border-red-400/90 text-white shadow-[0_0_10px_rgba(239,68,68,0.6)]'
-                      : 'bg-zinc-900/90 border-white/[0.08] text-zinc-500'
-                  }`}
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                return (
+                  <div
+                    key={num}
+                    title={`${channelName} (S${num}) — ${statusLabel}`}
+                    aria-label={`Stream channel S${num}: ${statusLabel}`}
+                    data-state={isSlotError ? 'error' : isSlotWeak ? 'weak' : isSlotStrong ? 'strong' : 'idle'}
+                    className={`px-1.5 py-1 rounded border flex items-center justify-center gap-1 text-[9.5px] font-semibold tracking-wide leading-none transition-all duration-150 select-none ${
                       isSlotStrong
-                        ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.95)]'
+                        ? 'bg-emerald-600/90 border-emerald-400/90 text-white shadow-[0_0_10px_rgba(16,185,129,0.55),inset_0_1px_0_rgba(255,255,255,0.22)]'
                         : isSlotWeak
-                        ? 'bg-zinc-950'
+                        ? 'bg-amber-500/85 border-amber-300 text-zinc-950 shadow-[0_0_10px_rgba(245,158,11,0.65)] animate-[pulse_0.65s_ease-in-out_infinite]'
                         : isSlotError
-                        ? 'bg-white'
-                        : 'bg-zinc-700'
+                        ? 'bg-red-600/90 border-red-400/90 text-white shadow-[0_0_10px_rgba(239,68,68,0.6)]'
+                        : 'bg-zinc-900/90 border-white/[0.08] text-zinc-500'
                     }`}
-                  />
-                  <span>S{num}</span>
-                </div>
-              );
-            })}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isSlotStrong
+                          ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.95)]'
+                          : isSlotWeak
+                          ? 'bg-zinc-950'
+                          : isSlotError
+                          ? 'bg-white'
+                          : 'bg-zinc-700'
+                      }`}
+                    />
+                    <span>S{num}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {isRecording && (
+              <div
+                title={`Recording Time · REC ${formatTimer(recordingSeconds)}`}
+                aria-label={`Recording Time ${formatTimer(recordingSeconds)}`}
+                className="w-full px-1 py-0.5 rounded border bg-red-950/70 border-red-500/60 shadow-[0_0_8px_rgba(239,68,68,0.35),inset_0_1px_0_rgba(255,255,255,0.08)] flex items-center justify-center gap-1 font-mono-tabular leading-none"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse shrink-0 shadow-[0_0_6px_rgba(239,68,68,0.95)]" />
+                <span className="text-[9px] tracking-tight text-red-200 whitespace-nowrap">
+                  {formatTimer(recordingSeconds)}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
+      {docksUnlocked && onUpdateDockLayout && (
+        <DockResizeHandle
+          orientation="vertical"
+          label="Resize Controls & Program"
+          onDragDelta={(dx) => {
+            onUpdateDockLayout((prev) => ({
+              ...prev,
+              centerWidth: clampNum(Math.round(prev.centerWidth + dx), 160, 380),
+            }));
+          }}
+          onReset={() =>
+            onUpdateDockLayout((prev) => ({
+              ...prev,
+              centerWidth: DEFAULT_DOCK_LAYOUT.centerWidth,
+              programFlex: DEFAULT_DOCK_LAYOUT.programFlex,
+            }))
+          }
+        />
+      )}
+
       {/* MAIN PROGRAM MONITOR */}
-      <div className="flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
+      <div
+        style={{ flex: `${layout.programFlex} 1 0%` }}
+        className="min-w-0 min-h-0 max-lg:!flex-none flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]"
+      >
         <div
           style={{
             backgroundColor: `${outputColor}2b`,
@@ -1356,13 +1550,16 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
         </div>
 
         <div className="flex-1 min-h-0 p-1 bg-studio-bg/85 flex items-center justify-center gap-1">
-          <div className="flex-1 min-w-0 h-full flex items-center justify-center">
+          <div className="flex-1 min-w-0 h-full max-lg:h-auto max-lg:w-full flex items-center justify-center lg:[container-type:size]">
             <div
               style={{
                 boxShadow: `0 0 0 1px ${outputColor}b3`,
+                ...monitorFitStyle,
               }}
               className={`relative ${
-                outputAspectRatio === 'Vertical' ? 'h-full max-h-[260px]' : 'w-full'
+                outputAspectRatio === 'Vertical'
+                  ? 'h-full max-h-[260px]'
+                  : 'max-lg:!w-full max-lg:!h-auto'
               } ${aspectClass} bg-black rounded-[6px] overflow-hidden ${
                 hideCursor ? 'cursor-none' : ''
               }`}
@@ -1371,15 +1568,13 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
                 ref={programCanvasRef}
                 width={960}
                 height={540}
-                className="w-full h-full block"
+                className="w-full h-full block object-contain"
               />
-              {programBrowserUrl && (
-                <iframe
-                  src={programBrowserUrl}
-                  title={programInput?.name || 'Browser Program'}
-                  sandbox="allow-scripts allow-same-origin"
-                  referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full border-0 bg-white pointer-events-none"
+              {showProgramBrowser && programInput && (
+                <BrowserSurface
+                  input={programInput}
+                  role="program"
+                  onUpdateInput={onUpdateInput}
                 />
               )}
             </div>
@@ -1449,8 +1644,30 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
         </div>
       </div>
 
+      {docksUnlocked && onUpdateDockLayout && (
+        <DockResizeHandle
+          orientation="vertical"
+          label="Resize Program & Vertical Dock"
+          onDragDelta={(dx) => {
+            onUpdateDockLayout((prev) => ({
+              ...prev,
+              verticalWidth: clampNum(Math.round(prev.verticalWidth - dx), 140, 380),
+            }));
+          }}
+          onReset={() =>
+            onUpdateDockLayout((prev) => ({
+              ...prev,
+              verticalWidth: DEFAULT_DOCK_LAYOUT.verticalWidth,
+            }))
+          }
+        />
+      )}
+
       {/* VERTICAL PROGRAM WINDOW (Aitum Vertical 9:16 for TikTok / Instagram Live) */}
-      <div className="flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]">
+      <div
+        style={{ width: `${layout.verticalWidth}px` }}
+        className="shrink-0 max-lg:!w-full min-h-0 flex flex-col bg-zinc-900/75 backdrop-blur-md border border-white/[0.09] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)]"
+      >
         <div className="flex items-center px-2 py-1 bg-fuchsia-950/90 border-b border-fuchsia-800/60 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
           <span className="px-1.5 py-0.5 text-[10px] font-semibold tracking-wider bg-fuchsia-600 text-white rounded shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] whitespace-nowrap shrink-0 flex items-center gap-1">
             <Smartphone className="w-2.5 h-2.5" />
@@ -1465,7 +1682,7 @@ export const MonitorDeck: React.FC<MonitorDeckProps> = ({
               ref={verticalCanvasRef}
               width={540}
               height={960}
-              className="w-full h-full block object-cover"
+              className="w-full h-full block object-contain"
             />
             {verticalStreamState === 'connecting' && (
               <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[8.5px] font-mono-tabular bg-amber-600 text-white rounded shadow">

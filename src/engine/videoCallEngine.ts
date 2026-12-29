@@ -380,6 +380,15 @@ export class VideoCallHostSession {
       const st = pc.connectionState;
       if (st === 'connected') {
         this.callbacks.onStateChange('live', this.guest);
+        if (this.returnVideoSender && this.returnVideoTrack && this.returnVideoTrack.readyState === 'live') {
+          const bwNow = resolveCallBandwidthOption(this.returnBandwidthId);
+          if (bwNow.maxBitrateKbps > 0) {
+            void this.returnVideoSender.replaceTrack(this.returnVideoTrack).catch(() => {});
+          }
+        }
+        if (this.returnAudioSender && this.returnAudioTrack && this.returnAudioTrack.readyState === 'live') {
+          void this.returnAudioSender.replaceTrack(this.returnAudioTrack).catch(() => {});
+        }
       } else if (st === 'connecting' || st === 'new') {
         this.callbacks.onStateChange('connecting', this.guest);
       } else if (st === 'failed') {

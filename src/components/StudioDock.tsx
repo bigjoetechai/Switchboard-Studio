@@ -43,10 +43,17 @@ import {
   OverlayChannelState,
   OverlayPlacement,
   TelestratorStroke,
+  VirtualSetCameraPreset,
+  VirtualSetConfig,
+  VirtualSetPresetId,
 } from '../types/broadcast';
 import { DEFAULT_AUDIO_BUSES, inputHasAudio } from '../data/initialStudio';
 import { ndiInputReceiver } from '../engine/ndiInputReceiver';
 import { buildCallInviteUrl } from '../engine/videoCallEngine';
+import {
+  VIRTUAL_SET_CAMERA_PRESETS,
+  VIRTUAL_SET_PRESETS,
+} from '../engine/virtualSetEngine';
 
 export type DockTab = 'mixer' | 'color' | 'overlays' | 'layers';
 
@@ -84,6 +91,8 @@ interface StudioDockProps {
   onKickCallGuest?: (inputId: string) => void;
   onToggleCallReturnFeed?: (inputId: string) => void;
   onRegenerateCallLink?: (inputId: string) => void;
+  dockWidth?: number;
+  isResizing?: boolean;
 }
 
 function gainToDb(v: number): string {
@@ -311,6 +320,8 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   onKickCallGuest,
   onToggleCallReturnFeed,
   onRegenerateCallLink,
+  dockWidth = 440,
+  isResizing = false,
 }) => {
   const [colorSubTab, setColorSubTab] = useState<'color' | 'chroma' | 'ptz'>('chroma');
   const [showMasterDsp, setShowMasterDsp] = useState<boolean>(false);
@@ -412,8 +423,11 @@ export const StudioDock: React.FC<StudioDockProps> = ({
   return (
     <aside
       aria-label="Audio Mixer & Studio Tools"
-      className={`shrink-0 flex flex-col bg-studio-card/95 backdrop-blur-xl border border-white/[0.1] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)] transition-[width] duration-200 ease-out ${
-        isOpen ? 'w-full lg:w-[440px] max-lg:max-h-[340px]' : 'w-full lg:w-11'
+      style={isOpen ? { width: `${dockWidth}px` } : undefined}
+      className={`shrink-0 flex flex-col bg-studio-card/95 backdrop-blur-xl border border-white/[0.1] rounded-lg overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_10px_28px_rgba(0,0,0,0.5)] ${
+        isResizing ? '' : 'transition-[width] duration-200 ease-out'
+      } ${
+        isOpen ? 'max-lg:!w-full max-lg:max-h-[340px]' : 'w-full lg:w-11'
       }`}
     >
       {!isOpen ? (
@@ -2249,7 +2263,224 @@ export const StudioDock: React.FC<StudioDockProps> = ({
         {/* MULTIVIEW LAYERS TAB */}
         {activeTab === 'layers' && (
           <div className="space-y-3">
-            {selectedInput?.type === 'multiview' && selectedInput.multiViewLayers ? (
+            {selectedInput?.type === 'multiview' && selectedInput.virtualSetConfig ? (() => {
+              const vs = selectedInput.virtualSetConfig;
+              const patchVs = (patch: Partial<VirtualSetConfig>) => {
+                onUpdateInput(selectedInput.id, (c) =>
+                  c.virtualSetConfig
+                    ? { ...c, virtualSetConfig: { ...c.virtualSetConfig, ...patch } }
+                    : c
+                );
+              };
+              const otherInputs = inputs.filter((o) => o.id !== selectedInput.id);
+              return (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white truncate">
+                      {selectedInput.name}
+                    </span>
+                    <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-studio-sec/70 text-white border border-studio-pri/50">
+                      VIRTUAL SET
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10.5px] text-zinc-400 mb-1">Studio Set Preset</label>
+                    <select
+                      value={vs.presetId}
+                      onChange={(e) => {
+                        const nextId = e.target.value as VirtualSetPresetId;
+                        const meta = VIRTUAL_SET_PRESETS.find((p) => p.id === nextId);
+                        patchVs({
+                          presetId: nextId,
+                          ...(meta
+                            ? {
+                                accentColor: meta.defaultAccent,
+                                wallTint: meta.defaultWallTint,
+                                deskColor: meta.defaultDeskColor,
+                              }
+                            : {}),
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 text-[11px] bg-zinc-900 border border-white/10 rounded-md text-zinc-100"
+                    >
+                      {VIRTUAL_SET_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[10.5px] text-zinc-400">Virtual Camera Angles</div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(Object.keys(VIRTUAL_SET_CAMERA_PRESETS) as VirtualSetCameraPreset[]).map((camKey) => {
+                        const cam = VIRTUAL_SET_CAMERA_PRESETS[camKey];
+                        return (
+                          <button
+                            key={camKey}
+                            type="button"
+                            onClick={() =>
+                              patchVs({
+                                cameraPreset: camKey,
+                                zoom: cam.zoom,
+                                panX: cam.panX,
+                                panY: cam.panY,
+                              })
+                            }
+                            className={`px-2 py-1 text-[10.5px] rounded border transition-all ${
+                              vs.cameraPreset === camKey
+                                ? 'bg-studio-sec text-white border-studio-pri'
+                                : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white'
+                            }`}
+                          >
+                            {cam.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 bg-zinc-950/75 border border-white/[0.06] rounded-lg space-y-2 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-zinc-300">Zoom</span>
+                      <span className="font-mono-tabular text-zinc-400">{vs.zoom.toFixed(2)}×</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={2.2}
+                      step={0.02}
+                      value={vs.zoom}
+                      onChange={(e) => patchVs({ zoom: Number(e.target.value) })}
+                      className="w-full accent-studio-pri"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-zinc-300">Pan X / Y</span>
+                      <span className="font-mono-tabular text-zinc-400">
+                        {vs.panX.toFixed(2)} / {vs.panY.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.02}
+                        value={vs.panX}
+                        onChange={(e) => patchVs({ panX: Number(e.target.value) })}
+                        className="w-full accent-studio-pri"
+                      />
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.02}
+                        value={vs.panY}
+                        onChange={(e) => patchVs({ panY: Number(e.target.value) })}
+                        className="w-full accent-studio-pri"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 bg-zinc-950/75 border border-white/[0.06] rounded-lg space-y-2 text-[11px]">
+                    <div className="text-[10.5px] font-semibold text-zinc-300">Live Input Slots</div>
+                    {(
+                      [
+                        { label: 'Talent A', key: 'talentAInputId' as const },
+                        { label: 'Talent B', key: 'talentBInputId' as const },
+                        { label: 'LED Screen', key: 'screenInputId' as const },
+                        { label: 'Background', key: 'backgroundInputId' as const },
+                      ]
+                    ).map((slot) => (
+                      <div key={slot.key} className="grid grid-cols-[72px_1fr] items-center gap-2">
+                        <span className="text-zinc-400">{slot.label}</span>
+                        <select
+                          value={vs[slot.key] ?? ''}
+                          onChange={(e) => patchVs({ [slot.key]: e.target.value || null })}
+                          className="w-full px-2 py-1 text-[11px] bg-zinc-900 border border-white/10 rounded text-zinc-100"
+                        >
+                          <option value="">-- Default --</option>
+                          {otherInputs.map((other) => (
+                            <option key={other.id} value={other.id}>
+                              {other.number}. {other.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="p-2.5 bg-zinc-950/75 border border-white/[0.06] rounded-lg space-y-2 text-[11px]">
+                    <div className="grid grid-cols-3 gap-2">
+                      <label className="space-y-1 text-center text-[10px] text-zinc-400">
+                        <span className="block">Accent</span>
+                        <input
+                          type="color"
+                          value={vs.accentColor}
+                          onChange={(e) => patchVs({ accentColor: e.target.value })}
+                          className="w-full h-7 bg-zinc-900 border border-white/10 rounded cursor-pointer"
+                        />
+                      </label>
+                      <label className="space-y-1 text-center text-[10px] text-zinc-400">
+                        <span className="block">Wall</span>
+                        <input
+                          type="color"
+                          value={vs.wallTint}
+                          onChange={(e) => patchVs({ wallTint: e.target.value })}
+                          className="w-full h-7 bg-zinc-900 border border-white/10 rounded cursor-pointer"
+                        />
+                      </label>
+                      <label className="space-y-1 text-center text-[10px] text-zinc-400">
+                        <span className="block">Desk</span>
+                        <input
+                          type="color"
+                          value={vs.deskColor}
+                          onChange={(e) => patchVs({ deskColor: e.target.value })}
+                          className="w-full h-7 bg-zinc-900 border border-white/10 rounded cursor-pointer"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-zinc-300">Floor Reflection</span>
+                      <span className="font-mono-tabular text-zinc-400">
+                        {Math.round(vs.reflectionIntensity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={vs.reflectionIntensity}
+                      onChange={(e) => patchVs({ reflectionIntensity: Number(e.target.value) })}
+                      className="w-full accent-studio-pri"
+                    />
+                    <div className="flex items-center gap-4 pt-1">
+                      <label className="inline-flex items-center gap-1.5 text-zinc-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={vs.showDesk}
+                          onChange={(e) => patchVs({ showDesk: e.target.checked })}
+                          className="accent-studio-pri"
+                        />
+                        <span>Show Desk</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-zinc-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={vs.showLights}
+                          onChange={(e) => patchVs({ showLights: e.target.checked })}
+                          className="accent-studio-pri"
+                        />
+                        <span>Stage Lights</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              );
+            })() : selectedInput?.type === 'multiview' && selectedInput.multiViewLayers ? (
               <>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-white truncate">{selectedInput.name}</span>

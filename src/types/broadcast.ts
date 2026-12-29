@@ -1,3 +1,5 @@
+import type { VirtualSetInput } from '../virtualset/types';
+
 export type InputType =
   | 'image'
   | 'video'
@@ -414,6 +416,136 @@ export interface VideoAudioTrackOption {
   browserSupported?: boolean;
 }
 
+export type PhotoTransitionEffect =
+  | 'cut'
+  | 'fade'
+  | 'slide-left'
+  | 'slide-right'
+  | 'slide-up'
+  | 'slide-down'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'ken-burns'
+  | 'wipe-left'
+  | 'wipe-right'
+  | 'flip';
+
+export type VirtualSetPresetId =
+  | 'news-desk'
+  | 'talk-show'
+  | 'worship-stage'
+  | 'sports-panel'
+  | 'dual-anchor';
+
+export type VirtualSetCameraPreset = 'wide' | 'center' | 'left' | 'right' | 'closeup';
+
+export interface VirtualSetConfig {
+  presetId: VirtualSetPresetId;
+  accentColor: string;
+  wallTint: string;
+  deskColor: string;
+  reflectionIntensity: number; // 0..1
+  cameraPreset: VirtualSetCameraPreset;
+  zoom: number; // 1.0..2.2
+  panX: number; // -1..1
+  panY: number; // -1..1
+  showDesk: boolean;
+  showLights: boolean;
+  backgroundInputId: string | null;
+  screenInputId: string | null;
+  talentAInputId: string | null;
+  talentBInputId: string | null;
+  talentScale: number; // 0.6..1.5
+}
+
+export type PptxTransitionKind =
+  | 'none'
+  | 'fade'
+  | 'push'
+  | 'wipe'
+  | 'cover'
+  | 'pull'
+  | 'zoom'
+  | 'dissolve'
+  | 'split'
+  | 'blinds'
+  | 'circle'
+  | 'random-bar';
+
+export type PptxAnimationKind =
+  | 'appear'
+  | 'fade'
+  | 'fly-left'
+  | 'fly-right'
+  | 'fly-up'
+  | 'fly-down'
+  | 'zoom'
+  | 'wipe'
+  | 'bounce'
+  | 'spin'
+  | 'pulse';
+
+export interface PptxElementAnimation {
+  targetId: string;
+  effectClass: 'entr' | 'emph' | 'exit';
+  kind: PptxAnimationKind;
+  delayMs: number;
+  durationMs: number;
+  step: number; // click-build group index (0 = with slide)
+}
+
+export interface PptxTextRun {
+  text: string;
+  color?: string;
+  bold?: boolean;
+  italic?: boolean;
+  fontSizePx?: number; // normalized to slide height
+}
+
+export interface PptxShapeElement {
+  id: string;
+  kind: 'text' | 'rect' | 'roundRect' | 'ellipse' | 'image';
+  x: number; // 0..1
+  y: number; // 0..1
+  w: number; // 0..1
+  h: number; // 0..1
+  fillColor?: string;
+  strokeColor?: string;
+  strokeWidth?: number;
+  imageDataUrl?: string;
+  align?: 'left' | 'center' | 'right';
+  valign?: 'top' | 'middle' | 'bottom';
+  paragraphs?: PptxTextRun[][];
+  opacity?: number;
+}
+
+export interface PptxSlideTransition {
+  kind: PptxTransitionKind;
+  dir?: 'l' | 'r' | 'u' | 'd';
+  durationMs: number;
+}
+
+export interface PptxSlide {
+  index: number;
+  name: string;
+  bgColor: string;
+  bgImageDataUrl?: string;
+  elements: PptxShapeElement[];
+  transition: PptxSlideTransition;
+  animations: PptxElementAnimation[];
+  maxStep: number;
+}
+
+export interface PptxDeck {
+  fileName: string;
+  width: number;
+  height: number;
+  slides: PptxSlide[];
+  transitionCount: number;
+  animationCount: number;
+  warnings: string[];
+}
+
 export interface BroadcastInput {
   id: string;
   number: number;
@@ -431,17 +563,31 @@ export interface BroadcastInput {
   ptz: PTZConfig;
   titleConfig?: TitleConfig;
   multiViewLayers?: MultiViewLayer[];
+  virtualSetConfig?: VirtualSetConfig;
+  virtualSet?: VirtualSetInput;
   audio: AudioChannelConfig;
   hasAudio?: boolean;
   mediaStatus?: 'ready' | 'live' | 'ended' | 'error';
   testToneEnabled?: boolean;
   solidColor?: string;
   sourceUrl?: string;
+  browserInteractive?: boolean;
+  browserInputMode?: 'mouse' | 'mouse-keyboard';
+  browserAudioEnabled?: boolean;
+  browserUseProxy?: boolean;
+  browserReloadNonce?: number;
   slides?: string[];
   slideStorageIds?: string[];
   playlistItems?: PlaylistItem[];
   slideIndex?: number;
+  prevSlideIndex?: number;
   slideIntervalMs?: number;
+  slideTransitionTriggerMs?: number;
+  photoTransition?: PhotoTransitionEffect;
+  photoTransitionMs?: number;
+  photoShuffle?: boolean;
+  pptxDeck?: PptxDeck;
+  pptxAnimStep?: number;
   delaySourceId?: string;
   delaySeconds?: number;
   alphaChannel?: boolean;
@@ -460,6 +606,10 @@ export interface BroadcastInput {
   callReturnVideoSource?: string;
   callReturnBandwidth?: string;
   callReturnAudioSource?: string;
+  zoomMeetingId?: string;
+  zoomPasscode?: string;
+  zoomDisplayName?: string;
+  zoomJoinUrl?: string;
   omtSourceAddress?: string;
   omtSourceName?: string;
   omtDiscoveryServer?: string;
@@ -822,6 +972,9 @@ export interface StudioPreferences {
   outputAspectRatio: 'Widescreen' | 'Standard' | 'Vertical' | 'Cinema';
   fullscreenSlot: 1 | 2;
   fullscreenDisplay: string;
+  fullscreen1Display?: string;
+  fullscreen2Display?: string;
+  audienceOutputSource?: string; // 'program' | 'preview' | <inputId>
   customPositionEnabled: boolean;
   positionX: number;
   positionY: number;

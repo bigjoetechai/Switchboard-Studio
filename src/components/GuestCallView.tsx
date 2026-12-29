@@ -12,6 +12,8 @@ import {
   Loader2,
   SwitchCamera,
   Lock,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   extractCallPasswordFromHash,
@@ -68,6 +70,8 @@ export const GuestCallView: React.FC = () => {
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [hostPresent, setHostPresent] = useState(false);
   const [hasReturnVideo, setHasReturnVideo] = useState(false);
+  const [hasReturnAudio, setHasReturnAudio] = useState(false);
+  const [returnAudioMuted, setReturnAudioMuted] = useState(false);
   const [connStateText, setConnStateText] = useState('Connecting...');
   const [micLevel, setMicLevel] = useState(0);
   const [mediaError, setMediaError] = useState('');
@@ -315,6 +319,31 @@ export const GuestCallView: React.FC = () => {
     }
   }, []);
 
+  const attachReturnFeed = useCallback(() => {
+    const vid = returnVideoRef.current;
+    const stream = returnStreamRef.current;
+    if (!vid || !stream) return;
+    if (vid.srcObject !== stream) {
+      vid.srcObject = stream;
+    }
+    const p = vid.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        // Fallback to muted autoplay if browser blocks unmuted return audio before interaction
+        vid.muted = true;
+        setReturnAudioMuted(true);
+        vid.play().catch(() => {});
+      });
+    }
+  }, []);
+
+  // Re-attach return stream element whenever layout phase or return tracks update
+  useEffect(() => {
+    if ((phase === 'connecting' || phase === 'connected') && returnStreamRef.current) {
+      attachReturnFeed();
+    }
+  }, [phase, hasReturnVideo, hasReturnAudio, attachReturnFeed]);
+
   const closePeer = useCallback(() => {
     if (pcRef.current) {
       try {
@@ -330,6 +359,7 @@ export const GuestCallView: React.FC = () => {
     pendingIceRef.current = [];
     returnStreamRef.current = null;
     setHasReturnVideo(false);
+    setHasReturnAudio(false);
     if (returnVideoRef.current) {
       returnVideoRef.current.srcObject = null;
     }
@@ -384,6 +414,43 @@ export const GuestCallView: React.FC = () => {
     };
   }, [closePeer, stopPing]);
 
+  const registerRemoteTrack = useCallback(
+    (track: MediaStreamTrack) => {
+      if (!returnStreamRef.current) {
+        returnStreamRef.current = new MediaStream();
+      }
+      if (!returnStreamRef.current.getTracks().some((t) => t.id === track.id)) {
+        returnStreamRef.current.addTrack(track);
+      }
+      attachReturnFeed();
+      if (track.kind === 'video') {
+        const updateLive = () => {
+          setHasReturnVideo(track.readyState === 'live');
+          attachReturnFeed();
+        };
+        track.onunmute = updateLive;
+        track.onended = () => setHasReturnVideo(false);
+        track.onmute = () => {
+          // Only drop standby state if track has truly ended; avoid blanking briefly muted canvas tracks
+          if (track.readyState !== 'live') setHasReturnVideo(false);
+        };
+        if (track.readyState === 'live') {
+          setHasReturnVideo(true);
+        }
+      } else if (track.kind === 'audio') {
+        track.onunmute = () => {
+          setHasReturnAudio(track.readyState === 'live');
+          attachReturnFeed();
+        };
+        track.onended = () => setHasReturnAudio(false);
+        if (track.readyState === 'live') {
+          setHasReturnAudio(true);
+        }
+      }
+    },
+    [attachReturnFeed]
+  );
+
   const handleHostOffer = useCallback(
     async (sdp: RTCSessionDescriptionInit) => {
       closePeer();
@@ -391,12 +458,55 @@ export const GuestCallView: React.FC = () => {
       const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
       pcRef.current = pc;
 
-      // Wait until remote description is set so we match transceivers cleanly
+      // Attach listeners BEFORE setRemoteDescription so WebRTC never drops initial ontrack events
+      pc.ontrack = (event) => {
+        if (event.streams && event.streams[0]) {
+          for (const t of event.streams[0].getTracks()) {
+            registerRemoteTrack(t);
+          }
+        }
+        registerRemoteTrack(event.track);
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          sendSignal({ type: 'ice', candidate: event.candidate.toJSON() });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pcRef.current !== pc) return;
+        const st = pc.connectionState;
+        if (st === 'connected') {
+          setConnStateText('Connected to Studio');
+          setPhase('connected');
+          // Ensure any received return tracks are bound and playing once ICE connects
+          for (const receiver of pc.getReceivers()) {
+            if (receiver.track && receiver.track.readyState === 'live') {
+              registerRemoteTrack(receiver.track);
+            }
+          }
+        } else if (st === 'connecting' || st === 'new') {
+          setConnStateText('Connecting...');
+        } else if (st === 'failed') {
+          setConnStateText('Connection failed — retrying when host is ready');
+        } else if (st === 'disconnected') {
+          setConnStateText('Reconnecting...');
+        }
+      };
+
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(sdp));
       } catch {
         setConnStateText('Connection error');
         return;
+      }
+
+      // Safety net: register any live receiver tracks already negotiated in the offer
+      for (const receiver of pc.getReceivers()) {
+        if (receiver.track && receiver.track.readyState === 'live') {
+          registerRemoteTrack(receiver.track);
+        }
       }
 
       const stream = localStreamRef.current;
@@ -414,57 +524,13 @@ export const GuestCallView: React.FC = () => {
           } else if (tx.receiver.track.kind === 'audio' && audTrack) {
             await tx.sender.replaceTrack(audTrack).catch(() => {});
             try {
-              tx.direction = 'sendonly';
+              tx.direction = 'sendrecv';
             } catch {
               // ignore unsupported direction mutation
             }
           }
         }
       }
-
-      pc.ontrack = (event) => {
-        const vid = returnVideoRef.current;
-        if (!returnStreamRef.current) {
-          returnStreamRef.current = new MediaStream();
-        }
-        if (!returnStreamRef.current.getTracks().some((t) => t.id === event.track.id)) {
-          returnStreamRef.current.addTrack(event.track);
-        }
-        if (vid && vid.srcObject !== returnStreamRef.current) {
-          vid.srcObject = returnStreamRef.current;
-        }
-        vid?.play().catch(() => {});
-        if (event.track.kind === 'video') {
-          const checkVideoActive = () => {
-            setHasReturnVideo(event.track.readyState === 'live' && !event.track.muted);
-          };
-          event.track.onunmute = () => setHasReturnVideo(true);
-          event.track.onmute = () => setHasReturnVideo(false);
-          event.track.onended = () => setHasReturnVideo(false);
-          checkVideoActive();
-        }
-      };
-
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          sendSignal({ type: 'ice', candidate: event.candidate.toJSON() });
-        }
-      };
-
-      pc.onconnectionstatechange = () => {
-        if (pcRef.current !== pc) return;
-        const st = pc.connectionState;
-        if (st === 'connected') {
-          setConnStateText('Connected to Studio');
-          setPhase('connected');
-        } else if (st === 'connecting' || st === 'new') {
-          setConnStateText('Connecting...');
-        } else if (st === 'failed') {
-          setConnStateText('Connection failed — retrying when host is ready');
-        } else if (st === 'disconnected') {
-          setConnStateText('Reconnecting...');
-        }
-      };
 
       while (pendingIceRef.current.length > 0) {
         const cand = pendingIceRef.current.shift();
@@ -487,7 +553,7 @@ export const GuestCallView: React.FC = () => {
         setConnStateText('Failed to answer studio offer');
       }
     },
-    [closePeer, sendSignal]
+    [closePeer, registerRemoteTrack, sendSignal]
   );
 
   const handleJoin = async (reconnect = false) => {
@@ -968,6 +1034,11 @@ export const GuestCallView: React.FC = () => {
                 ref={returnVideoRef}
                 autoPlay
                 playsInline
+                muted={returnAudioMuted}
+                onLoadedMetadata={() => {
+                  setHasReturnVideo(true);
+                  attachReturnFeed();
+                }}
                 className={`w-full h-full object-contain ${
                   hasReturnVideo ? 'opacity-100' : 'opacity-0'
                 }`}
@@ -989,8 +1060,36 @@ export const GuestCallView: React.FC = () => {
                 </div>
               )}
 
-              <div className="absolute top-3 left-3 px-2 py-0.5 rounded bg-black/70 border border-white/15 text-[10px] font-mono text-zinc-200 uppercase tracking-wider">
-                {hasReturnVideo ? 'Studio Return Feed' : 'Green Room'}
+              <div className="absolute top-3 left-3 flex items-center gap-2">
+                <div className="px-2 py-0.5 rounded bg-black/70 border border-white/15 text-[10px] font-mono text-zinc-200 uppercase tracking-wider">
+                  {hasReturnVideo ? 'Studio Return Feed' : 'Green Room'}
+                </div>
+                {(hasReturnVideo || hasReturnAudio) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !returnAudioMuted;
+                      setReturnAudioMuted(next);
+                      if (returnVideoRef.current) {
+                        returnVideoRef.current.muted = next;
+                        returnVideoRef.current.play().catch(() => {});
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded bg-black/70 hover:bg-black/90 border border-white/15 text-[10px] font-medium text-zinc-100 flex items-center gap-1 transition-colors"
+                  >
+                    {returnAudioMuted ? (
+                      <>
+                        <VolumeX className="w-3 h-3 text-amber-300" />
+                        <span>Unmute Return</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-3 h-3 text-emerald-400" />
+                        <span>Return Audio</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
 
               {/* Guest Self View PiP */}

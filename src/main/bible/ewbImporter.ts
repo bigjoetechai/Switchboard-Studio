@@ -19,6 +19,7 @@
  * !! Written from documentation, not from a real file. Call `diagnose()` on your
  * !! files first; it reports anything that doesn't match these assumptions.
  */
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
@@ -60,14 +61,19 @@ export interface EwbBible {
 let sqlP: ReturnType<typeof initSqlJs> | undefined;
 
 const resolveSqlJsWasm = (f: string): string => {
+  let resolved = '';
   try {
     if (typeof require === 'function' && typeof require.resolve === 'function') {
-      return require.resolve(`sql.js/dist/${f}`);
+      resolved = require.resolve(`sql.js/dist/${f}`);
     }
   } catch {
     // Fall through to ESM createRequire resolution
   }
-  return createRequire(import.meta.url).resolve(`sql.js/dist/${f}`);
+  if (!resolved) {
+    resolved = createRequire(import.meta.url).resolve(`sql.js/dist/${f}`);
+  }
+  const unpacked = resolved.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+  return unpacked !== resolved && existsSync(unpacked) ? unpacked : resolved;
 };
 
 const getSql = () => (sqlP ??= initSqlJs({ locateFile: resolveSqlJsWasm }));

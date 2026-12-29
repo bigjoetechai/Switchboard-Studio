@@ -1190,15 +1190,23 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                 </div>
 
                 <div className="pt-2 border-t border-white/[0.07] space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
-                    <span className="sm:text-right font-semibold text-zinc-200">Fullscreen:</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-start gap-2 sm:gap-3">
+                    <span className="sm:text-right sm:pt-2 font-semibold text-zinc-200">Fullscreen:</span>
                     <div className="grid grid-cols-2 gap-2">
                       {([1, 2] as const).map((slot) => (
                         <button
                           key={slot}
                           type="button"
-                          onClick={() => patchPrefs({ fullscreenSlot: slot })}
-                          className={`py-2 px-3 rounded border font-semibold transition-all ${
+                          onClick={() =>
+                            patchPrefs({
+                              fullscreenSlot: slot,
+                              fullscreenDisplay:
+                                slot === 1
+                                  ? preferences.fullscreen1Display || preferences.fullscreenDisplay || 'Display 2'
+                                  : preferences.fullscreen2Display || 'Display 3',
+                            })
+                          }
+                          className={`py-2 px-3 rounded border text-center text-xs font-semibold transition-all ${
                             preferences.fullscreenSlot === slot
                               ? 'bg-studio-sec text-white border-studio-pri/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
                               : 'bg-studio-elev text-zinc-300 border-white/10 hover:bg-studio-sec/50 hover:text-white'
@@ -1211,10 +1219,51 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
-                    <label className="sm:text-right text-zinc-300">Display:</label>
+                    <label className="sm:text-right text-zinc-300">Fullscreen 1 Display:</label>
                     <select
-                      value={preferences.fullscreenDisplay}
-                      onChange={(e) => patchPrefs({ fullscreenDisplay: e.target.value })}
+                      value={preferences.fullscreen1Display || preferences.fullscreenDisplay || 'Display 2'}
+                      onChange={(e) =>
+                        patchPrefs({
+                          fullscreen1Display: e.target.value,
+                          ...(preferences.fullscreenSlot === 1
+                            ? { fullscreenDisplay: e.target.value }
+                            : {}),
+                        })
+                      }
+                      className={selectClass}
+                    >
+                      {desktopDisplays.length > 0 ? (
+                        desktopDisplays.map((d, idx) => {
+                          const displayNum = (d.index ?? idx) + 1;
+                          return (
+                            <option key={d.id} value={`Display ${displayNum}`}>
+                              {displayNum} · {d.label} ({d.bounds.width}×{d.bounds.height}
+                              {d.primary ? ', Primary' : ''})
+                            </option>
+                          );
+                        })
+                      ) : (
+                        <>
+                          <option value="Display 1">1 (Primary Monitor)</option>
+                          <option value="Display 2">2 (Secondary Output)</option>
+                          <option value="Display 3">3 (Stage / Projector)</option>
+                        </>
+                      )}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-[150px_1fr] items-center gap-2 sm:gap-3">
+                    <label className="sm:text-right text-zinc-300">Fullscreen 2 Display:</label>
+                    <select
+                      value={preferences.fullscreen2Display || 'Display 3'}
+                      onChange={(e) =>
+                        patchPrefs({
+                          fullscreen2Display: e.target.value,
+                          ...(preferences.fullscreenSlot === 2
+                            ? { fullscreenDisplay: e.target.value }
+                            : {}),
+                        })
+                      }
                       className={selectClass}
                     >
                       {desktopDisplays.length > 0 ? (
@@ -3717,6 +3766,7 @@ interface ExternalOutputModalProps {
   onClose: () => void;
   registerExternalCanvas: (canvas: HTMLCanvasElement | null) => void;
   programCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  sourceLabel?: string;
 }
 
 export const ExternalOutputModal: React.FC<ExternalOutputModalProps> = ({
@@ -3726,6 +3776,7 @@ export const ExternalOutputModal: React.FC<ExternalOutputModalProps> = ({
   onClose,
   registerExternalCanvas,
   programCanvasRef,
+  sourceLabel = 'Program',
 }) => {
   const [pipError, setPipError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -3845,7 +3896,7 @@ export const ExternalOutputModal: React.FC<ExternalOutputModalProps> = ({
       >
         <div className="flex items-center justify-between px-4 py-2.5 bg-zinc-900 border-b border-white/[0.08]">
           <span className="text-xs font-semibold text-white">
-            External Program Feed · Clean Broadcast Output
+            Audience / Secondary Output · {sourceLabel}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -4804,7 +4855,14 @@ export const DesktopCapturePickerModal: React.FC<DesktopCapturePickerModalProps>
   onRefresh,
   onClose,
 }) => {
+  const [kindFilter, setKindFilter] = React.useState<'all' | 'window' | 'screen'>('all');
+
   if (!open) return null;
+
+  const windowCount = sources.filter((s) => s.kind === 'window').length;
+  const screenCount = sources.filter((s) => s.kind === 'screen').length;
+  const filtered =
+    kindFilter === 'all' ? sources : sources.filter((s) => s.kind === kindFilter);
 
   return (
     <div
@@ -4839,14 +4897,37 @@ export const DesktopCapturePickerModal: React.FC<DesktopCapturePickerModalProps>
           </div>
         </div>
 
-        <div className="p-4 max-h-[70vh] overflow-y-auto studio-scroll">
-          {sources.length === 0 ? (
+        <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 border-b border-white/[0.06] text-xs">
+          {(
+            [
+              { id: 'all', label: `All (${sources.length})` },
+              { id: 'window', label: `Windows (${windowCount})` },
+              { id: 'screen', label: `Screens (${screenCount})` },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setKindFilter(tab.id)}
+              className={`px-2.5 py-1 rounded-md border font-medium transition-colors ${
+                kindFilter === tab.id
+                  ? 'bg-studio-sec text-white border-studio-pri/60'
+                  : 'bg-zinc-900/80 text-zinc-400 border-white/10 hover:text-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="p-4 max-h-[65vh] overflow-y-auto studio-scroll">
+          {filtered.length === 0 ? (
             <div className="py-12 text-center text-xs text-zinc-400">
-              No screens or application windows found. Click Refresh to rescan.
+              No {kindFilter === 'all' ? 'screens or application windows' : `${kindFilter}s`} found. Click Refresh to rescan.
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {sources.map((src) => (
+              {filtered.map((src) => (
                 <button
                   key={src.id}
                   type="button"

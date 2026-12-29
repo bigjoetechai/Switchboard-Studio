@@ -34,6 +34,7 @@ await build({
   external: ['electron', 'koffi'],
   sourcemap: false,
   logLevel: 'info',
+  logOverride: { 'empty-import-meta': 'silent' },
 });
 
 await build({
@@ -46,6 +47,7 @@ await build({
   external: ['electron', 'koffi'],
   sourcemap: false,
   logLevel: 'info',
+  logOverride: { 'empty-import-meta': 'silent' },
 });
 
 console.log('OMT worker & manager bundled to dist-server/omtWorker.cjs & dist-server/omtManager.cjs');
@@ -60,6 +62,7 @@ await build({
   external: ['electron', 'sql.js'],
   sourcemap: false,
   logLevel: 'info',
+  logOverride: { 'empty-import-meta': 'silent' },
 });
 
 console.log('Bible manager bundled to dist-server/bibleManager.cjs');

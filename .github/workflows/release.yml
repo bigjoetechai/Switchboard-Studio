@@ -48,29 +48,39 @@ jobs:
       - name: Check for version bump or tag
         id: detect
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUILD_DESKTOP: ${{ inputs.build_desktop }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
 
           PKG_VERSION="$(node -p "require('./package.json').version")"
-          BUILD_DESKTOP="${{ inputs.build_desktop != false && 'true' || 'false' }}"
+          if [[ "$INPUT_BUILD_DESKTOP" == "false" ]]; then
+            BUILD_DESKTOP="false"
+          else
+            BUILD_DESKTOP="true"
+          fi
 
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            RAW_VER="${{ inputs.version }}"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            RAW_VER="$INPUT_VERSION"
             if [[ -z "$RAW_VER" ]]; then
               RAW_VER="$PKG_VERSION"
             fi
             VERSION="${RAW_VER#v}"
             TAG="v${VERSION}"
             SHOULD_RELEASE="true"
-          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
-            TAG="${{ github.ref_name }}"
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
             VERSION="${TAG#v}"
             SHOULD_RELEASE="true"
           else
-            BEFORE="${{ github.event.before }}"
             PREV_VERSION=""
-            if [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]]; then
-              PREV_VERSION="$(git show "${BEFORE}:package.json" 2>/dev/null | node -e "const fs = require('fs'); const s = fs.readFileSync(0,'utf8'); console.log(s ? JSON.parse(s).version : '');" || true)"
+            if [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+              PREV_VERSION="$(git show "${BEFORE_SHA}:package.json" 2>/dev/null | node -e "const fs = require('fs'); const s = fs.readFileSync(0,'utf8'); console.log(s ? JSON.parse(s).version : '');" || true)"
             fi
             VERSION="$PKG_VERSION"
             TAG="v${VERSION}"

@@ -27,6 +27,24 @@ let confirmOnClose = false;
 let pendingCaptureSourceId = null;
 let lastKnownCaptureSourceIds = new Set();
 
+if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId('com.switchboard.studio');
+}
+
+const gotSingleInstanceLock =
+  typeof app.requestSingleInstanceLock === 'function' ? app.requestSingleInstanceLock() : true;
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
 function getDesktopConfigPath() {
   return path.join(app.getPath('userData'), 'desktop-config.json');
 }
@@ -244,87 +262,91 @@ function registerDesktopIpc() {
 
   ipcMain.handle('switchboard:open-external-display', (event, rawOpts) => {
     assertLocalOriginSender(event);
-    const opts = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
-    const displays = screen.getAllDisplays();
-    const rawIdx = Number(opts.displayIndex);
-    const displayIdx =
-      Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < displays.length ? rawIdx : 0;
-    const targetDisplay = displays[displayIdx] || screen.getPrimaryDisplay();
+    try {
+      const opts = rawOpts && typeof rawOpts === 'object' ? rawOpts : {};
+      const displays = screen.getAllDisplays();
+      const rawIdx = Number(opts.displayIndex);
+      const displayIdx =
+        Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < displays.length ? rawIdx : 0;
+      const targetDisplay = displays[displayIdx] || screen.getPrimaryDisplay();
 
-    const useCustom = Boolean(opts.useCustomPosition);
-    const cb = opts.customBounds && typeof opts.customBounds === 'object' ? opts.customBounds : null;
-    const clampNum = (v, min, max, fallback) => {
-      const n = Number(v);
-      return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
-    };
+      const cb = opts.customBounds && typeof opts.customBounds === 'object' ? opts.customBounds : null;
+      const useCustom = Boolean(opts.useCustomPosition || cb);
+      const clampNum = (v, min, max, fallback) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+      };
 
-    const bounds = useCustom && cb
-      ? {
-          x: clampNum(cb.x, -16384, 16384, targetDisplay.bounds.x),
-          y: clampNum(cb.y, -16384, 16384, targetDisplay.bounds.y),
-          width: clampNum(cb.width, 320, 7680, targetDisplay.bounds.width),
-          height: clampNum(cb.height, 240, 4320, targetDisplay.bounds.height),
-        }
-      : {
-          x: Math.round(targetDisplay.bounds.x),
-          y: Math.round(targetDisplay.bounds.y),
-          width: Math.round(targetDisplay.bounds.width),
-          height: Math.round(targetDisplay.bounds.height),
-        };
+      const bounds = useCustom && cb
+        ? {
+            x: clampNum(cb.x, -16384, 16384, targetDisplay.bounds.x),
+            y: clampNum(cb.y, -16384, 16384, targetDisplay.bounds.y),
+            width: clampNum(cb.width, 320, 7680, targetDisplay.bounds.width),
+            height: clampNum(cb.height, 240, 4320, targetDisplay.bounds.height),
+          }
+        : {
+            x: Math.round(targetDisplay.bounds.x),
+            y: Math.round(targetDisplay.bounds.y),
+            width: Math.round(targetDisplay.bounds.width),
+            height: Math.round(targetDisplay.bounds.height),
+          };
 
-    const rawUrl = typeof opts.sourceUrl === 'string' ? opts.sourceUrl.trim() : '';
-    const targetUrl =
-      rawUrl && rawUrl.startsWith(localOrigin)
-        ? rawUrl
-        : `${localOrigin}/ndi?view=output&fullscreen=1`;
+      const rawUrl = typeof opts.sourceUrl === 'string' ? opts.sourceUrl.trim() : '';
+      const targetUrl =
+        rawUrl && rawUrl.startsWith(localOrigin)
+          ? rawUrl
+          : `${localOrigin}/ndi?view=output&fullscreen=1`;
 
-    if (externalWindow && !externalWindow.isDestroyed()) {
-      externalWindow.close();
-      externalWindow = null;
-    }
+      if (externalWindow && !externalWindow.isDestroyed()) {
+        externalWindow.close();
+        externalWindow = null;
+      }
 
-    externalWindow = new BrowserWindow({
-      x: bounds.x,
-      y: bounds.y,
-      width: bounds.width,
-      height: bounds.height,
-      frame: false,
-      fullscreen: !useCustom,
-      alwaysOnTop: Boolean(opts.onTop),
-      backgroundColor: '#000000',
-      autoHideMenuBar: true,
-      icon: resolveAppIconPath(),
-      title: 'Switchboard External Output',
-      webPreferences: {
-        preload: path.join(__dirname, 'preload.cjs'),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        webSecurity: true,
-        backgroundThrottling: false,
-      },
-    });
+      externalWindow = new BrowserWindow({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        frame: false,
+        fullscreen: !useCustom,
+        alwaysOnTop: Boolean(opts.onTop),
+        backgroundColor: '#000000',
+        autoHideMenuBar: true,
+        icon: resolveAppIconPath(),
+        title: 'Switchboard External Output',
+        webPreferences: {
+          preload: path.join(__dirname, 'preload.cjs'),
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          webSecurity: true,
+          backgroundThrottling: false,
+        },
+      });
 
-    if (opts.hideCursor) {
-      externalWindow.webContents.on('did-finish-load', () => {
-        if (externalWindow && !externalWindow.isDestroyed()) {
-          void externalWindow.webContents.insertCSS('html, body, * { cursor: none !important; }');
+      if (opts.hideCursor) {
+        externalWindow.webContents.on('did-finish-load', () => {
+          if (externalWindow && !externalWindow.isDestroyed()) {
+            void externalWindow.webContents.insertCSS('html, body, * { cursor: none !important; }');
+          }
+        });
+      }
+
+      externalWindow.webContents.on('will-navigate', (navEvent, navUrl) => {
+        if (!navUrl.startsWith(localOrigin)) {
+          navEvent.preventDefault();
         }
       });
+
+      externalWindow.on('closed', () => {
+        externalWindow = null;
+      });
+
+      void externalWindow.loadURL(targetUrl);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? String(err.message) : String(err) };
     }
-
-    externalWindow.webContents.on('will-navigate', (navEvent, navUrl) => {
-      if (!navUrl.startsWith(localOrigin)) {
-        navEvent.preventDefault();
-      }
-    });
-
-    externalWindow.on('closed', () => {
-      externalWindow = null;
-    });
-
-    void externalWindow.loadURL(targetUrl);
-    return true;
   });
 
   ipcMain.handle('switchboard:close-external-display', (event) => {
@@ -333,21 +355,30 @@ function registerDesktopIpc() {
       externalWindow.close();
       externalWindow = null;
     }
+    return { ok: true };
   });
 
   ipcMain.handle('switchboard:get-capture-sources', async (event) => {
     assertLocalOriginSender(event);
-    const sources = await desktopCapturer.getSources({
-      types: ['screen', 'window'],
-      thumbnailSize: { width: 320, height: 180 },
-      fetchWindowIcons: false,
-    });
+    const readSources = async () => {
+      const list = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 400, height: 225 },
+        fetchWindowIcons: true,
+      });
+      return list.filter((s) => s && s.id && typeof s.name === 'string' && s.name.trim().length > 0);
+    };
+    let sources = await readSources();
+    if (sources.length === 0) {
+      await new Promise((r) => setTimeout(r, 180));
+      sources = await readSources();
+    }
     lastKnownCaptureSourceIds = new Set(sources.map((s) => s.id));
     return sources.map((s) => ({
       id: s.id,
-      name: s.name,
+      name: s.name.trim(),
       kind: s.id.startsWith('screen:') ? 'screen' : 'window',
-      thumbnailDataUrl: s.thumbnail ? s.thumbnail.toDataURL() : '',
+      thumbnailDataUrl: s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : '',
     }));
   });
 
@@ -355,22 +386,30 @@ function registerDesktopIpc() {
     assertLocalOriginSender(event);
     if (typeof sourceId !== 'string' || !lastKnownCaptureSourceIds.has(sourceId)) {
       pendingCaptureSourceId = null;
-      return false;
+      return { ok: false };
     }
     pendingCaptureSourceId = sourceId;
-    return true;
+    return { ok: true };
   });
 
   ipcMain.handle('switchboard:pick-recording-folder', async (event) => {
     assertLocalOriginSender(event);
-    const res = await dialog.showOpenDialog(mainWindow || undefined, {
-      title: 'Select Switchboard Recording Folder',
-      properties: ['openDirectory', 'createDirectory'],
-    });
+    const res = await dialog.showOpenDialog(
+      mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+      {
+        title: 'Select Switchboard Recording Folder',
+        properties: ['openDirectory', 'createDirectory'],
+      }
+    );
     if (res.canceled || !Array.isArray(res.filePaths) || res.filePaths.length === 0) {
-      return null;
+      return { ok: false };
     }
-    return res.filePaths[0];
+    const folderPath = res.filePaths[0];
+    return {
+      ok: true,
+      folderPath,
+      label: path.basename(folderPath) || folderPath,
+    };
   });
 
   ipcMain.handle('switchboard:set-always-on-top', (event, onTop) => {
@@ -378,6 +417,7 @@ function registerDesktopIpc() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setAlwaysOnTop(Boolean(onTop));
     }
+    return { ok: true };
   });
 
   ipcMain.handle('switchboard:minimize-window', (event) => {
@@ -385,11 +425,13 @@ function registerDesktopIpc() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.minimize();
     }
+    return { ok: true };
   });
 
   ipcMain.handle('switchboard:set-confirm-on-close', (event, confirm) => {
     assertLocalOriginSender(event);
     confirmOnClose = Boolean(confirm);
+    return { ok: true };
   });
 
   ipcMain.handle('switchboard:get-lan-config', (event) => {
@@ -397,12 +439,15 @@ function registerDesktopIpc() {
     const cfg = readDesktopConfig();
     const port = studioServer ? studioServer.port : 3000;
     const lanIp = getLocalLanIp();
+    const restartRequired = (cfg.lanEnabled ? '0.0.0.0' : '127.0.0.1') !== activeHost;
     return {
+      enabled: cfg.lanEnabled,
       lanEnabled: cfg.lanEnabled,
       activeHost,
       port,
       lanUrl: `http://${lanIp}:${port}`,
-      restartRequired: (cfg.lanEnabled ? '0.0.0.0' : '127.0.0.1') !== activeHost,
+      restartRequired,
+      requiresRestart: restartRequired,
     };
   });
 
@@ -412,12 +457,16 @@ function registerDesktopIpc() {
     writeDesktopConfig({ lanEnabled: next });
     const port = studioServer ? studioServer.port : 3000;
     const lanIp = getLocalLanIp();
+    const restartRequired = (next ? '0.0.0.0' : '127.0.0.1') !== activeHost;
     return {
+      ok: true,
+      enabled: next,
       lanEnabled: next,
       activeHost,
       port,
       lanUrl: `http://${lanIp}:${port}`,
-      restartRequired: (next ? '0.0.0.0' : '127.0.0.1') !== activeHost,
+      restartRequired,
+      requiresRestart: restartRequired,
     };
   });
 }
@@ -439,6 +488,7 @@ function createMainWindow(origin) {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      webviewTag: true,
       backgroundThrottling: false,
     },
   });
@@ -451,7 +501,7 @@ function createMainWindow(origin) {
   });
 
   mainWindow.on('close', (event) => {
-    if (!confirmOnClose) return;
+    if (!confirmOnClose || !mainWindow || mainWindow.isDestroyed()) return;
     const choice = dialog.showMessageBoxSync(mainWindow, {
       type: 'question',
       buttons: ['Cancel', 'Close Switchboard'],
@@ -470,6 +520,29 @@ function createMainWindow(origin) {
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     if (!targetUrl.startsWith(origin)) {
       event.preventDefault();
+    }
+  });
+
+  // Harden embedded Web Browser <webview> tags (only allow http/https, no node/preload)
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    delete webPreferences.preloadURL;
+    webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
+    const rawSrc = typeof params.src === 'string' ? params.src.trim() : '';
+    if (rawSrc && rawSrc !== 'about:blank') {
+      try {
+        const parsed = new URL(rawSrc);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          event.preventDefault();
+        }
+      } catch {
+        event.preventDefault();
+      }
     }
   });
 
@@ -510,57 +583,65 @@ function createMainWindow(origin) {
   void mainWindow.loadURL(origin);
 }
 
-app.whenReady().then(async () => {
-  try {
-    const origin = await startBundledStudioServer();
-    setupDesktopPermissions(origin);
-    registerDesktopIpc();
+if (gotSingleInstanceLock) {
+  app.whenReady().then(async () => {
     try {
-      const omtManagerPath = path.join(app.getAppPath(), 'dist-server', 'omtManager.cjs');
-      if (fs.existsSync(omtManagerPath)) {
-        const omtMod = require(omtManagerPath);
-        if (typeof omtMod.registerElectronOmtManager === 'function') {
-          omtManager = omtMod.registerElectronOmtManager({
-            utilityProcess,
-            MessageChannelMain,
-            ipcMain,
-            assertLocalOriginSender,
-            workerPath: path.join(app.getAppPath(), 'dist-server', 'omtWorker.cjs'),
-          });
+      const origin = await startBundledStudioServer();
+      setupDesktopPermissions(origin);
+      registerDesktopIpc();
+      try {
+        const omtManagerPath = path.join(app.getAppPath(), 'dist-server', 'omtManager.cjs');
+        if (fs.existsSync(omtManagerPath)) {
+          const omtMod = require(omtManagerPath);
+          if (typeof omtMod.registerElectronOmtManager === 'function') {
+            omtManager = omtMod.registerElectronOmtManager({
+              utilityProcess,
+              MessageChannelMain,
+              ipcMain,
+              assertLocalOriginSender,
+              workerPath: path.join(app.getAppPath(), 'dist-server', 'omtWorker.cjs'),
+            });
+          }
         }
+      } catch (omtErr) {
+        console.warn('[OMT] Native OMT manager unavailable:', omtErr && omtErr.message ? omtErr.message : omtErr);
       }
-    } catch (omtErr) {
-      console.warn('[OMT] Native OMT manager unavailable:', omtErr && omtErr.message ? omtErr.message : omtErr);
-    }
-    try {
-      const bibleManagerPath = path.join(app.getAppPath(), 'dist-server', 'bibleManager.cjs');
-      if (fs.existsSync(bibleManagerPath)) {
-        const bibleMod = require(bibleManagerPath);
-        if (typeof bibleMod.registerElectronBibleManager === 'function') {
-          bibleMod.registerElectronBibleManager({
-            app,
-            dialog,
-            ipcMain,
-            assertLocalOriginSender,
-            getMainWindow: () => mainWindow,
-          });
+      try {
+        const bibleManagerPath = path.join(app.getAppPath(), 'dist-server', 'bibleManager.cjs');
+        if (fs.existsSync(bibleManagerPath)) {
+          const bibleMod = require(bibleManagerPath);
+          if (typeof bibleMod.registerElectronBibleManager === 'function') {
+            bibleMod.registerElectronBibleManager({
+              app,
+              dialog,
+              ipcMain,
+              assertLocalOriginSender,
+              getMainWindow: () => mainWindow,
+            });
+          }
         }
+      } catch (bibleErr) {
+        console.warn('[Bible] .bib manager unavailable:', bibleErr && bibleErr.message ? bibleErr.message : bibleErr);
       }
-    } catch (bibleErr) {
-      console.warn('[Bible] .bib manager unavailable:', bibleErr && bibleErr.message ? bibleErr.message : bibleErr);
+      createMainWindow(origin);
+    } catch (err) {
+      const msg = err && err.message ? String(err.message) : String(err);
+      console.error('Failed to launch Switchboard desktop:', err);
+      try {
+        dialog.showErrorBox('Switchboard Failed to Start', msg);
+      } catch {
+        // ignore dialog failures during fatal startup exit
+      }
+      app.quit();
     }
-    createMainWindow(origin);
-  } catch (err) {
-    console.error('Failed to launch Switchboard desktop:', err);
-    app.quit();
-  }
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0 && localOrigin) {
-      createMainWindow(localOrigin);
-    }
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0 && localOrigin) {
+        createMainWindow(localOrigin);
+      }
+    });
   });
-});
+}
 
 let shuttingDown = false;
 app.on('before-quit', (event) => {

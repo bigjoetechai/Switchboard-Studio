@@ -232,7 +232,22 @@ export function registerElectronBibleManager(deps: ElectronBibleDeps) {
     const jsonText = JSON.stringify(payload);
     const tmpPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
     await fs.writeFile(tmpPath, jsonText, 'utf8');
-    await fs.rename(tmpPath, destPath);
+    try {
+      await fs.rename(tmpPath, destPath);
+    } catch (renameErr: unknown) {
+      const code = (renameErr as NodeJS.ErrnoException)?.code;
+      if (code === 'EPERM' || code === 'EBUSY' || code === 'EEXIST') {
+        try {
+          await fs.unlink(destPath);
+        } catch {
+          // ignore if destination does not exist
+        }
+        await fs.rename(tmpPath, destPath);
+      } else {
+        await fs.unlink(tmpPath).catch(() => {});
+        throw renameErr;
+      }
+    }
 
     cache.set(id, payload);
     const summary = buildBibleSummary(id, bible, Buffer.byteLength(jsonText, 'utf8'), importedAt);

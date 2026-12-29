@@ -93,13 +93,17 @@ class NdiInputReceiverManager {
             name?: string;
             dataUrl?: string;
           };
-          if (msg.type === 'channels' && Array.isArray(msg.channels)) {
+          if ((msg.type === 'channels' || msg.type === 'sources') && Array.isArray(msg.channels)) {
             this.channels.clear();
-            for (const ch of msg.channels) {
-              this.channels.set(ch.channelId, ch);
-              if (!this.subscribedChannels.has(ch.channelId) && ws.readyState === WebSocket.OPEN) {
-                this.subscribedChannels.add(ch.channelId);
-                ws.send(JSON.stringify({ type: 'subscribe', channelId: ch.channelId }));
+            for (const rawCh of msg.channels) {
+              const cid =
+                rawCh.channelId || (rawCh as unknown as { id?: string }).id || '';
+              if (!cid) continue;
+              const ch: NdiAvailableChannel = { ...rawCh, channelId: cid };
+              this.channels.set(cid, ch);
+              if (!this.subscribedChannels.has(cid) && ws.readyState === WebSocket.OPEN) {
+                this.subscribedChannels.add(cid);
+                ws.send(JSON.stringify({ type: 'subscribe', channelId: cid }));
               }
             }
             this.notifyListeners();

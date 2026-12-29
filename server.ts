@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import dgram from 'dgram';
+import dns from 'dns/promises';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -3047,14 +3049,206 @@ export async function startServer(
   let activeNdiChannels: NdiChannelMeta[] = [];
   let activeSrtRelays = 0;
 
+  const buildNdiChannelsPayload = () =>
+    activeNdiChannels.map((c) => ({
+      ...c,
+      channelId: c.id,
+    }));
+
   const broadcastNdiSourcesToReceivers = () => {
-    const payload = JSON.stringify({ type: 'sources', channels: activeNdiChannels });
+    const chList = buildNdiChannelsPayload();
+    const sourcesPayload = JSON.stringify({ type: 'sources', channels: chList });
+    const channelsPayload = JSON.stringify({ type: 'channels', channels: chList });
     for (const rws of ndiReceivers.keys()) {
       if (rws.readyState === WebSocket.OPEN) {
-        rws.send(payload);
+        rws.send(sourcesPayload);
+        rws.send(channelsPayload);
       }
     }
   };
+
+  interface DiscoveredNdiSource {
+    name: string;
+    host: string;
+    port: number;
+    url: string;
+    sourceType: 'mdns' | 'hub';
+  }
+
+  function decodeDnsName(buf: Buffer, offset: number): { name: string; nextOffset: number } {
+    const labels: string[] = [];
+    let cur = offset;
+    let jumped = false;
+    let endOffset = offset;
+    let guard = 0;
+
+    while (cur < buf.length && guard < 64) {
+      guard += 1;
+      const len = buf[cur];
+      if (len === 0) {
+        if (!jumped) endOffset = cur + 1;
+        break;
+      }
+      if ((len & 0xc0) === 0xc0) {
+        if (cur + 1 >= buf.length) break;
+        const ptr = ((len & 0x3f) << 8) | buf[cur + 1];
+        if (!jumped) endOffset = cur + 2;
+        if (ptr >= buf.length || ptr === cur) break;
+        cur = ptr;
+        jumped = true;
+        continue;
+      }
+      if (cur + 1 + len > buf.length) break;
+      labels.push(buf.subarray(cur + 1, cur + 1 + len).toString('utf8'));
+      cur += 1 + len;
+      if (!jumped) endOffset = cur;
+    }
+    return { name: labels.join('.'), nextOffset: endOffset };
+  }
+
+  function buildMdnsPtrQuery(serviceName: string): Buffer {
+    const header = Buffer.alloc(12);
+    header.writeUInt16BE(0, 0); // ID
+    header.writeUInt16BE(0, 2); // Standard query
+    header.writeUInt16BE(1, 4); // QDCOUNT = 1
+    const qParts = serviceName.split('.').filter(Boolean).map((lbl) => {
+      const b = Buffer.from(lbl, 'utf8');
+      return Buffer.concat([Buffer.from([b.length]), b]);
+    });
+    const qEnd = Buffer.from([0]);
+    const qTail = Buffer.alloc(4);
+    qTail.writeUInt16BE(12, 0); // PTR
+    qTail.writeUInt16BE(1, 2); // IN
+    return Buffer.concat([header, ...qParts, qEnd, qTail]);
+  }
+
+  function discoverMdnsNdiSources(timeoutMs = 1100): Promise<{
+    sources: DiscoveredNdiSource[];
+    mode: 'mdns' | 'fallback';
+    message?: string;
+  }> {
+    return new Promise((resolve) => {
+      const foundPtr = new Set<string>();
+      const srvMap = new Map<string, { target: string; port: number }>();
+      const aMap = new Map<string, string>();
+      const txtNameMap = new Map<string, string>();
+      let settled = false;
+      let socket: dgram.Socket | null = null;
+
+      const finish = (mode: 'mdns' | 'fallback', message?: string) => {
+        if (settled) return;
+        settled = true;
+        if (socket) {
+          try {
+            socket.close();
+          } catch {
+            // ignore
+          }
+          socket = null;
+        }
+        const results: DiscoveredNdiSource[] = [];
+        const seenNames = new Set<string>();
+        for (const ptr of foundPtr) {
+          const cleanInstance = ptr.replace(/\._ndi\._tcp\.local\.?$/i, '');
+          const srv = srvMap.get(ptr);
+          const host = srv ? aMap.get(srv.target) || srv.target.replace(/\.$/, '') : '';
+          const port = srv?.port || 5960;
+          const friendly = txtNameMap.get(ptr) || cleanInstance;
+          if (!friendly || seenNames.has(friendly.toLowerCase())) continue;
+          seenNames.add(friendly.toLowerCase());
+          results.push({
+            name: friendly.slice(0, 80),
+            host: host || 'lan',
+            port,
+            url: host ? `ndi://${host}:${port}/${encodeURIComponent(friendly)}` : `ndi://${encodeURIComponent(friendly)}`,
+            sourceType: 'mdns',
+          });
+        }
+        resolve({ sources: results, mode, message });
+      };
+
+      const timer = setTimeout(() => finish('mdns'), timeoutMs);
+
+      try {
+        socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+        socket.on('error', () => {
+          clearTimeout(timer);
+          finish('fallback', 'Local multicast mDNS is unavailable in this environment.');
+        });
+        socket.on('message', (msg) => {
+          try {
+            if (msg.length < 12) return;
+            const qdCount = msg.readUInt16BE(4);
+            const anCount = msg.readUInt16BE(6);
+            const nsCount = msg.readUInt16BE(8);
+            const arCount = msg.readUInt16BE(10);
+            let off = 12;
+            for (let i = 0; i < qdCount && off < msg.length; i++) {
+              const q = decodeDnsName(msg, off);
+              off = q.nextOffset + 4;
+            }
+            const totalRR = Math.min(80, anCount + nsCount + arCount);
+            for (let i = 0; i < totalRR && off + 10 <= msg.length; i++) {
+              const recName = decodeDnsName(msg, off).name;
+              const recOff = decodeDnsName(msg, off).nextOffset;
+              if (recOff + 10 > msg.length) break;
+              const rtype = msg.readUInt16BE(recOff);
+              const rdLen = msg.readUInt16BE(recOff + 8);
+              const rdataOff = recOff + 10;
+              if (rdataOff + rdLen > msg.length) break;
+
+              if (rtype === 12 && recName.toLowerCase().includes('_ndi._tcp')) {
+                const ptrName = decodeDnsName(msg, rdataOff).name;
+                if (ptrName) foundPtr.add(ptrName);
+              } else if (rtype === 33 && rdLen >= 6) {
+                const port = msg.readUInt16BE(rdataOff + 4);
+                const target = decodeDnsName(msg, rdataOff + 6).name;
+                if (target) srvMap.set(recName, { target, port });
+              } else if (rtype === 1 && rdLen === 4) {
+                const ip = `${msg[rdataOff]}.${msg[rdataOff + 1]}.${msg[rdataOff + 2]}.${msg[rdataOff + 3]}`;
+                aMap.set(recName, ip);
+              } else if (rtype === 16) {
+                let tOff = rdataOff;
+                const end = rdataOff + rdLen;
+                while (tOff < end) {
+                  const sLen = msg[tOff];
+                  tOff += 1;
+                  if (tOff + sLen > end) break;
+                  const kv = msg.subarray(tOff, tOff + sLen).toString('utf8');
+                  tOff += sLen;
+                  if (kv.toLowerCase().startsWith('name=')) {
+                    txtNameMap.set(recName, kv.slice(5).trim());
+                  }
+                }
+              }
+              off = rdataOff + rdLen;
+            }
+          } catch {
+            // ignore malformed DNS-SD packet
+          }
+        });
+
+        socket.bind(0, () => {
+          if (!socket) return;
+          try {
+            socket.setMulticastTTL(2);
+          } catch {
+            // ignore
+          }
+          const query = buildMdnsPtrQuery('_ndi._tcp.local');
+          socket.send(query, 0, query.length, 5353, '224.0.0.251', (err) => {
+            if (err) {
+              clearTimeout(timer);
+              finish('fallback', 'Could not broadcast mDNS query on this network interface.');
+            }
+          });
+        });
+      } catch {
+        clearTimeout(timer);
+        finish('fallback', 'UDP mDNS discovery is not supported in this runtime.');
+      }
+    });
+  }
 
   const notifyNdiPublisherStats = () => {
     const payload = JSON.stringify({ type: 'stats', receiverCount: ndiReceivers.size });
@@ -3066,6 +3260,213 @@ export async function startServer(
   };
 
   const omtHub = registerOmtHub(app);
+
+  app.get('/api/ndi/sources', async (_req, res) => {
+    const mdns = await discoverMdnsNdiSources(1100);
+    const hubSources: DiscoveredNdiSource[] = activeNdiChannels.map((ch) => ({
+      name: ch.name,
+      host: getLanAddresses()[0] || '127.0.0.1',
+      port: 3000,
+      url: `ndi://hub/${encodeURIComponent(ch.name)}`,
+      sourceType: 'hub',
+    }));
+    const merged: DiscoveredNdiSource[] = [...hubSources];
+    const seen = new Set(hubSources.map((s) => s.name.toLowerCase()));
+    for (const src of mdns.sources) {
+      if (!seen.has(src.name.toLowerCase())) {
+        merged.push(src);
+        seen.add(src.name.toLowerCase());
+      }
+    }
+    res.json({
+      ok: true,
+      mode: merged.length > 0 && mdns.sources.length === 0 ? 'hub' : mdns.mode,
+      sources: merged,
+      message:
+        merged.length === 0
+          ? mdns.message || 'No active NDI senders responded on the local network.'
+          : undefined,
+    });
+  });
+
+  // SSRF-protected proxy endpoint for Web Browser input fallback in web mode
+  const isBlockedProxyIp = (ip: string): boolean => {
+    const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
+    if (clean === '::1' || clean === '::' || clean === '0.0.0.0') return true;
+    if (clean.startsWith('::ffff:')) {
+      return isBlockedProxyIp(clean.slice(7));
+    }
+    if (net.isIPv4(clean)) {
+      const parts = clean.split('.').map((p) => Number.parseInt(p, 10));
+      if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+      const [a, b] = parts;
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a >= 224) return true;
+      return false;
+    }
+    if (net.isIPv6(clean)) {
+      if (
+        clean.startsWith('fc') ||
+        clean.startsWith('fd') ||
+        clean.startsWith('fe8') ||
+        clean.startsWith('fe9') ||
+        clean.startsWith('fea') ||
+        clean.startsWith('feb') ||
+        clean.startsWith('ff')
+      ) {
+        return true;
+      }
+      return false;
+    }
+    return true;
+  };
+
+  const validateExternalProxyUrl = async (raw: string): Promise<URL> => {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Only http and https URLs are allowed.');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host === 'metadata.google.internal'
+    ) {
+      throw new Error('Private or local addresses are blocked.');
+    }
+    if (net.isIP(host)) {
+      if (isBlockedProxyIp(host)) throw new Error('Private or local IP addresses are blocked.');
+      return parsed;
+    }
+    const resolved = await dns.lookup(host, { all: true });
+    if (!resolved.length) throw new Error('Host could not be resolved.');
+    for (const entry of resolved) {
+      if (isBlockedProxyIp(entry.address)) {
+        throw new Error('Resolved address is private or local and is blocked.');
+      }
+    }
+    return parsed;
+  };
+
+  const escapeHtmlAttr = (val: string): string =>
+    val.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  app.get('/api/browser/proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 2048) {
+      res.status(400).json({ ok: false, error: 'Missing or invalid url parameter.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const MAX_BYTES = 5 * 1024 * 1024;
+    const MAX_REDIRECTS = 4;
+
+    try {
+      let currentUrl = await validateExternalProxyUrl(rawUrl);
+      let upstream: Response | null = null;
+
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        upstream = await fetch(currentUrl.href, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+          },
+        });
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const location = upstream.headers.get('location');
+          if (!location || hop === MAX_REDIRECTS) {
+            throw new Error('Too many redirects.');
+          }
+          const next = new URL(location, currentUrl.href);
+          currentUrl = await validateExternalProxyUrl(next.href);
+          continue;
+        }
+        break;
+      }
+
+      if (!upstream) {
+        res.status(502).send('Unable to reach target URL.');
+        return;
+      }
+
+      const contentLength = Number(upstream.headers.get('content-length') || '0');
+      if (contentLength > MAX_BYTES) {
+        res.status(413).send('Target page exceeds the 5 MB preview limit.');
+        return;
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'text/html; charset=utf-8';
+      const reader = upstream.body?.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      if (reader) {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            total += value.byteLength;
+            if (total > MAX_BYTES) {
+              void reader.cancel();
+              res.status(413).send('Target page exceeds the 5 MB preview limit.');
+              return;
+            }
+            chunks.push(value);
+          }
+        }
+      }
+      const rawBuf = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+
+      // Strip headers that prevent iframe embedding; do not forward Set-Cookie
+      res.removeHeader('X-Frame-Options');
+      res.removeHeader('Content-Security-Policy');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'no-store');
+
+      if (/text\/html/i.test(contentType)) {
+        let html = rawBuf.toString('utf8');
+        const safeBase = escapeHtmlAttr(currentUrl.href);
+        const baseTag = `<base href="${safeBase}" target="_self">`;
+        if (/<head[^>]*>/i.test(html)) {
+          html = html.replace(/<head[^>]*>/i, (m) => `${m}${baseTag}`);
+        } else {
+          html = `${baseTag}${html}`;
+        }
+        res.status(upstream.status).send(html);
+        return;
+      }
+
+      res.status(upstream.status).send(rawBuf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to fetch target URL.';
+      const isBlocked = /blocked|only http|invalid/i.test(msg);
+      res
+        .status(isBlocked ? 403 : 502)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(
+          `<!doctype html><html><body style="margin:0;padding:24px;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;">` +
+            `<h3 style="margin:0 0 8px;color:#f87171;">Browser Proxy Could Not Load Page</h3>` +
+            `<p style="margin:0;font-size:13px;color:#cbd5e1;">${escapeHtmlAttr(msg)}</p>` +
+            `</body></html>`
+        );
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 
   app.get('/api/outputs/status', (_req, res) => {
     res.json({
@@ -3154,13 +3555,19 @@ export async function startServer(
     // NDI Receiver subscriber
     ndiReceivers.set(ws, 'output1');
     notifyNdiPublisherStats();
-    ws.send(JSON.stringify({ type: 'sources', channels: activeNdiChannels }));
+    const initialList = buildNdiChannelsPayload();
+    ws.send(JSON.stringify({ type: 'sources', channels: initialList }));
+    ws.send(JSON.stringify({ type: 'channels', channels: initialList }));
 
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
       try {
         const msg = JSON.parse(data.toString()) as { type?: string; channelId?: string };
-        if (msg.type === 'subscribe') {
+        if (msg.type === 'list') {
+          const list = buildNdiChannelsPayload();
+          ws.send(JSON.stringify({ type: 'sources', channels: list }));
+          ws.send(JSON.stringify({ type: 'channels', channels: list }));
+        } else if (msg.type === 'subscribe') {
           ndiReceivers.set(ws, msg.channelId === 'output2' ? 'output2' : 'output1');
         }
       } catch {
@@ -5194,43 +5601,29 @@ export async function startServer(
 
   const close = async () => {
     clearInterval(sessionCleanupTimer);
+    clearInterval(callHeartbeatInterval);
     for (const id of Array.from(videoSessions.keys())) {
       destroyVideoSession(id);
     }
-    for (const client of wss.clients) {
+    const allWss = [wss, ndiWss, srtWss, remoteWss, recordWss, telestratorWss, prompterWss, callWss];
+    for (const socketServer of allWss) {
+      for (const client of socketServer.clients) {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+      }
       try {
-        client.terminate();
+        socketServer.close();
       } catch {
         // ignore
       }
     }
-    for (const client of ndiWss.clients) {
-      try {
-        client.terminate();
-      } catch {
-        // ignore
-      }
-    }
-    for (const client of srtWss.clients) {
-      try {
-        client.terminate();
-      } catch {
-        // ignore
-      }
-    }
-    for (const client of remoteWss.clients) {
-      try {
-        client.terminate();
-      } catch {
-        // ignore
-      }
-    }
-    for (const client of recordWss.clients) {
-      try {
-        client.terminate();
-      } catch {
-        // ignore
-      }
+    try {
+      omtHub.close();
+    } catch {
+      // ignore
     }
     await new Promise<void>((resolve) => {
       server.close(() => resolve());

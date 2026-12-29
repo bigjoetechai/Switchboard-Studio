@@ -44,6 +44,7 @@ import {
 import { NdiSrtRuntimeStatus } from '../engine/ndiOutputEngine';
 import { INITIAL_INPUT_COLOR_GROUPS, inputHasAudio } from '../data/initialStudio';
 import { ColorWheelPicker } from './ColorWheelPicker';
+import { DockResizeHandle } from './DockResizeHandle';
 
 interface InputRackProps {
   inputs: BroadcastInput[];
@@ -132,6 +133,8 @@ interface InputRackProps {
   };
   onOpenProductionSetup?: () => void;
   rightDock?: React.ReactNode;
+  virtualSetPanel?: React.ReactNode;
+  activeVirtualSetId?: string | null;
   previewColor?: string;
   outputColor?: string;
   inputSize?: '160x90' | '208x156' | '256x144' | '320x180';
@@ -141,6 +144,13 @@ interface InputRackProps {
   onDeleteColorGroup?: (id: string) => void;
   onAssignInputColorGroup?: (inputId: string, groupId: string | null) => void;
   onCopyCallInvite?: (inputId: string) => void;
+  docksUnlocked?: boolean;
+  onResizeStudioDock?: (deltaPx: number) => void;
+  onResetStudioDock?: () => void;
+  onStudioDockResizing?: (active: boolean) => void;
+  virtualSetHeight?: number | null;
+  onResizeVirtualSet?: (deltaPx: number) => void;
+  onResetVirtualSet?: () => void;
 }
 
 const COLOR_GROUP_PRESET_SWATCHES = [
@@ -417,6 +427,8 @@ export const InputRack: React.FC<InputRackProps> = ({
   systemPerformance,
   onOpenProductionSetup,
   rightDock,
+  virtualSetPanel,
+  activeVirtualSetId = null,
   previewColor = '#10B981',
   outputColor = '#EF4444',
   inputSize = '208x156',
@@ -426,29 +438,40 @@ export const InputRack: React.FC<InputRackProps> = ({
   onDeleteColorGroup,
   onAssignInputColorGroup,
   onCopyCallInvite,
+  docksUnlocked = false,
+  onResizeStudioDock,
+  onResetStudioDock,
+  onStudioDockResizing,
+  virtualSetHeight = null,
+  onResizeVirtualSet,
+  onResetVirtualSet,
 }) => {
   const sizeConfig =
     inputSize === '160x90'
       ? {
           gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,160px)] auto-rows-[158px]',
           cardH: 'h-[158px]',
+          cardPxH: 158,
           thumbH: 'h-[80px]',
         }
       : inputSize === '256x144'
       ? {
           gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,220px)] auto-rows-[206px]',
           cardH: 'h-[206px]',
+          cardPxH: 206,
           thumbH: 'h-[128px]',
         }
       : inputSize === '320x180'
       ? {
           gridClass: 'grid-cols-1 sm:grid-cols-[repeat(auto-fill,268px)] auto-rows-[238px]',
           cardH: 'h-[238px]',
+          cardPxH: 238,
           thumbH: 'h-[160px]',
         }
       : {
           gridClass: 'grid-cols-2 sm:grid-cols-[repeat(auto-fill,176px)] auto-rows-[176px]',
           cardH: 'h-[176px]',
+          cardPxH: 176,
           thumbH: 'h-[98px]',
         };
   const [activeColorGroupId, setActiveColorGroupId] = useState<string | null>(null);
@@ -1089,6 +1112,37 @@ export const InputRack: React.FC<InputRackProps> = ({
       {/* Input Grid (Scrolls independently between fixed top and bottom bars, cards never overlap) */}
       <div className={`flex-1 min-h-0 overflow-y-auto studio-scroll p-1.5 bg-studio-outer/75 grid ${sizeConfig.gridClass} gap-1.5 content-start items-start`}>
         {filteredInputs.map((inp) => {
+          if (virtualSetPanel && activeVirtualSetId && inp.id === activeVirtualSetId) {
+            const targetH = virtualSetHeight !== null ? virtualSetHeight : sizeConfig.cardPxH;
+            const rowSpan =
+              virtualSetHeight !== null && virtualSetHeight > sizeConfig.cardPxH + 8
+                ? Math.max(1, Math.ceil((virtualSetHeight + 6) / (sizeConfig.cardPxH + 6)))
+                : 1;
+            return (
+              <div
+                key={`vs-expanded-${inp.id}`}
+                style={{
+                  height: `${targetH}px`,
+                  gridRowEnd: rowSpan > 1 ? `span ${rowSpan}` : undefined,
+                }}
+                className="col-span-1 sm:col-span-2 min-w-0 w-full flex flex-col relative"
+              >
+                <div className="flex-1 min-h-0 w-full">
+                  {virtualSetPanel}
+                </div>
+                {docksUnlocked && onResizeVirtualSet && (
+                  <DockResizeHandle
+                    orientation="horizontal"
+                    label="Resize Virtual Set Panel"
+                    onDragDelta={onResizeVirtualSet}
+                    onReset={onResetVirtualSet}
+                    className="mt-0.5"
+                  />
+                )}
+              </div>
+            );
+          }
+
           const isProgram = inp.id === programId;
           const isPreview = inp.id === previewId;
           const isInspected = isDockOpen && inp.id === selectedInputId;
@@ -1311,6 +1365,11 @@ export const InputRack: React.FC<InputRackProps> = ({
                   {inp.chromaKey.enabled && (
                     <span className="absolute top-1 left-1 px-1 py-0.5 text-[8.5px] font-mono-tabular bg-zinc-950/80 backdrop-blur-sm text-emerald-400 border border-emerald-500/30 rounded flex items-center gap-0.5">
                       <Sparkles className="w-2.5 h-2.5" /> KEY
+                    </span>
+                  )}
+                  {inp.virtualSet && (
+                    <span className="absolute bottom-1 left-1 px-1 py-0.5 text-[8px] font-mono-tabular font-semibold bg-emerald-700/90 text-white border border-emerald-400/60 rounded">
+                      VS · {inp.virtualSet.template}
                     </span>
                   )}
                   {inp.type === 'videocall' && (
@@ -1585,6 +1644,18 @@ export const InputRack: React.FC<InputRackProps> = ({
         )}
           </div>
         </div>
+
+        {/* Resize Handle between Input Cards & Studio Tools Dock when unlocked */}
+        {docksUnlocked && isDockOpen && onResizeStudioDock && (
+          <DockResizeHandle
+            orientation="vertical"
+            label="Resize Input Rack & Audio/Tools Dock"
+            onDragStart={() => onStudioDockResizing?.(true)}
+            onDragDelta={onResizeStudioDock}
+            onDragEnd={() => onStudioDockResizing?.(false)}
+            onReset={onResetStudioDock}
+          />
+        )}
 
         {/* Audio Mixer & Studio Tools Dock sits beside the Input Cards and above the Add Input bottom panel */}
         {rightDock}

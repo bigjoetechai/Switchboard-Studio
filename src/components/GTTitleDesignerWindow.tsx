@@ -73,6 +73,7 @@ import {
   makeGTLayerId,
 } from '../engine/gtTitleEngine';
 import { drawTitleGraphic } from '../engine/videoCompositor';
+import { exportGTZipBlob, importGTTitleFile } from '../engine/gtzipCodec';
 import { FloatingStudioWindow } from './FloatingStudioWindow';
 
 export interface GTTitleDesignerWindowProps {
@@ -266,6 +267,7 @@ export const GTTitleDesignerWindow: React.FC<GTTitleDesignerWindowProps> = ({
   const [newCanvasW, setNewCanvasW] = useState<number>(1920);
   const [newCanvasH, setNewCanvasH] = useState<number>(1080);
   const [newStarterKind, setNewStarterKind] = useState<'blank' | 'centered'>('centered');
+  const [isDragOverTitleFile, setIsDragOverTitleFile] = useState<boolean>(false);
 
   // Undo / Redo history stacks
   const undoStackRef = useRef<TitleConfig[]>([]);
@@ -888,23 +890,87 @@ export const GTTitleDesignerWindow: React.FC<GTTitleDesignerWindowProps> = ({
     onShowToast?.('Exported Title Studio template (.gtjson)');
   };
 
-  // Import .gtjson template
-  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Render a small PNG thumbnail Uint8Array for .gtzip export
+  const renderThumbnailPngBytes = useCallback((): Uint8Array | null => {
+    try {
+      const thumbW = stageW >= stageH ? 480 : Math.max(180, Math.round(480 * (stageW / stageH)));
+      const thumbH = stageH > stageW ? 480 : Math.max(180, Math.round(480 / (stageW / stageH)));
+      const off = document.createElement('canvas');
+      off.width = thumbW;
+      off.height = thumbH;
+      const ctx = off.getContext('2d');
+      if (!ctx) return null;
+      ctx.clearRect(0, 0, thumbW, thumbH);
+      drawGTComposition(
+        ctx,
+        thumbW,
+        thumbH,
+        { ...draft, gtAnimationTriggerMs: undefined },
+        performance.now()
+      );
+      const dataUrl = off.toDataURL('image/png');
+      const b64 = dataUrl.split(',')[1];
+      if (!b64) return null;
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    } catch {
+      return null;
+    }
+  }, [draft, stageW, stageH]);
+
+  // Export .gtzip package (vMix GT XML + embedded images + thumbnail + lossless sidecar)
+  const handleExportGtzip = () => {
+    try {
+      const blob = exportGTZipBlob(draft, { thumbnailPng: renderThumbnailPngBytes() });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(draft.headline || 'title-studio').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.gtzip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      onShowToast?.('Exported GT Title Designer package (.gtzip)');
+    } catch (err) {
+      onShowToast?.(
+        `Failed to export .gtzip: ${err instanceof Error ? err.message : 'unknown error'}`
+      );
+    }
+  };
+
+  // Shared importer for .gtzip, .gt, .xaml, .xml, .gtjson, .json
+  const loadGTTitleFile = useCallback(
+    async (file: File) => {
+      try {
+        const res = await importGTTitleFile(file);
+        setSelectedInputId('');
+        commitDraft(() => res.config);
+        const topLayer = res.config.gtLayers?.[res.config.gtLayers.length - 1];
+        setSelectedLayerId(topLayer?.id ?? null);
+        setLeftTab('layers');
+        const parts = [`${res.layerCount} layer${res.layerCount === 1 ? '' : 's'}`];
+        if (res.imageCount > 0) {
+          parts.push(`${res.imageCount} image${res.imageCount === 1 ? '' : 's'}`);
+        }
+        const warnSuffix =
+          res.warnings.length > 0 ? ` (${res.warnings.length} warning${res.warnings.length === 1 ? '' : 's'})` : '';
+        onShowToast?.(
+          `Imported ${res.format.toUpperCase()}: ${file.name} — ${parts.join(', ')}${warnSuffix}`
+        );
+      } catch (err) {
+        onShowToast?.(
+          `Could not import ${file.name}: ${err instanceof Error ? err.message : 'invalid GT file'}`
+        );
+      }
+    },
+    [commitDraft, onShowToast]
+  );
+
+  // Import .gtzip / .gt / .xaml / .xml / .gtjson template
+  const handleImportTitleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result)) as TitleConfig;
-        const normalized = convertLegacyTitleToGTConfig(parsed);
-        commitDraft(() => ({ ...normalized, gtAnimationTriggerMs: performance.now(), gtAnimationState: 'in' }));
-        setSelectedLayerId(normalized.gtLayers?.[normalized.gtLayers.length - 1]?.id ?? null);
-        onShowToast?.(`Imported Title Studio template: ${file.name}`);
-      } catch {
-        onShowToast?.('Invalid Title Studio JSON file');
-      }
-    };
-    reader.readAsText(file);
+    void loadGTTitleFile(file);
     e.target.value = '';
   };
 
@@ -1096,11 +1162,20 @@ export const GTTitleDesignerWindow: React.FC<GTTitleDesignerWindowProps> = ({
           <button
             type="button"
             onClick={() => jsonImportRef.current?.click()}
-            title="Import .gtjson Title Template"
+            title="Import GT Title Designer (.gtzip, .gt, .xaml, .xml) or .gtjson Template"
             className={btnCls}
           >
             <Upload className="w-3 h-3" />
             <span>Import</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportGtzip}
+            title="Export GT Title Designer Package (.gtzip)"
+            className={btnCls}
+          >
+            <Save className="w-3 h-3" />
+            <span>.gtzip</span>
           </button>
           <button
             type="button"
@@ -1134,9 +1209,9 @@ export const GTTitleDesignerWindow: React.FC<GTTitleDesignerWindowProps> = ({
       <input
         ref={jsonImportRef}
         type="file"
-        accept=".gtjson,.json"
+        accept=".gtzip,.gt,.xaml,.xml,.gtjson,.json,.zip"
         className="hidden"
-        onChange={handleImportJson}
+        onChange={handleImportTitleFile}
       />
 
       {/* TOP vMix GT ELEMENT & CANVAS TOOLBAR */}
@@ -1296,7 +1371,7 @@ export const GTTitleDesignerWindow: React.FC<GTTitleDesignerWindowProps> = ({
                   <div className="p-4 text-center border border-dashed border-white/15 rounded-lg text-[11px] text-zinc-400 space-y-2">
                     <p>Canvas is empty.</p>
                     <p className="text-[10px] text-zinc-500">
-                      Click any element above or choose a GT Template.
+                      Click any element above, choose a GT Template, or import/drop a .gtzip file.
                     </p>
                   </div>
                 ) : (
@@ -1688,8 +1763,58 @@ export const GTTitleDesignerWindow: React.FC<GTTitleDesignerWindowProps> = ({
           </div>
         </div>
 
-        {/* CENTER INTERACTIVE 1920x1080 WYSIWYG STAGE */}
-        <div className="min-h-0 flex flex-col bg-[#080B12]">
+        {/* CENTER INTERACTIVE STAGE (supports drag-and-drop .gtzip / .gt / .xaml / .xml / .gtjson) */}
+        <div
+          className="min-h-0 flex flex-col bg-[#080B12] relative"
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              if (!isDragOverTitleFile) setIsDragOverTitleFile(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDragOverTitleFile(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragOverTitleFile(false);
+            const file = e.dataTransfer.files?.[0];
+            if (!file) return;
+            if (/\.(gtzip|gt|xaml|xml|gtjson|json|zip)$/i.test(file.name)) {
+              void loadGTTitleFile(file);
+            } else if (/^image\//.test(file.type)) {
+              const reader = new FileReader();
+              reader.onload = () => {
+                const dataUrl = String(reader.result || '');
+                if (!dataUrl) return;
+                const imgLayer = createDefaultGTLayer('image');
+                imgLayer.imageDataUrl = dataUrl;
+                imgLayer.name = file.name.replace(/\.[^.]+$/, '') || 'Logo';
+                commitDraft((prev) => ({
+                  ...prev,
+                  gtLayers: [...(prev.gtLayers || []), imgLayer],
+                }));
+                setSelectedLayerId(imgLayer.id);
+                onShowToast?.(`Added image layer: ${file.name}`);
+              };
+              reader.readAsDataURL(file);
+            } else {
+              onShowToast?.('Drop a .gtzip, .gt, .xaml, .xml, .gtjson, or image file.');
+            }
+          }}
+        >
+          {isDragOverTitleFile && (
+            <div className="pointer-events-none absolute inset-3 z-30 rounded-lg border-2 border-dashed border-studio-pri bg-studio-bg/85 backdrop-blur-sm flex flex-col items-center justify-center gap-2 text-center">
+              <Upload className="w-7 h-7 text-studio-pri-hi" />
+              <div className="text-sm font-semibold text-white">Drop GT Title File to Import</div>
+              <div className="text-[11px] text-zinc-300">
+                Supports .gtzip, .gt, .xaml, .xml, .gtjson, and images
+              </div>
+            </div>
+          )}
           <div className="flex-1 min-h-0 overflow-auto studio-scroll flex items-center justify-center p-4">
             <div
               ref={stageBoxRef}

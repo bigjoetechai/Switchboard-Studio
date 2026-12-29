@@ -14,6 +14,16 @@ import { webglChromaKeyer } from './webglChromaKey';
 import { ndiInputReceiver } from './ndiInputReceiver';
 import { renderTelestratorStrokes } from './telestratorRenderer';
 import { drawGTComposition } from './gtTitleEngine';
+import { renderVirtualSetToContext } from './virtualSetEngine';
+import { virtualSetEngine, type VirtualSetFrameSourceRef } from '../virtualset/renderer';
+import type {
+  PhotoTransitionEffect,
+  PptxDeck,
+  PptxElementAnimation,
+  PptxShapeElement,
+  PptxSlide,
+  PptxSlideTransition,
+} from '../types/broadcast';
 
 export interface MediaSourceRegistry {
   images: Map<string, HTMLImageElement>;
@@ -714,15 +724,96 @@ function drawBaseInputSource(
   }
 
   if (input.type === 'photos' || input.type === 'powerpoint' || input.type === 'stinger') {
+    if (input.type === 'powerpoint' && input.pptxDeck && input.pptxDeck.slides.length > 0) {
+      const deck = input.pptxDeck;
+      const deckAspect =
+        deck.width > 0 && deck.height > 0 ? deck.width / deck.height : 16 / 9;
+      const targetAspect = w / Math.max(1, h);
+      const needsAspectFit = Math.abs(targetAspect - deckAspect) > 0.02;
+      const hasPtzAdjustment =
+        input.ptz.cropLeft > 0 ||
+        input.ptz.cropRight > 0 ||
+        input.ptz.cropTop > 0 ||
+        input.ptz.cropBottom > 0 ||
+        input.ptz.zoom !== 1 ||
+        input.ptz.panX !== 0 ||
+        input.ptz.panY !== 0 ||
+        input.ptz.flipH;
+      if (needsAspectFit || hasPtzAdjustment) {
+        const native = computeNativeLandscapeSize(w, h, deckAspect);
+        const scratch = getAspectScratch(native.width, native.height);
+        if (scratch) {
+          drawPptxDeck(scratch.ctx, native.width, native.height, input, registry, timeMs);
+          drawMediaSource(ctx, scratch.canvas, native.width, native.height, w, h, input, fitMode);
+          return;
+        }
+      }
+      drawPptxDeck(ctx, w, h, input, registry, timeMs);
+      return;
+    }
+
     const slides = input.slides || [];
     if (slides.length > 0) {
       const interval = Math.max(40, input.slideIntervalMs || (input.type === 'stinger' ? 60 : 3000));
-      const idx = input.isPlaying
-        ? Math.floor(timeMs / interval) % slides.length
-        : (input.slideIndex || 0) % slides.length;
-      const slideImg = registry.images.get(`${input.id}::${idx}`);
-      if (slideImg && slideImg.complete && slideImg.naturalWidth > 0) {
-        drawMediaSource(ctx, slideImg, slideImg.naturalWidth, slideImg.naturalHeight, w, h, input, fitMode);
+      let idx = 0;
+      let prevIdx = 0;
+      let elapsedInSlide = interval;
+
+      if (input.isPlaying) {
+        const rawStep = Math.floor(timeMs / interval);
+        elapsedInSlide = timeMs % interval;
+        if (input.photoShuffle && slides.length > 1) {
+          idx = (rawStep * 7 + 3) % slides.length;
+          prevIdx = ((rawStep - 1) * 7 + 3 + slides.length * 7) % slides.length;
+        } else {
+          idx = rawStep % slides.length;
+          prevIdx = (idx - 1 + slides.length) % slides.length;
+        }
+      } else {
+        idx = ((input.slideIndex || 0) % slides.length + slides.length) % slides.length;
+        prevIdx =
+          input.prevSlideIndex !== undefined
+            ? ((input.prevSlideIndex % slides.length) + slides.length) % slides.length
+            : (idx - 1 + slides.length) % slides.length;
+        elapsedInSlide =
+          input.slideTransitionTriggerMs !== undefined
+            ? Math.max(0, timeMs - input.slideTransitionTriggerMs)
+            : interval;
+      }
+
+      const curImg = registry.images.get(`${input.id}::${idx}`);
+      const prevImg =
+        prevIdx !== idx ? registry.images.get(`${input.id}::${prevIdx}`) : undefined;
+      const fx: PhotoTransitionEffect =
+        input.type === 'photos' ? input.photoTransition || 'fade' : 'cut';
+      const transMs = Math.max(120, Math.min(interval * 0.8, input.photoTransitionMs ?? 700));
+      const t = fx === 'cut' ? 1 : Math.max(0, Math.min(1, elapsedInSlide / transMs));
+      const kenProgress = Math.max(0, Math.min(1, elapsedInSlide / interval));
+
+      if (curImg && curImg.complete && curImg.naturalWidth > 0) {
+        if (fx === 'ken-burns') {
+          const kbScale = 1.0 + kenProgress * 0.14;
+          const kbPanX = ((idx % 2 === 0 ? 1 : -1) * (kenProgress - 0.5)) * w * 0.05;
+          const kbPanY = ((idx % 3 === 0 ? -1 : 1) * (kenProgress - 0.5)) * h * 0.03;
+          ctx.save();
+          if (t < 1 && prevImg && prevImg.complete && prevImg.naturalWidth > 0) {
+            drawMediaSource(ctx, prevImg, prevImg.naturalWidth, prevImg.naturalHeight, w, h, input, fitMode);
+          }
+          ctx.globalAlpha = t < 1 ? t : 1;
+          ctx.translate(w / 2 + kbPanX, h / 2 + kbPanY);
+          ctx.scale(kbScale, kbScale);
+          ctx.translate(-w / 2, -h / 2);
+          drawMediaSource(ctx, curImg, curImg.naturalWidth, curImg.naturalHeight, w, h, input, 'cover');
+          ctx.restore();
+          return;
+        }
+
+        if (t < 1 && prevImg && prevImg.complete && prevImg.naturalWidth > 0) {
+          drawPhotoTransitionPair(ctx, w, h, prevImg, curImg, input, fx, t, fitMode);
+          return;
+        }
+
+        drawMediaSource(ctx, curImg, curImg.naturalWidth, curImg.naturalHeight, w, h, input, fitMode);
         return;
       }
     }
@@ -989,53 +1080,680 @@ function drawBaseInputSource(
     input.type === 'browser' ||
     input.type === 'zoom'
   ) {
-    ctx.fillStyle = '#0F172A';
+    if (input.type === 'zoom') {
+      const zoomVid = registry.videos.get(input.id);
+      if (zoomVid && zoomVid.readyState >= 2 && zoomVid.videoWidth > 0) {
+        drawMediaSource(ctx, zoomVid, zoomVid.videoWidth, zoomVid.videoHeight, w, h, input, fitMode);
+        return;
+      }
+    }
+
+    ctx.fillStyle = input.type === 'zoom' ? '#071429' : '#0F172A';
     ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.strokeStyle =
+      input.type === 'zoom' ? 'rgba(59, 130, 246, 0.55)' : 'rgba(56, 189, 248, 0.35)';
     ctx.lineWidth = Math.max(1.5, h * 0.004);
     ctx.strokeRect(w * 0.06, h * 0.08, w * 0.88, h * 0.84);
 
     const badgeMap: Record<string, string> = {
       replay: 'INSTANT REPLAY CHANNEL',
       browser: 'LIVE WEB BROWSER SOURCE',
-      zoom: 'ZOOM PARTICIPANT',
+      zoom: 'ZOOM EXTENSION SOURCE',
     };
 
-    ctx.fillStyle = '#38BDF8';
+    ctx.fillStyle = input.type === 'zoom' ? '#60A5FA' : '#38BDF8';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `700 ${Math.round(h * 0.05)}px "Inter", sans-serif`;
-    ctx.fillText(`${badgeMap[input.type]} · ${input.name}`, w / 2, h * 0.44);
-    const sub = input.sourceUrl || input.callLabel || 'Ready in Switcher';
+    ctx.fillText(`${badgeMap[input.type]} · ${input.name}`, w / 2, h * 0.42);
+    const sub =
+      input.type === 'zoom' && input.zoomMeetingId
+        ? `Meeting ID: ${input.zoomMeetingId}${input.zoomDisplayName ? ` · ${input.zoomDisplayName}` : ''}`
+        : input.sourceUrl || input.callLabel || 'Ready in Switcher';
     ctx.fillStyle = '#CBD5E1';
     ctx.font = `700 ${Math.round(h * 0.034)}px "Inter", sans-serif`;
-    ctx.fillText(sub.slice(0, 56), w / 2, h * 0.56);
+    ctx.fillText(sub.slice(0, 56), w / 2, h * 0.54);
+    if (input.type === 'zoom') {
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = `600 ${Math.round(h * 0.025)}px "Inter", sans-serif`;
+      ctx.fillText('Use Extension / Tab Capture to route live Zoom video & audio', w / 2, h * 0.65);
+    }
+    return;
+  }
+
+  if (input.type === 'multiview' && input.virtualSet) {
+    const targetAspect = w / Math.max(1, h);
+    const nativeAspect = 16 / 9;
+    const isNative16by9 = Math.abs(targetAspect - nativeAspect) <= 0.02;
+    const compSize = isNative16by9
+      ? { width: w, height: h }
+      : computeNativeLandscapeSize(w, h, nativeAspect);
+    const childFitMode: 'contain' | 'cover' =
+      input.virtualSet.camera.fitMode === 'fit' ? 'contain' : 'cover';
+
+    const glCanvas = virtualSetEngine.renderComposite(
+      input.virtualSet,
+      compSize.width,
+      compSize.height,
+      timeMs,
+      visitedIds,
+      (sourceId, nextVisited): VirtualSetFrameSourceRef | null => {
+        if (nextVisited.has(sourceId)) return null;
+        const child = allInputs.find((i) => i.id === sourceId);
+        if (!child) return null;
+        if (child.type === 'video' || child.type === 'webcam' || child.type === 'screen' || child.type === 'videocall' || child.type === 'zoom') {
+          const vid = registry.videos.get(child.id);
+          if (vid && vid.readyState >= 2 && vid.videoWidth > 0 && !vid.error) {
+            return {
+              id: child.id,
+              name: child.name,
+              kind: 'video',
+              video: vid,
+              width: vid.videoWidth,
+              height: vid.videoHeight,
+            };
+          }
+          return {
+            id: child.id,
+            name: child.name,
+            kind: 'nosignal',
+            width: 640,
+            height: 360,
+          };
+        }
+        if (child.type === 'image') {
+          const img = registry.images.get(child.id);
+          if (img && img.complete && img.naturalWidth > 0) {
+            return {
+              id: child.id,
+              name: child.name,
+              kind: 'image',
+              image: img,
+              width: img.naturalWidth,
+              height: img.naturalHeight,
+            };
+          }
+          return {
+            id: child.id,
+            name: child.name,
+            kind: 'nosignal',
+            width: 640,
+            height: 360,
+          };
+        }
+        if (child.type === 'omt') {
+          const omtCanvas = registry.omtCanvases?.get(child.id);
+          if (omtCanvas && omtCanvas.width > 0 && omtCanvas.height > 0) {
+            return {
+              id: child.id,
+              name: child.name,
+              kind: 'canvas',
+              canvas: omtCanvas,
+              width: omtCanvas.width,
+              height: omtCanvas.height,
+            };
+          }
+          return {
+            id: child.id,
+            name: child.name,
+            kind: 'nosignal',
+            width: 640,
+            height: 360,
+          };
+        }
+        return {
+          id: child.id,
+          name: child.name,
+          kind: 'procedural',
+          width: compSize.width,
+          height: compSize.height,
+          renderProcedural: (targetCtx, cw, ch) => {
+            renderInputToContext(targetCtx, cw, ch, child, allInputs, registry, timeMs, new Set(nextVisited), childFitMode);
+          },
+        };
+      }
+    );
+    if (!isNative16by9) {
+      drawMediaSource(ctx, glCanvas, compSize.width, compSize.height, w, h, input, fitMode);
+    } else {
+      ctx.drawImage(glCanvas, 0, 0, w, h);
+    }
+    return;
+  }
+
+  if (input.type === 'multiview' && input.virtualSetConfig) {
+    const nextVisited = new Set(visitedIds);
+    nextVisited.add(input.id);
+    const nativeAspect = 16 / 9;
+    const isNative16by9 = Math.abs(w / Math.max(1, h) - nativeAspect) <= 0.02;
+    const drawVirtualSet = (targetCtx: CanvasRenderingContext2D, tw: number, th: number) => {
+      renderVirtualSetToContext(
+        targetCtx,
+        tw,
+        th,
+        input.virtualSetConfig!,
+        timeMs,
+        (cCtx, cw, ch, childId) => {
+          if (nextVisited.has(childId)) return;
+          const child = allInputs.find((i) => i.id === childId);
+          if (!child) return;
+          renderInputToContext(cCtx, cw, ch, child, allInputs, registry, timeMs, nextVisited, 'cover');
+        }
+      );
+    };
+    if (!isNative16by9) {
+      const native = computeNativeLandscapeSize(w, h, nativeAspect);
+      const scratch = getAspectScratch(native.width, native.height);
+      if (scratch) {
+        drawVirtualSet(scratch.ctx, native.width, native.height);
+        drawMediaSource(ctx, scratch.canvas, native.width, native.height, w, h, input, fitMode);
+        return;
+      }
+    }
+    drawVirtualSet(ctx, w, h);
     return;
   }
 
   if (input.type === 'multiview' && input.multiViewLayers) {
-    ctx.fillStyle = '#0F172A';
-    ctx.fillRect(0, 0, w, h);
     const nextVisited = new Set(visitedIds);
     nextVisited.add(input.id);
+    const nativeAspect = 16 / 9;
+    const isNative16by9 = Math.abs(w / Math.max(1, h) - nativeAspect) <= 0.02;
 
-    for (const layer of input.multiViewLayers) {
-      if (!layer.visible || !layer.inputId || nextVisited.has(layer.inputId)) continue;
-      const child = allInputs.find((i) => i.id === layer.inputId);
-      if (!child) continue;
-      ctx.save();
-      const lx = layer.x * w;
-      const ly = layer.y * h;
-      const lw = layer.w * w;
-      const lh = layer.h * h;
-      ctx.beginPath();
-      ctx.rect(lx, ly, lw, lh);
-      ctx.clip();
-      ctx.translate(lx, ly);
-      renderInputToContext(ctx, lw, lh, child, allInputs, registry, timeMs, nextVisited);
-      ctx.restore();
+    const drawLayers = (targetCtx: CanvasRenderingContext2D, tw: number, th: number) => {
+      targetCtx.fillStyle = '#0F172A';
+      targetCtx.fillRect(0, 0, tw, th);
+      for (const layer of input.multiViewLayers!) {
+        if (!layer.visible || !layer.inputId || nextVisited.has(layer.inputId)) continue;
+        const child = allInputs.find((i) => i.id === layer.inputId);
+        if (!child) continue;
+        targetCtx.save();
+        const lx = layer.x * tw;
+        const ly = layer.y * th;
+        const lw = layer.w * tw;
+        const lh = layer.h * th;
+        targetCtx.beginPath();
+        targetCtx.rect(lx, ly, lw, lh);
+        targetCtx.clip();
+        targetCtx.translate(lx, ly);
+        renderInputToContext(targetCtx, lw, lh, child, allInputs, registry, timeMs, nextVisited, 'contain');
+        targetCtx.restore();
+      }
+    };
+
+    if (!isNative16by9) {
+      const native = computeNativeLandscapeSize(w, h, nativeAspect);
+      const scratch = getAspectScratch(native.width, native.height);
+      if (scratch) {
+        drawLayers(scratch.ctx, native.width, native.height);
+        drawMediaSource(ctx, scratch.canvas, native.width, native.height, w, h, input, fitMode);
+        return;
+      }
+    }
+    drawLayers(ctx, w, h);
+  }
+}
+
+function easeOutCubic(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - c, 3);
+}
+
+function drawPhotoTransitionPair(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  prevImg: HTMLImageElement,
+  curImg: HTMLImageElement,
+  input: BroadcastInput,
+  fx: PhotoTransitionEffect,
+  rawT: number,
+  fitMode: 'contain' | 'cover'
+) {
+  const t = easeOutCubic(rawT);
+  const drawPrev = () =>
+    drawMediaSource(ctx, prevImg, prevImg.naturalWidth, prevImg.naturalHeight, w, h, input, fitMode);
+  const drawCur = () =>
+    drawMediaSource(ctx, curImg, curImg.naturalWidth, curImg.naturalHeight, w, h, input, fitMode);
+
+  if (fx === 'fade') {
+    drawPrev();
+    ctx.save();
+    ctx.globalAlpha = t;
+    drawCur();
+    ctx.restore();
+    return;
+  }
+
+  if (fx === 'slide-left' || fx === 'slide-right' || fx === 'slide-up' || fx === 'slide-down') {
+    const dx = fx === 'slide-left' ? -w : fx === 'slide-right' ? w : 0;
+    const dy = fx === 'slide-up' ? -h : fx === 'slide-down' ? h : 0;
+    ctx.save();
+    ctx.translate(dx * t, dy * t);
+    drawPrev();
+    ctx.restore();
+    ctx.save();
+    ctx.translate(dx * (t - 1), dy * (t - 1));
+    drawCur();
+    ctx.restore();
+    return;
+  }
+
+  if (fx === 'wipe-left' || fx === 'wipe-right') {
+    drawPrev();
+    ctx.save();
+    ctx.beginPath();
+    if (fx === 'wipe-left') ctx.rect(w * (1 - t), 0, w * t, h);
+    else ctx.rect(0, 0, w * t, h);
+    ctx.clip();
+    drawCur();
+    ctx.restore();
+    return;
+  }
+
+  if (fx === 'zoom-in' || fx === 'zoom-out') {
+    drawPrev();
+    const s = fx === 'zoom-in' ? 0.72 + t * 0.28 : 1.32 - t * 0.32;
+    ctx.save();
+    ctx.globalAlpha = t;
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(s, s);
+    ctx.translate(-w / 2, -h / 2);
+    drawCur();
+    ctx.restore();
+    return;
+  }
+
+  if (fx === 'flip') {
+    ctx.fillStyle = '#05080F';
+    ctx.fillRect(0, 0, w, h);
+    ctx.save();
+    if (t < 0.5) {
+      const sx = Math.max(0.02, 1 - t * 2);
+      ctx.translate(w / 2, 0);
+      ctx.scale(sx, 1);
+      ctx.translate(-w / 2, 0);
+      drawPrev();
+    } else {
+      const sx = Math.max(0.02, (t - 0.5) * 2);
+      ctx.translate(w / 2, 0);
+      ctx.scale(sx, 1);
+      ctx.translate(-w / 2, 0);
+      drawCur();
+    }
+    ctx.restore();
+    return;
+  }
+
+  drawCur();
+}
+
+const pptxImageCache = new Map<string, HTMLImageElement>();
+
+let aspectScratchCanvas: HTMLCanvasElement | null = null;
+let aspectScratchCtx: CanvasRenderingContext2D | null = null;
+
+function getAspectScratch(
+  srcW: number,
+  srcH: number
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  const tw = Math.max(64, Math.min(1920, Math.round(srcW)));
+  const th = Math.max(64, Math.min(1080, Math.round(srcH)));
+  if (!aspectScratchCanvas) {
+    aspectScratchCanvas = document.createElement('canvas');
+    aspectScratchCtx = aspectScratchCanvas.getContext('2d');
+  }
+  if (!aspectScratchCtx) return null;
+  if (aspectScratchCanvas.width !== tw || aspectScratchCanvas.height !== th) {
+    aspectScratchCanvas.width = tw;
+    aspectScratchCanvas.height = th;
+  }
+  aspectScratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+  aspectScratchCtx.clearRect(0, 0, tw, th);
+  return { canvas: aspectScratchCanvas, ctx: aspectScratchCtx };
+}
+
+function computeNativeLandscapeSize(
+  targetW: number,
+  targetH: number,
+  nativeAspect: number
+): { width: number; height: number } {
+  const safeAspect =
+    Number.isFinite(nativeAspect) && nativeAspect > 0.2 && nativeAspect < 5
+      ? nativeAspect
+      : 16 / 9;
+  const maxDim = Math.max(320, Math.min(1920, Math.round(Math.max(targetW, targetH))));
+  if (safeAspect >= 1) {
+    const width = maxDim;
+    const height = Math.max(180, Math.round(width / safeAspect));
+    return { width, height };
+  }
+  const height = maxDim;
+  const width = Math.max(180, Math.round(height * safeAspect));
+  return { width, height };
+}
+
+function getOrLoadPptxImage(dataUrl: string): HTMLImageElement | null {
+  let img = pptxImageCache.get(dataUrl);
+  if (!img && typeof Image !== 'undefined') {
+    img = new Image();
+    img.src = dataUrl;
+    if (pptxImageCache.size > 240) {
+      const firstKey = pptxImageCache.keys().next().value;
+      if (firstKey) pptxImageCache.delete(firstKey);
+    }
+    pptxImageCache.set(dataUrl, img);
+  }
+  return img && img.complete && img.naturalWidth > 0 ? img : null;
+}
+
+function renderPptxElement(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  el: PptxShapeElement,
+  animState: PptxElementAnimation | undefined,
+  elapsedInSlideMs: number,
+  activeStep: number
+) {
+  let alpha = el.opacity ?? 1;
+  let offsetX = 0;
+  let offsetY = 0;
+  let scale = 1;
+  let rotRad = 0;
+  let wipeFrac = 1;
+
+  if (animState) {
+    if (animState.step > activeStep) {
+      if (animState.effectClass === 'entr') return;
+    } else {
+      const startMs = animState.delayMs;
+      const dur = Math.max(120, animState.durationMs);
+      const localT =
+        animState.step < activeStep
+          ? 1
+          : Math.max(0, Math.min(1, (elapsedInSlideMs - startMs) / dur));
+      const p = easeOutCubic(localT);
+
+      if (animState.effectClass === 'entr') {
+        if (localT <= 0 && animState.kind !== 'appear') return;
+        switch (animState.kind) {
+          case 'appear':
+            alpha *= localT > 0 ? 1 : 0;
+            break;
+          case 'fade':
+            alpha *= p;
+            break;
+          case 'fly-left':
+            alpha *= Math.min(1, p * 1.4);
+            offsetX = -w * 0.25 * (1 - p);
+            break;
+          case 'fly-right':
+            alpha *= Math.min(1, p * 1.4);
+            offsetX = w * 0.25 * (1 - p);
+            break;
+          case 'fly-up':
+            alpha *= Math.min(1, p * 1.4);
+            offsetY = h * 0.22 * (1 - p);
+            break;
+          case 'fly-down':
+            alpha *= Math.min(1, p * 1.4);
+            offsetY = -h * 0.22 * (1 - p);
+            break;
+          case 'zoom':
+            alpha *= p;
+            scale = 0.45 + 0.55 * p;
+            break;
+          case 'wipe':
+            wipeFrac = p;
+            break;
+          case 'bounce': {
+            const overshoot = 1 + Math.sin(p * Math.PI) * 0.12 * (1 - p);
+            alpha *= Math.min(1, p * 1.8);
+            scale = 0.72 + 0.28 * p * overshoot;
+            break;
+          }
+          case 'spin':
+            alpha *= p;
+            rotRad = (1 - p) * Math.PI * 0.5;
+            scale = 0.6 + 0.4 * p;
+            break;
+          case 'pulse':
+            scale = 1 + Math.sin(p * Math.PI) * 0.08;
+            break;
+        }
+      } else if (animState.effectClass === 'emph') {
+        if (animState.kind === 'spin') rotRad = p * Math.PI * 2;
+        else scale = 1 + Math.sin(p * Math.PI) * 0.1;
+      } else if (animState.effectClass === 'exit') {
+        alpha *= 1 - p;
+      }
     }
   }
+
+  if (alpha <= 0.01) return;
+
+  const ex = el.x * w;
+  const ey = el.y * h;
+  const ew = el.w * w;
+  const eh = el.h * h;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.translate(ex + ew / 2 + offsetX, ey + eh / 2 + offsetY);
+  if (rotRad !== 0) ctx.rotate(rotRad);
+  if (scale !== 1) ctx.scale(scale, scale);
+  ctx.translate(-ew / 2, -eh / 2);
+
+  if (wipeFrac < 1) {
+    ctx.beginPath();
+    ctx.rect(0, 0, ew * wipeFrac, eh);
+    ctx.clip();
+  }
+
+  if (el.kind === 'image' && el.imageDataUrl) {
+    const img = getOrLoadPptxImage(el.imageDataUrl);
+    if (img) ctx.drawImage(img, 0, 0, ew, eh);
+    ctx.restore();
+    return;
+  }
+
+  if (el.fillColor) {
+    ctx.fillStyle = el.fillColor;
+    if (el.kind === 'ellipse') {
+      ctx.beginPath();
+      ctx.ellipse(ew / 2, eh / 2, ew / 2, eh / 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (el.kind === 'roundRect') {
+      const r = Math.min(ew, eh) * 0.14;
+      ctx.beginPath();
+      ctx.roundRect(0, 0, ew, eh, r);
+      ctx.fill();
+    } else {
+      ctx.fillRect(0, 0, ew, eh);
+    }
+  }
+
+  if (el.paragraphs && el.paragraphs.length > 0) {
+    const align = el.align || 'left';
+    ctx.textAlign = align;
+    ctx.textBaseline = 'top';
+    let curY = eh * 0.06;
+    const padX = ew * 0.04;
+    const maxLineW = Math.max(24, ew - padX * 2);
+
+    for (const runs of el.paragraphs) {
+      const fullText = runs.map((r) => r.text).join('');
+      const primary = runs[0];
+      const fontPx = Math.max(10, Math.round((primary?.fontSizePx ?? 0.042) * h));
+      ctx.font = `${primary?.italic ? 'italic ' : ''}${primary?.bold ? '700' : '500'} ${fontPx}px "Inter", sans-serif`;
+      ctx.fillStyle = primary?.color || '#F8FAFC';
+
+      const words = fullText.split(/\s+/).filter(Boolean);
+      let line = '';
+      const lines: string[] = [];
+      for (const word of words) {
+        const candidate = line ? `${line} ${word}` : word;
+        if (ctx.measureText(candidate).width <= maxLineW) {
+          line = candidate;
+        } else {
+          if (line) lines.push(line);
+          line = word;
+        }
+      }
+      if (line) lines.push(line);
+
+      const lineH = fontPx * 1.24;
+      const tx = align === 'center' ? ew / 2 : align === 'right' ? ew - padX : padX;
+      for (const ln of lines) {
+        if (curY + lineH > eh * 1.1) break;
+        ctx.fillText(ln, tx, curY);
+        curY += lineH;
+      }
+      curY += lineH * 0.18;
+    }
+  }
+
+  ctx.restore();
+}
+
+function renderSinglePptxSlide(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  slide: PptxSlide,
+  elapsedInSlideMs: number,
+  activeStep: number
+) {
+  ctx.fillStyle = slide.bgColor || '#0F172A';
+  ctx.fillRect(0, 0, w, h);
+  if (slide.bgImageDataUrl) {
+    const bgImg = getOrLoadPptxImage(slide.bgImageDataUrl);
+    if (bgImg) ctx.drawImage(bgImg, 0, 0, w, h);
+  }
+  const animByTarget = new Map<string, PptxElementAnimation>();
+  for (const a of slide.animations) {
+    if (!animByTarget.has(a.targetId) || a.step <= activeStep) {
+      animByTarget.set(a.targetId, a);
+    }
+  }
+  for (const el of slide.elements) {
+    renderPptxElement(ctx, w, h, el, animByTarget.get(el.id), elapsedInSlideMs, activeStep);
+  }
+}
+
+function drawPptxDeck(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  input: BroadcastInput,
+  _registry: MediaSourceRegistry,
+  timeMs: number
+) {
+  const deck: PptxDeck = input.pptxDeck!;
+  const total = deck.slides.length;
+  const interval = Math.max(1000, input.slideIntervalMs || 5000);
+  let idx = 0;
+  let prevIdx = 0;
+  let elapsedMs = interval;
+  let activeStep = input.pptxAnimStep ?? 99;
+
+  if (input.isPlaying) {
+    const step = Math.floor(timeMs / interval);
+    idx = step % total;
+    prevIdx = (idx - 1 + total) % total;
+    elapsedMs = timeMs % interval;
+    const maxS = deck.slides[idx].maxStep;
+    activeStep = maxS > 0 ? Math.min(maxS, Math.floor((elapsedMs / (interval * 0.72)) * (maxS + 1))) : 0;
+  } else {
+    idx = ((input.slideIndex || 0) % total + total) % total;
+    prevIdx =
+      input.prevSlideIndex !== undefined
+        ? ((input.prevSlideIndex % total) + total) % total
+        : (idx - 1 + total) % total;
+    elapsedMs =
+      input.slideTransitionTriggerMs !== undefined
+        ? Math.max(0, timeMs - input.slideTransitionTriggerMs)
+        : Math.max(1200, interval);
+    activeStep = input.pptxAnimStep ?? deck.slides[idx].maxStep;
+  }
+
+  const curSlide = deck.slides[idx];
+  const prevSlide = prevIdx !== idx ? deck.slides[prevIdx] : null;
+  const trans: PptxSlideTransition = curSlide.transition || { kind: 'none', durationMs: 0 };
+  const tRaw =
+    trans.kind === 'none' || trans.durationMs <= 0
+      ? 1
+      : Math.max(0, Math.min(1, elapsedMs / trans.durationMs));
+  const t = easeOutCubic(tRaw);
+
+  if (tRaw < 1 && prevSlide) {
+    const dir = trans.dir || 'l';
+    if (trans.kind === 'push' || trans.kind === 'cover' || trans.kind === 'pull') {
+      const dx = dir === 'l' ? -w : dir === 'r' ? w : 0;
+      const dy = dir === 'u' ? -h : dir === 'd' ? h : 0;
+      ctx.save();
+      if (trans.kind === 'push' || trans.kind === 'pull') {
+        ctx.translate(dx * t, dy * t);
+      }
+      renderSinglePptxSlide(ctx, w, h, prevSlide, 9999, prevSlide.maxStep);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(dx * (t - 1), dy * (t - 1));
+      renderSinglePptxSlide(ctx, w, h, curSlide, elapsedMs, activeStep);
+      ctx.restore();
+      return;
+    }
+    if (trans.kind === 'wipe' || trans.kind === 'split' || trans.kind === 'blinds' || trans.kind === 'random-bar') {
+      renderSinglePptxSlide(ctx, w, h, prevSlide, 9999, prevSlide.maxStep);
+      ctx.save();
+      ctx.beginPath();
+      if (trans.kind === 'split') {
+        ctx.rect(w * 0.5 * (1 - t), 0, w * t, h);
+      } else if (trans.kind === 'blinds' || trans.kind === 'random-bar') {
+        const bands = 8;
+        const bh = h / bands;
+        for (let i = 0; i < bands; i++) ctx.rect(0, i * bh, w, bh * t);
+      } else {
+        ctx.rect(0, 0, w * t, h);
+      }
+      ctx.clip();
+      renderSinglePptxSlide(ctx, w, h, curSlide, elapsedMs, activeStep);
+      ctx.restore();
+      return;
+    }
+    if (trans.kind === 'circle') {
+      renderSinglePptxSlide(ctx, w, h, prevSlide, 9999, prevSlide.maxStep);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, Math.hypot(w, h) * 0.55 * t, 0, Math.PI * 2);
+      ctx.clip();
+      renderSinglePptxSlide(ctx, w, h, curSlide, elapsedMs, activeStep);
+      ctx.restore();
+      return;
+    }
+    if (trans.kind === 'zoom') {
+      renderSinglePptxSlide(ctx, w, h, prevSlide, 9999, prevSlide.maxStep);
+      ctx.save();
+      ctx.globalAlpha = t;
+      const s = 0.65 + 0.35 * t;
+      ctx.translate(w / 2, h / 2);
+      ctx.scale(s, s);
+      ctx.translate(-w / 2, -h / 2);
+      renderSinglePptxSlide(ctx, w, h, curSlide, elapsedMs, activeStep);
+      ctx.restore();
+      return;
+    }
+    // fade / dissolve default
+    renderSinglePptxSlide(ctx, w, h, prevSlide, 9999, prevSlide.maxStep);
+    ctx.save();
+    ctx.globalAlpha = t;
+    renderSinglePptxSlide(ctx, w, h, curSlide, elapsedMs, activeStep);
+    ctx.restore();
+    return;
+  }
+
+  renderSinglePptxSlide(ctx, w, h, curSlide, elapsedMs, activeStep);
 }
 
 function drawMediaSource(

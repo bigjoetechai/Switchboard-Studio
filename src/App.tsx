@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Bookmark, Layers, ListOrdered, Music, PhoneCall, ScrollText, Settings, Type, X } from 'lucide-react';
+import { BookOpen, Bookmark, Layers, ListOrdered, Lock, Music, PhoneCall, ScrollText, Settings, Type, Unlock, X } from 'lucide-react';
 import {
   INITIAL_INPUTS,
   INITIAL_INPUT_COLOR_GROUPS,
@@ -32,7 +32,9 @@ import {
   InputType,
   OverlayChannelNumber,
   OverlayChannelState,
+  PhotoTransitionEffect,
   PlaylistItem,
+  PptxDeck,
   RecordConfig,
   RemoteCommand,
   RemoteStudioSnapshot,
@@ -56,7 +58,16 @@ import {
   TransitionType,
   VerticalConfig,
   VerticalPlatform,
+  VirtualSetConfig,
 } from './types/broadcast';
+import {
+  VirtualSetPanel,
+  reconcileVirtualSetSources,
+  saveVirtualSetsToStorage,
+  virtualSetEngine,
+  type VirtualSetFrameSourceRef,
+  type VirtualSetInput,
+} from './virtualset';
 import { INITIAL_BIBLE_DISPLAY_STATE } from './data/bibleData';
 import { INITIAL_SONGS, INITIAL_SONGS_DISPLAY_STATE } from './data/songsData';
 import { audioEngine } from './engine/audioEngine';
@@ -139,6 +150,14 @@ import {
   ProductionSetupModal,
 } from './components/ProductionSetupModal';
 import { ShowProfilesModal } from './components/ShowProfilesModal';
+import { DockResizeHandle } from './components/DockResizeHandle';
+import {
+  DEFAULT_DOCK_LAYOUT,
+  DockLayoutState,
+  clampNum,
+  loadDockLayout,
+  saveDockLayout,
+} from './utils/dockLayout';
 import {
   DesktopCapturePickerModal,
   ExternalOutputModal,
@@ -361,6 +380,15 @@ export default function App() {
     isFirstRun: boolean;
   }>({ open: false, isFirstRun: false });
   const [showProfilesOpen, setShowProfilesOpen] = useState<boolean>(false);
+  const [dockLayout, setDockLayout] = useState<DockLayoutState>(() => loadDockLayout());
+  const [studioDockResizing, setStudioDockResizing] = useState<boolean>(false);
+  const monitorDeckMeasureRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    saveDockLayout(dockLayout);
+  }, [dockLayout]);
+  const updateDockLayout = useCallback((updater: (prev: DockLayoutState) => DockLayoutState) => {
+    setDockLayout(updater);
+  }, []);
   const [focusedFloatingWindow, setFocusedFloatingWindow] = useState<
     'bible' | 'songs' | 'runsheet' | 'teleprompter' | 'title' | 'videocalls' | 'addinput' | 'settings'
   >('bible');
@@ -758,6 +786,9 @@ export default function App() {
   const externalCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const thumbCanvasesRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const mvCanvasesRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const vsPreviewCanvasesRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const vsViewThumbsRef = useRef<Map<string, Map<string, HTMLCanvasElement>>>(new Map());
+  const [activeVirtualSetId, setActiveVirtualSetId] = useState<string | null>(null);
 
   const registryRef = useRef<MediaSourceRegistry>({
     images: new Map(),
@@ -1926,6 +1957,7 @@ export default function App() {
     songsState,
     targetFps,
     previewFpsCap: studioPreferences.previewFpsCap,
+    audienceOutputSource: studioPreferences.audienceOutputSource || 'program',
   });
 
   stateRef.current = {
@@ -1949,6 +1981,7 @@ export default function App() {
     songsState,
     targetFps,
     previewFpsCap: studioPreferences.previewFpsCap,
+    audienceOutputSource: studioPreferences.audienceOutputSource || 'program',
   };
 
   const triggerAlertToast = useCallback(
@@ -3411,6 +3444,19 @@ export default function App() {
     else thumbCanvasesRef.current.delete(inputId);
   }, []);
 
+  const registerVsPreviewCanvas = useCallback((inputId: string, canvas: HTMLCanvasElement | null) => {
+    if (canvas) vsPreviewCanvasesRef.current.set(inputId, canvas);
+    else vsPreviewCanvasesRef.current.delete(inputId);
+  }, []);
+
+  const registerVsViewThumbs = useCallback(
+    (inputId: string, thumbs: Map<string, HTMLCanvasElement>) => {
+      if (thumbs.size > 0) vsViewThumbsRef.current.set(inputId, thumbs);
+      else vsViewThumbsRef.current.delete(inputId);
+    },
+    []
+  );
+
   const registerExternalCanvas = useCallback((canvas: HTMLCanvasElement | null) => {
     externalCanvasRef.current = canvas;
   }, []);
@@ -3850,12 +3896,30 @@ export default function App() {
             ctx.restore();
           }
 
-          // Mirror clean feed to External Output BEFORE guides
+          // Mirror clean routed feed (Program, Preview, or selected Input) to Audience / External Output BEFORE guides
           const ext = externalCanvasRef.current;
           if (ext) {
             const ectx = ext.getContext('2d');
             if (ectx) {
-              ectx.drawImage(pgmCanvas, 0, 0, ext.width, ext.height);
+              const audSrc = s.audienceOutputSource || 'program';
+              if (audSrc === 'preview') {
+                ectx.fillStyle = '#020617';
+                ectx.fillRect(0, 0, ext.width, ext.height);
+                if (previewInput) {
+                  renderInputToContext(ectx, ext.width, ext.height, previewInput, s.inputs, reg, timeMs);
+                }
+              } else if (audSrc !== 'program') {
+                const targetInput = s.inputs.find((inp) => inp.id === audSrc);
+                ectx.fillStyle = '#020617';
+                ectx.fillRect(0, 0, ext.width, ext.height);
+                if (targetInput) {
+                  renderInputToContext(ectx, ext.width, ext.height, targetInput, s.inputs, reg, timeMs);
+                } else {
+                  ectx.drawImage(pgmCanvas, 0, 0, ext.width, ext.height);
+                }
+              } else {
+                ectx.drawImage(pgmCanvas, 0, 0, ext.width, ext.height);
+              }
             }
           }
 
@@ -4008,6 +4072,93 @@ export default function App() {
               renderInputToContext(mctx, canvas.width, canvas.height, inp, s.inputs, reg, timeMs);
             }
           }
+        });
+
+        // Update active Virtual Set / Multi-Box panel preview & Camera tab thumbnails
+        vsPreviewCanvasesRef.current.forEach((canvas, id) => {
+          const inp = s.inputs.find((i) => i.id === id);
+          if (!inp?.virtualSet) return;
+          const pctx = canvas.getContext('2d');
+          if (!pctx) return;
+          const glCanvas = virtualSetEngine.getCanvas(id);
+          if (glCanvas && glCanvas.width > 0 && glCanvas.height > 0) {
+            pctx.drawImage(glCanvas, 0, 0, canvas.width, canvas.height);
+          } else {
+            renderInputToContext(pctx, canvas.width, canvas.height, inp, s.inputs, reg, timeMs);
+          }
+        });
+
+        vsViewThumbsRef.current.forEach((thumbs, id) => {
+          const inp = s.inputs.find((i) => i.id === id);
+          if (!inp?.virtualSet || thumbs.size === 0) return;
+          virtualSetEngine.renderViewThumbnails(
+            inp.virtualSet,
+            thumbs,
+            timeMs,
+            (sourceId, nextVisited): VirtualSetFrameSourceRef | null => {
+              if (nextVisited.has(sourceId)) return null;
+              const child = s.inputs.find((i) => i.id === sourceId);
+              if (!child) return null;
+              if (
+                child.type === 'video' ||
+                child.type === 'webcam' ||
+                child.type === 'screen' ||
+                child.type === 'videocall' ||
+                child.type === 'zoom'
+              ) {
+                const vid = reg.videos.get(child.id);
+                if (vid && vid.readyState >= 2 && vid.videoWidth > 0 && !vid.error) {
+                  return {
+                    id: child.id,
+                    name: child.name,
+                    kind: 'video',
+                    video: vid,
+                    width: vid.videoWidth,
+                    height: vid.videoHeight,
+                  };
+                }
+                return { id: child.id, name: child.name, kind: 'nosignal', width: 640, height: 360 };
+              }
+              if (child.type === 'image') {
+                const img = reg.images.get(child.id);
+                if (img && img.complete && img.naturalWidth > 0) {
+                  return {
+                    id: child.id,
+                    name: child.name,
+                    kind: 'image',
+                    image: img,
+                    width: img.naturalWidth,
+                    height: img.naturalHeight,
+                  };
+                }
+                return { id: child.id, name: child.name, kind: 'nosignal', width: 640, height: 360 };
+              }
+              if (child.type === 'omt') {
+                const omtCanvas = reg.omtCanvases?.get(child.id);
+                if (omtCanvas && omtCanvas.width > 0 && omtCanvas.height > 0) {
+                  return {
+                    id: child.id,
+                    name: child.name,
+                    kind: 'canvas',
+                    canvas: omtCanvas,
+                    width: omtCanvas.width,
+                    height: omtCanvas.height,
+                  };
+                }
+                return { id: child.id, name: child.name, kind: 'nosignal', width: 640, height: 360 };
+              }
+              return {
+                id: child.id,
+                name: child.name,
+                kind: 'procedural',
+                width: 320,
+                height: 180,
+                renderProcedural: (targetCtx, cw, ch) => {
+                  renderInputToContext(targetCtx, cw, ch, child, s.inputs, reg, timeMs, new Set(nextVisited), 'cover');
+                },
+              };
+            }
+          );
         });
       }
 
@@ -4390,7 +4541,12 @@ export default function App() {
             ndiOutput1Enabled: true,
           }));
         }
-        const match = studioPreferences.fullscreenDisplay.match(/(\d+)/);
+        // Fullscreen 1 is always Secondary Monitor / Audience Output
+        const targetDisplayLabel =
+          studioPreferences.fullscreen1Display ||
+          studioPreferences.fullscreenDisplay ||
+          'Display 2';
+        const match = targetDisplayLabel.match(/(\d+)/);
         const displayIndex = match ? Math.max(0, parseInt(match[1], 10) - 1) : 1;
         const customBounds = studioPreferences.customPositionEnabled
           ? {
@@ -4410,7 +4566,7 @@ export default function App() {
         if (res.ok) {
           setIsExternalOpen(true);
           setIsExternalFullscreen(true);
-          showToast(`External output opened on ${studioPreferences.fullscreenDisplay}`);
+          showToast(`Audience output opened on ${targetDisplayLabel} (Fullscreen 1)`);
           return;
         }
       }
@@ -4427,6 +4583,7 @@ export default function App() {
       isExternalFullscreen,
       studioPreferences.ndiEnabled,
       studioPreferences.ndiOutput1Enabled,
+      studioPreferences.fullscreen1Display,
       studioPreferences.fullscreenDisplay,
       studioPreferences.customPositionEnabled,
       studioPreferences.positionX,
@@ -4442,6 +4599,33 @@ export default function App() {
   const handleFullscreenExternal = useCallback(() => {
     void openNativeOrModalExternal(true);
   }, [openNativeOrModalExternal]);
+
+  const handleChangeAudienceSource = useCallback(
+    (source: string) => {
+      setStudioPreferences((prev) => ({
+        ...prev,
+        audienceOutputSource: source,
+        ...(source === 'program'
+          ? { output1Source: 'Output' as const }
+          : source === 'preview'
+          ? { output1Source: 'Preview' as const }
+          : {}),
+      }));
+      if (source === 'program') {
+        showToast('Audience / Secondary Display → Program');
+      } else if (source === 'preview') {
+        showToast('Audience / Secondary Display → Preview');
+      } else {
+        const found = inputs.find((inp) => inp.id === source);
+        showToast(
+          found
+            ? `Audience / Secondary Display → ${found.number}. ${found.name}`
+            : 'Audience / Secondary Display source updated'
+        );
+      }
+    },
+    [inputs, showToast]
+  );
 
   const handleToggleExternal = useCallback(() => {
     void openNativeOrModalExternal(false);
@@ -5558,10 +5742,28 @@ export default function App() {
       audioConstraint = { deviceId: { exact: cameraOptions.audioDevice } };
     }
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: Object.keys(videoConstraints).length > 0 ? videoConstraints : true,
-      audio: audioConstraint,
-    });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: Object.keys(videoConstraints).length > 0 ? videoConstraints : true,
+        audio: audioConstraint,
+      });
+    } catch (firstErr) {
+      // Fallback for USB capture cards / webcams that reject strict resolution, fps, or embedded audio constraints
+      const errName = firstErr instanceof Error ? firstErr.name : '';
+      if (errName === 'NotAllowedError') throw firstErr;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: deviceId ? { deviceId: { ideal: deviceId } } : true,
+          audio: audioConstraint !== false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: deviceId ? { deviceId: { ideal: deviceId } } : true,
+          audio: false,
+        });
+      }
+    }
     const id = `inp-cam-${Date.now()}`;
     const vid = document.createElement('video');
     vid.srcObject = stream;
@@ -5576,6 +5778,7 @@ export default function App() {
       audioEngine.attachMediaStream(id, stream);
     }
 
+    const basePtz = DEFAULT_PTZ();
     const newInp: BroadcastInput = {
       id,
       number: assignedNumber,
@@ -5584,10 +5787,11 @@ export default function App() {
       category: 'cameras',
       colorCorrection: DEFAULT_COLOR(),
       chromaKey: DEFAULT_CHROMA(false),
-      ptz: DEFAULT_PTZ(),
+      ptz: cameraOptions?.mirror ? { ...basePtz, flipH: true } : basePtz,
       audio: { ...DEFAULT_AUDIO(false), muted: true },
       hasAudio: hasAudioTrack,
       mediaStatus: 'live',
+      ...(cameraOptions?.deinterlace ? { interlaced: true } : {}),
     };
     addOrFillBlankInput(newInp);
     showToast(`Camera connected: ${newInp.name}`);
@@ -5666,7 +5870,19 @@ export default function App() {
     showToast(`Screen capture added: ${newInp.name}`);
   };
 
-  const handleAddScreenShare = async (inputNumber?: number) => {
+  const handleAddScreenShare = async (
+    inputNumber?: number,
+    selectedSource?: { id: string; name: string }
+  ) => {
+    if (selectedSource && window.switchboardDesktop?.selectCaptureSource) {
+      try {
+        await window.switchboardDesktop.selectCaptureSource(selectedSource.id);
+        await completeScreenShareCapture(inputNumber, selectedSource.name);
+        return;
+      } catch {
+        showToast('Unable to capture selected window — opening picker.');
+      }
+    }
     if (window.switchboardDesktop?.getDesktopCaptureSources) {
       try {
         const sources = await window.switchboardDesktop.getDesktopCaptureSources();
@@ -5699,6 +5915,66 @@ export default function App() {
       await completeScreenShareCapture(inputNumber, source.name);
     } catch {
       showToast('Unable to start selected desktop capture source');
+    }
+  };
+
+  const handleAddZoomCapture = async (
+    inputNumber?: number,
+    meta?: { name?: string; meetingId?: string; passcode?: string; displayName?: string; joinUrl?: string }
+  ) => {
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+        audio: true,
+      });
+      const assignedNumber = inputNumber ?? nextNumber;
+      const id = `inp-zoom-${Date.now()}`;
+      const vid = document.createElement('video');
+      vid.srcObject = stream;
+      vid.autoplay = true;
+      vid.muted = true;
+      vid.playsInline = true;
+      await vid.play().catch(() => {});
+      registryRef.current.videos.set(id, vid);
+      registryRef.current.streams.set(id, stream);
+
+      const hasAud = stream.getAudioTracks().length > 0;
+      if (hasAud) {
+        audioEngine.ensureContext();
+        audioEngine.attachMediaStream(id, stream);
+      }
+
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        setInputs((prev) =>
+          prev.map((c) => (c.id === id ? { ...c, mediaStatus: 'ended', isPlaying: false } : c))
+        );
+      });
+
+      const zoomInp: BroadcastInput = {
+        id,
+        number: assignedNumber,
+        name: meta?.name || `Zoom · Live ${assignedNumber}`,
+        type: 'zoom',
+        category: 'cameras',
+        isPlaying: true,
+        loop: false,
+        colorCorrection: DEFAULT_COLOR(),
+        chromaKey: DEFAULT_CHROMA(false),
+        ptz: DEFAULT_PTZ(),
+        audio: { ...DEFAULT_AUDIO(hasAud), muted: !hasAud },
+        hasAudio: hasAud,
+        mediaStatus: 'live',
+        sourceUrl: meta?.joinUrl,
+        callLabel: meta?.meetingId ? `Meeting ID: ${meta.meetingId}` : 'Zoom Live Tab Capture',
+        zoomMeetingId: meta?.meetingId,
+        zoomPasscode: meta?.passcode,
+        zoomDisplayName: meta?.displayName,
+        zoomJoinUrl: meta?.joinUrl,
+      };
+      addOrFillBlankInput(zoomInp);
+      showToast(`Connected live Zoom capture: ${zoomInp.name}`);
+    } catch {
+      showToast('Zoom tab/window capture was cancelled or blocked.');
     }
   };
 
@@ -5847,7 +6123,15 @@ export default function App() {
   const handleAddMultiMedia = (
     files: File[],
     kind: 'list' | 'photos' | 'powerpoint' | 'stinger',
-    options?: { name?: string; intervalMs?: number; inputNumber?: number }
+    options?: {
+      name?: string;
+      intervalMs?: number;
+      inputNumber?: number;
+      photoTransition?: PhotoTransitionEffect;
+      photoTransitionMs?: number;
+      photoShuffle?: boolean;
+      pptxDeck?: PptxDeck;
+    }
   ) => {
     audioEngine.ensureContext();
     const assignedNumber = options?.inputNumber ?? nextNumber;
@@ -5860,21 +6144,26 @@ export default function App() {
     };
     const displayName = options?.name || defaultLabelMap[kind];
 
-    const urls = files.map((f) => URL.createObjectURL(f));
-    const slideStorageIds = files.map((f, idx) => {
-      const sid = `blob-${id}-${idx}`;
-      void saveMediaBlob(sid, f);
-      return sid;
-    });
-    const playlistItems: PlaylistItem[] = files.map((f, idx) => {
-      const mt = classifyMediaFile(f);
-      return {
-        url: urls[idx],
-        name: f.name.replace(/\.[^/.]+$/, ''),
-        mediaType: mt === 'audio' ? 'audio' : mt === 'image' ? 'image' : 'video',
-        storageId: slideStorageIds[idx],
-      };
-    });
+    const isPptxMode = kind === 'powerpoint' && Boolean(options?.pptxDeck);
+    const urls = isPptxMode ? [] : files.map((f) => URL.createObjectURL(f));
+    const slideStorageIds = isPptxMode
+      ? []
+      : files.map((f, idx) => {
+          const sid = `blob-${id}-${idx}`;
+          void saveMediaBlob(sid, f);
+          return sid;
+        });
+    const playlistItems: PlaylistItem[] = isPptxMode
+      ? []
+      : files.map((f, idx) => {
+          const mt = classifyMediaFile(f);
+          return {
+            url: urls[idx],
+            name: f.name.replace(/\.[^/.]+$/, ''),
+            mediaType: mt === 'audio' ? 'audio' : mt === 'image' ? 'image' : 'video',
+            storageId: slideStorageIds[idx],
+          };
+        });
     let hasAudio = false;
 
     if (kind === 'list' && playlistItems.length > 0) {
@@ -5917,7 +6206,7 @@ export default function App() {
       }
     }
 
-    if (kind === 'photos' || kind === 'powerpoint' || kind === 'stinger') {
+    if ((kind === 'photos' || kind === 'powerpoint' || kind === 'stinger') && !isPptxMode) {
       urls.forEach((u, idx) => {
         const img = new Image();
         img.src = u;
@@ -5931,11 +6220,26 @@ export default function App() {
       name: displayName.slice(0, 26),
       type: kind,
       category: kind === 'stinger' ? 'titles' : 'media',
-      slides: urls,
+      slides: isPptxMode ? options!.pptxDeck!.slides.map((s) => s.name) : urls,
       slideStorageIds,
       playlistItems: kind === 'list' ? playlistItems : undefined,
       slideIndex: 0,
+      prevSlideIndex: 0,
       slideIntervalMs: options?.intervalMs ?? (kind === 'stinger' ? 60 : 3000),
+      slideTransitionTriggerMs: performance.now(),
+      ...(kind === 'photos'
+        ? {
+            photoTransition: options?.photoTransition || 'fade',
+            photoTransitionMs: options?.photoTransitionMs ?? 700,
+            photoShuffle: Boolean(options?.photoShuffle),
+          }
+        : {}),
+      ...(isPptxMode
+        ? {
+            pptxDeck: options!.pptxDeck,
+            pptxAnimStep: 0,
+          }
+        : {}),
       isPlaying: false,
       loop: true,
       colorCorrection: DEFAULT_COLOR(),
@@ -5947,7 +6251,11 @@ export default function App() {
     };
 
     addOrFillBlankInput(newInp);
-    showToast(`Added ${displayName}`);
+    showToast(
+      isPptxMode
+        ? `Imported ${displayName} (${options!.pptxDeck!.slides.length} slides, ${options!.pptxDeck!.animationCount} animations)`
+        : `Added ${displayName}`
+    );
   };
 
   const handleAddGeneratedInput = (
@@ -5955,8 +6263,16 @@ export default function App() {
     options?: {
       name?: string;
       titleTemplate?: TitleTemplate;
+      titleConfig?: TitleConfig;
+      virtualSetConfig?: VirtualSetConfig;
+      virtualSet?: VirtualSetInput;
       solidColor?: string;
       sourceUrl?: string;
+      browserInteractive?: boolean;
+      browserInputMode?: 'mouse' | 'mouse-keyboard';
+      browserAudioEnabled?: boolean;
+      browserUseProxy?: boolean;
+      ndiChannelName?: string;
       delaySourceId?: string;
       delaySeconds?: number;
       callLabel?: string;
@@ -5966,6 +6282,10 @@ export default function App() {
       callPasswordEnabled?: boolean;
       callPassword?: string;
       callReturnFeed?: boolean;
+      zoomMeetingId?: string;
+      zoomPasscode?: string;
+      zoomDisplayName?: string;
+      zoomJoinUrl?: string;
       omtSourceAddress?: string;
       omtSourceName?: string;
       omtDiscoveryServer?: string;
@@ -6025,15 +6345,41 @@ export default function App() {
       colorCorrection: DEFAULT_COLOR(),
       chromaKey: DEFAULT_CHROMA(false),
       ptz: DEFAULT_PTZ(),
-      audio: { ...DEFAULT_AUDIO(false), muted: true },
-      hasAudio: false,
+      audio: {
+        ...DEFAULT_AUDIO(false),
+        muted: type === 'browser' ? !options?.browserAudioEnabled : true,
+      },
+      hasAudio: type === 'browser' ? Boolean(options?.browserAudioEnabled) : false,
       ...(options?.solidColor ? { solidColor: options.solidColor } : {}),
       ...(options?.sourceUrl ? { sourceUrl: options.sourceUrl } : {}),
+      ...(type === 'browser'
+        ? {
+            browserInteractive: options?.browserInteractive ?? true,
+            browserInputMode: options?.browserInputMode ?? 'mouse-keyboard',
+            browserAudioEnabled: options?.browserAudioEnabled ?? true,
+            browserUseProxy: Boolean(options?.browserUseProxy),
+          }
+        : {}),
+      ...(options?.ndiChannelName ? { ndiChannelName: options.ndiChannelName } : {}),
       ...(options?.delaySourceId ? { delaySourceId: options.delaySourceId } : {}),
       ...(typeof options?.delaySeconds === 'number'
         ? { delaySeconds: options.delaySeconds }
         : {}),
       ...(options?.callLabel ? { callLabel: options.callLabel } : {}),
+      ...(options?.zoomMeetingId ? { zoomMeetingId: options.zoomMeetingId } : {}),
+      ...(options?.zoomPasscode ? { zoomPasscode: options.zoomPasscode } : {}),
+      ...(options?.zoomDisplayName ? { zoomDisplayName: options.zoomDisplayName } : {}),
+      ...(options?.zoomJoinUrl ? { zoomJoinUrl: options.zoomJoinUrl } : {}),
+      ...(options?.virtualSetConfig ? { virtualSetConfig: options.virtualSetConfig } : {}),
+      ...(options?.virtualSet
+        ? {
+            virtualSet: {
+              ...options.virtualSet,
+              id,
+              number: assignedNumber,
+            },
+          }
+        : {}),
       ...(type === 'videocall'
         ? {
             callMode: isRemoteCall ? ('remote' as const) : ('host' as const),
@@ -6063,7 +6409,7 @@ export default function App() {
         : {}),
       ...(type === 'title'
         ? {
-            titleConfig: {
+            titleConfig: options?.titleConfig ?? {
               template: options?.titleTemplate || 'lower-third-modern',
               headline: 'STUDIO LIVE GRAPHIC',
               subtitle: 'Real-Time Alpha Broadcast Overlay',
@@ -6078,7 +6424,7 @@ export default function App() {
             },
           }
         : {}),
-      ...(type === 'multiview'
+      ...(type === 'multiview' && !options?.virtualSetConfig
         ? {
             multiViewLayers: [
               { id: 'mv-1', inputId: inputs[0]?.id ?? null, x: 0, y: 0, w: 1, h: 1, visible: true },
@@ -6099,7 +6445,16 @@ export default function App() {
     };
 
     addOrFillBlankInput(newInp);
-    if (type === 'multiview') setDockTab('layers');
+    if (options?.virtualSet) {
+      setSelectedInputId(newInp.id);
+      setActiveVirtualSetId(newInp.id);
+      saveVirtualSetsToStorage([
+        ...inputs.filter((i) => i.virtualSet).map((i) => i.virtualSet!),
+        newInp.virtualSet!,
+      ]);
+    } else if (type === 'multiview') {
+      setDockTab('layers');
+    }
     if (type === 'title') setDockTab('overlays');
     if (type === 'videocall' && newInp.callRoomId) {
       setSelectedInputId(newInp.id);
@@ -6395,9 +6750,37 @@ export default function App() {
       }
 
       if (target.slides && target.slides.length > 1) {
+        if (target.type === 'powerpoint' && target.pptxDeck) {
+          const curIdx = target.slideIndex || 0;
+          const slide = target.pptxDeck.slides[curIdx];
+          const curStep = target.pptxAnimStep ?? 0;
+          if (dir > 0 && slide && curStep < slide.maxStep) {
+            handleUpdateInput(id, (c) => ({
+              ...c,
+              pptxAnimStep: curStep + 1,
+              slideTransitionTriggerMs: performance.now(),
+            }));
+            return;
+          }
+          if (dir < 0 && curStep > 0) {
+            handleUpdateInput(id, (c) => ({
+              ...c,
+              pptxAnimStep: curStep - 1,
+              slideTransitionTriggerMs: performance.now(),
+            }));
+            return;
+          }
+        }
         const len = target.slides.length;
-        const nextIdx = ((target.slideIndex || 0) + dir + len) % len;
-        handleUpdateInput(id, (c) => ({ ...c, slideIndex: nextIdx }));
+        const prevIdx = target.slideIndex || 0;
+        const nextIdx = (prevIdx + dir + len) % len;
+        handleUpdateInput(id, (c) => ({
+          ...c,
+          prevSlideIndex: prevIdx,
+          slideIndex: nextIdx,
+          slideTransitionTriggerMs: performance.now(),
+          ...(c.type === 'powerpoint' ? { pptxAnimStep: 0 } : {}),
+        }));
         return;
       }
 
@@ -6590,6 +6973,11 @@ export default function App() {
       revokeCallRoomOnServer(removed.callRoomId);
     }
     cleanupInputMedia(id);
+    if (removed?.virtualSet) {
+      virtualSetEngine.dispose(id);
+      vsPreviewCanvasesRef.current.delete(id);
+      vsViewThumbsRef.current.delete(id);
+    }
 
     const remaining = inputs.filter((i) => i.id !== id);
     if (removed) {
@@ -6615,6 +7003,12 @@ export default function App() {
     }
 
     setInputs(remaining);
+    if (activeVirtualSetId === id) setActiveVirtualSetId(null);
+    if (removed?.virtualSet) {
+      saveVirtualSetsToStorage(
+        remaining.filter((i) => i.virtualSet).map((i) => i.virtualSet!)
+      );
+    }
     if (previewId === id && remaining[0]) setPreviewId(remaining[0].id);
     if (programId === id && remaining[0]) setProgramId(remaining[0].id);
     if (selectedInputId === id && remaining[0]) setSelectedInputId(remaining[0].id);
@@ -7299,7 +7693,18 @@ export default function App() {
     const rehydrated = results.map((r) => r.input);
     const missingCount = results.filter((r) => r.missingMedia).length;
 
-    setInputs(rehydrated);
+    const validIds = new Set(rehydrated.map((i) => i.id));
+    const reconciled = rehydrated.map((inp) =>
+      inp.virtualSet
+        ? { ...inp, virtualSet: reconcileVirtualSetSources(inp.virtualSet, validIds) }
+        : inp
+    );
+    setInputs(reconciled);
+    const firstVs = reconciled.find((i) => i.virtualSet);
+    setActiveVirtualSetId(firstVs ? firstVs.id : null);
+    saveVirtualSetsToStorage(
+      reconciled.filter((i) => i.virtualSet).map((i) => i.virtualSet!)
+    );
     setOverlays(found.overlays);
     const fallbackId = rehydrated[0]?.id || '';
     setPreviewId(rehydrated.some((i) => i.id === found.previewId) ? found.previewId : fallbackId);
@@ -8283,8 +8688,15 @@ export default function App() {
         tag === 'input' ||
         tag === 'textarea' ||
         tag === 'select' ||
-        Boolean(targetEl?.isContentEditable)
+        tag === 'iframe' ||
+        tag === 'webview' ||
+        Boolean(targetEl?.isContentEditable) ||
+        Boolean(targetEl?.closest?.('[data-browser-nav-mode="mouse-keyboard"]'))
       ) {
+        return;
+      }
+      const activeTag = document.activeElement?.tagName?.toLowerCase();
+      if (activeTag === 'iframe' || activeTag === 'webview') {
         return;
       }
 
@@ -8551,6 +8963,28 @@ export default function App() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => setDockLayout((prev) => ({ ...prev, locked: !prev.locked }))}
+            title={
+              dockLayout.locked
+                ? 'Unlock Docks to Resize Panels'
+                : 'Lock Docks (Save Panel Layout)'
+            }
+            aria-label={dockLayout.locked ? 'Unlock docks' : 'Lock docks'}
+            aria-pressed={!dockLayout.locked}
+            className={`px-2 py-1 text-xs font-medium rounded-md border transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1 ${
+              dockLayout.locked
+                ? 'bg-zinc-950/80 hover:bg-studio-sec/75 text-zinc-300 hover:text-white border-white/12 hover:border-studio-pri/50'
+                : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-400/60 shadow-[0_0_10px_rgba(245,158,11,0.28)]'
+            }`}
+          >
+            {dockLayout.locked ? (
+              <Lock className="w-3.5 h-3.5" />
+            ) : (
+              <Unlock className="w-3.5 h-3.5" />
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowProfilesOpen(true)}
             title="Show Profiles (Save/Switch Production Setups)"
             className="px-2.5 py-1 text-xs font-medium rounded-md border bg-zinc-950/80 hover:bg-studio-sec/75 text-zinc-200 hover:text-white border-white/12 hover:border-studio-pri/50 transition-all duration-150 whitespace-nowrap shrink-0 flex items-center gap-1.5"
@@ -8575,8 +9009,11 @@ export default function App() {
       </header>
 
       {/* DUAL PREVIEW / PROGRAM MONITORS + TRANSITION CONSOLE + VERTICAL 9:16 OUTPUT */}
-      <MonitorDeck
-        previewCanvasRef={previewCanvasRef}
+      <div ref={monitorDeckMeasureRef} className="shrink-0 w-full">
+        <MonitorDeck
+          dockLayout={dockLayout}
+          onUpdateDockLayout={updateDockLayout}
+          previewCanvasRef={previewCanvasRef}
         programCanvasRef={programCanvasRef}
         verticalCanvasRef={verticalCanvasRef}
         previewInput={previewInput}
@@ -8605,6 +9042,9 @@ export default function App() {
         slotStreamHealth={slotStreamHealth}
         isExternalOpen={isExternalOpen}
         onFullscreenExternal={handleFullscreenExternal}
+        inputs={inputs}
+        audienceOutputSource={studioPreferences.audienceOutputSource || 'program'}
+        onChangeAudienceSource={handleChangeAudienceSource}
         isStageMonitorOpen={stageMonitorOpen}
         onOpenStageMonitor={() => setStageMonitorOpen(true)}
         masterLevels={masterLevels}
@@ -8665,6 +9105,32 @@ export default function App() {
         hasTelestratorInput={inputs.some((i) => i.type === 'telestrator')}
         onCopyTelestratorUrl={handleCopyTelestratorUrl}
       />
+      </div>
+
+      {!dockLayout.locked && (
+        <DockResizeHandle
+          orientation="horizontal"
+          label="Resize Monitor Deck & Lower Deck"
+          onDragDelta={(dy) =>
+            setDockLayout((prev) => {
+              const base =
+                prev.monitorDeckHeight ??
+                monitorDeckMeasureRef.current?.getBoundingClientRect().height ??
+                360;
+              return {
+                ...prev,
+                monitorDeckHeight: clampNum(Math.round(base + dy), 200, 720),
+              };
+            })
+          }
+          onReset={() =>
+            setDockLayout((prev) => ({
+              ...prev,
+              monitorDeckHeight: null,
+            }))
+          }
+        />
+      )}
 
       {/* LOWER DECK: INPUT CARDS + RIGHT STUDIO TOOLS DOCK ABOVE FULL-WIDTH BOTTOM PANEL */}
       <main className="relative w-full flex-1 min-h-0 flex flex-col gap-1 px-1 pb-1 pt-0.5">
@@ -8674,17 +9140,54 @@ export default function App() {
           programId={programId}
           selectedInputId={selectedInputId}
           isDockOpen={dockOpen}
+          docksUnlocked={!dockLayout.locked}
+          onResizeStudioDock={(dx) =>
+            setDockLayout((prev) => ({
+              ...prev,
+              studioDockWidth: clampNum(Math.round(prev.studioDockWidth - dx), 260, 780),
+            }))
+          }
+          onResetStudioDock={() =>
+            setDockLayout((prev) => ({
+              ...prev,
+              studioDockWidth: DEFAULT_DOCK_LAYOUT.studioDockWidth,
+            }))
+          }
+          onStudioDockResizing={setStudioDockResizing}
+          virtualSetHeight={dockLayout.virtualSetHeight}
+          onResizeVirtualSet={(dy) =>
+            setDockLayout((prev) => ({
+              ...prev,
+              virtualSetHeight: clampNum(Math.round((prev.virtualSetHeight ?? 176) + dy), 150, 380),
+            }))
+          }
+          onResetVirtualSet={() =>
+            setDockLayout((prev) => ({
+              ...prev,
+              virtualSetHeight: null,
+            }))
+          }
           overlays={overlays}
           channelLevels={channelLevels}
           registerThumbCanvas={registerThumbCanvas}
           onSelectPreview={(id) => {
             audioEngine.ensureContext();
             setPreviewId(id);
+            const target = inputs.find((i) => i.id === id);
+            if (target?.virtualSet) {
+              setSelectedInputId(id);
+              setActiveVirtualSetId(id);
+            }
           }}
           onCutToProgram={handleCutDirectToProgram}
           onQuickPlay={handleQuickPlay}
           onSelectInspect={(id) => {
             const target = inputs.find((i) => i.id === id);
+            if (target?.virtualSet) {
+              setSelectedInputId(id);
+              setActiveVirtualSetId((cur) => (cur === id ? null : id));
+              return;
+            }
             if (target?.type === 'bible') {
               setSelectedInputId(id);
               openBibleWindow();
@@ -8839,9 +9342,71 @@ export default function App() {
           onDeleteColorGroup={handleDeleteColorGroup}
           onAssignInputColorGroup={handleAssignInputColorGroup}
           onCopyCallInvite={handleCopyCallInvite}
+          activeVirtualSetId={activeVirtualSetId}
+          virtualSetPanel={(() => {
+            const vsInp = activeVirtualSetId
+              ? inputs.find((i) => i.id === activeVirtualSetId && Boolean(i.virtualSet))
+              : undefined;
+            if (!vsInp || !vsInp.virtualSet) return undefined;
+            return (
+              <VirtualSetPanel
+                input={vsInp}
+                allInputs={inputs}
+                isProgram={vsInp.id === programId}
+                isPreview={vsInp.id === previewId}
+                canClose={inputs.length > 2}
+                inputSize={studioPreferences.inputSize}
+                previewColor={studioPreferences.previewColor}
+                outputColor={studioPreferences.outputColor}
+                onUpdateVirtualSet={(inputId, updater) => {
+                  setInputs((prev) => {
+                    const next = prev.map((inp) =>
+                      inp.id === inputId && inp.virtualSet
+                        ? { ...inp, virtualSet: updater(inp.virtualSet) }
+                        : inp
+                    );
+                    saveVirtualSetsToStorage(
+                      next.filter((i) => i.virtualSet).map((i) => i.virtualSet!)
+                    );
+                    return next;
+                  });
+                }}
+                onCloseInput={handleRemoveInput}
+                onQuickPlay={handleQuickPlay}
+                onCut={handleCutDirectToProgram}
+                onToggleLoop={handleToggleInputLoop}
+                onToggleMute={(inputId) => {
+                  audioEngine.ensureContext();
+                  handleUpdateInput(inputId, (c) => ({
+                    ...c,
+                    audio: {
+                      ...c.audio,
+                      muted: !c.audio.muted,
+                      ...(c.audio.muted ? { afv: false } : {}),
+                    },
+                  }));
+                }}
+                onSendToMonitor={(inputId) => {
+                  audioEngine.ensureContext();
+                  setPreviewId(inputId);
+                }}
+                onOpenSettings={(inputId) => {
+                  setSelectedInputId(inputId);
+                  setDockTab('color');
+                  setDockOpen(true);
+                }}
+                onDismissPanel={() => setActiveVirtualSetId(null)}
+                onRegisterPreviewCanvas={registerVsPreviewCanvas}
+                onRegisterViewThumbs={registerVsViewThumbs}
+                onNotify={showToast}
+              />
+            );
+          })()}
           rightDock={
             <StudioDock
               isOpen={dockOpen}
+              dockWidth={dockLayout.studioDockWidth}
+              isResizing={studioDockResizing}
               onToggleOpen={() => setDockOpen((o) => !o)}
               activeTab={dockTab}
               setActiveTab={setDockTab}
@@ -8926,6 +9491,7 @@ export default function App() {
         onAddWebcam={handleAddWebcam}
         onAddAudioInput={handleAddAudioInput}
         onAddScreenShare={handleAddScreenShare}
+        onAddZoomCapture={handleAddZoomCapture}
         onAddMediaFile={handleAddMediaFile}
         onAddMultiMedia={handleAddMultiMedia}
         onAddGeneratedInput={handleAddGeneratedInput}
@@ -9239,6 +9805,13 @@ export default function App() {
         }}
         registerExternalCanvas={registerExternalCanvas}
         programCanvasRef={programCanvasRef}
+        sourceLabel={(() => {
+          const src = studioPreferences.audienceOutputSource || 'program';
+          if (src === 'program') return 'Program';
+          if (src === 'preview') return 'Preview';
+          const found = inputs.find((i) => i.id === src);
+          return found ? `${found.number}. ${found.name}` : 'Program';
+        })()}
       />
 
       <VerticalSettingsModal

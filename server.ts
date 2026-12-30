@@ -210,6 +210,183 @@ export async function startServer(
     });
   });
 
+  // In-app Feedback -> GitHub Issues proxy (keeps token strictly on the server)
+  const DEFAULT_FEEDBACK_REPO = 'bigjoetechai/Switchboard-Studio';
+  const FEEDBACK_RATE_WINDOW_MS = 10 * 60 * 1000;
+  const FEEDBACK_RATE_MAX = 5;
+  const feedbackRateBuckets = new Map<string, number[]>();
+
+  const resolveFeedbackRepo = (): string | null => {
+    const raw = (process.env.GITHUB_FEEDBACK_REPO || DEFAULT_FEEDBACK_REPO).trim();
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw)) return null;
+    const parts = raw.split('/');
+    if (parts.some((p) => p === '.' || p === '..')) return null;
+    return raw;
+  };
+
+  const getFeedbackToken = (): string =>
+    (process.env.GITHUB_FEEDBACK_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+
+  const stripControlChars = (value: string): string =>
+    value.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
+
+  const FEEDBACK_CATEGORY_META: Record<
+    'feedback' | 'bug' | 'feature',
+    { label: string; prefix: string; heading: string }
+  > = {
+    feedback: { label: 'feedback', prefix: '[Feedback]', heading: 'General Feedback' },
+    bug: { label: 'bug', prefix: '[Bug]', heading: 'Bug Report' },
+    feature: { label: 'enhancement', prefix: '[Feature]', heading: 'Feature Request' },
+  };
+
+  app.get('/api/feedback/status', (_req, res) => {
+    const configured = Boolean(getFeedbackToken() && resolveFeedbackRepo());
+    res.json({ configured });
+  });
+
+  app.post('/api/feedback', async (req, res) => {
+    const token = getFeedbackToken();
+    const repo = resolveFeedbackRepo();
+    if (!token || !repo) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        error:
+          'Direct GitHub feedback is not configured yet. Please set GITHUB_FEEDBACK_TOKEN in server environment variables.',
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
+    // Prune stale buckets to keep memory bounded
+    if (feedbackRateBuckets.size > 500) {
+      for (const [k, timestamps] of feedbackRateBuckets.entries()) {
+        const recent = timestamps.filter((t) => now - t < FEEDBACK_RATE_WINDOW_MS);
+        if (recent.length === 0) feedbackRateBuckets.delete(k);
+        else feedbackRateBuckets.set(k, recent);
+      }
+    }
+    const existingHits = (feedbackRateBuckets.get(clientIp) || []).filter(
+      (t) => now - t < FEEDBACK_RATE_WINDOW_MS
+    );
+    if (existingHits.length >= FEEDBACK_RATE_MAX) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many feedback submissions. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const rawCategory = typeof body.category === 'string' ? body.category.trim().toLowerCase() : 'feedback';
+    if (rawCategory !== 'feedback' && rawCategory !== 'bug' && rawCategory !== 'feature') {
+      res.status(400).json({ ok: false, error: 'Invalid feedback category.' });
+      return;
+    }
+    const categoryMeta = FEEDBACK_CATEGORY_META[rawCategory];
+
+    const title = typeof body.title === 'string' ? stripControlChars(body.title) : '';
+    const message = typeof body.message === 'string' ? body.message.replace(/\u0000/g, '').trim() : '';
+    const contact = typeof body.contact === 'string' ? stripControlChars(body.contact).slice(0, 120) : '';
+
+    if (title.length < 3 || title.length > 120) {
+      res.status(400).json({ ok: false, error: 'Subject must be between 3 and 120 characters.' });
+      return;
+    }
+    if (message.length < 10 || message.length > 4000) {
+      res.status(400).json({ ok: false, error: 'Message must be between 10 and 4,000 characters.' });
+      return;
+    }
+
+    const envLines: string[] = [];
+    if (body.includeSystemInfo === true && body.env && typeof body.env === 'object') {
+      const envObj = body.env as Record<string, unknown>;
+      const version =
+        typeof envObj.version === 'string' ? stripControlChars(envObj.version).slice(0, 32) : '';
+      const runtime =
+        typeof envObj.runtime === 'string' ? stripControlChars(envObj.runtime).slice(0, 64) : '';
+      const canvas =
+        typeof envObj.canvas === 'string' ? stripControlChars(envObj.canvas).slice(0, 64) : '';
+      if (version) envLines.push(`- **Version:** v${version.replace(/^v/, '')}`);
+      if (runtime) envLines.push(`- **Runtime:** ${runtime}`);
+      if (canvas) envLines.push(`- **Canvas:** ${canvas}`);
+    }
+
+    const issueSections: string[] = [
+      `### ${categoryMeta.heading}`,
+      message,
+    ];
+    if (contact) {
+      issueSections.push('', `**Submitted by / Contact:** ${contact}`);
+    }
+    if (envLines.length > 0) {
+      issueSections.push('', '### Environment', ...envLines);
+    }
+    issueSections.push('', '_Sent directly from Switchboard Studio in-app feedback._');
+
+    const issuePayload = {
+      title: `${categoryMeta.prefix} ${title}`.slice(0, 140),
+      body: issueSections.join('\n'),
+      labels: [categoryMeta.label],
+    };
+
+    existingHits.push(now);
+    feedbackRateBuckets.set(clientIp, existingHits);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    try {
+      const ghRes = await fetch(`https://api.github.com/repos/${repo}/issues`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'User-Agent': 'Switchboard-Studio-Feedback',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        body: JSON.stringify(issuePayload),
+        signal: controller.signal,
+      });
+
+      if (!ghRes.ok) {
+        console.warn(`[Feedback] GitHub Issues API returned status ${ghRes.status}`);
+        const userMsg =
+          ghRes.status === 401 || ghRes.status === 403
+            ? 'GitHub rejected the server feedback token. Please check token permissions.'
+            : ghRes.status === 404
+            ? 'GitHub repository or Issues tab could not be found.'
+            : 'Could not submit feedback to GitHub right now. Please try again shortly.';
+        res.status(502).json({ ok: false, error: userMsg });
+        return;
+      }
+
+      const created = (await ghRes.json()) as { number?: number; html_url?: string };
+
+      const safeUrl =
+        typeof created.html_url === 'string' && created.html_url.startsWith('https://github.com/')
+          ? created.html_url
+          : undefined;
+
+      res.status(201).json({
+        ok: true,
+        issueNumber: typeof created.number === 'number' ? created.number : undefined,
+        issueUrl: safeUrl,
+      });
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      res.status(isTimeout ? 504 : 502).json({
+        ok: false,
+        error: isTimeout
+          ? 'Timed out while sending feedback to GitHub. Please try again.'
+          : 'Network error while sending feedback to GitHub. Please try again.',
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  });
+
   const getDefaultRecordingDir = (): string => {
     const homeVideos = path.join(os.homedir(), 'Videos', 'Switchboard');
     try {

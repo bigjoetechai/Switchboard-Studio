@@ -1,8 +1,16 @@
 {
   "name": "switchboard-studio",
   "private": true,
-  "version": "1.1.2",
+  "version": "1.1.5",
   "description": "Switchboard — Live multi-camera video production studio with bundled local media server and FFmpeg",
+  "homepage": "https://github.com/bigjoetechai/Switchboard-Studio",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bigjoetechai/Switchboard-Studio.git"
+  },
+  "bugs": {
+    "url": "https://github.com/bigjoetechai/Switchboard-Studio/issues"
+  },
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {

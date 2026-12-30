@@ -28,6 +28,14 @@ import {
   Wifi,
   Download,
   Monitor,
+  MessageSquare,
+  Bug,
+  Lightbulb,
+  Github,
+  Send,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import {
   CallMasterControls,
@@ -718,6 +726,7 @@ export type StudioSettingsTab =
   | 'video-calls'
   | 'shortcuts'
   | 'alerts'
+  | 'feedback'
   | 'about';
 
 const SETTINGS_MENU_ITEMS: { id: StudioSettingsTab; label: string }[] = [
@@ -734,6 +743,7 @@ const SETTINGS_MENU_ITEMS: { id: StudioSettingsTab; label: string }[] = [
   { id: 'video-calls', label: 'Video Calls' },
   { id: 'shortcuts', label: 'Shortcuts' },
   { id: 'alerts', label: 'Alerts' },
+  { id: 'feedback', label: 'Feedback' },
   { id: 'about', label: 'About' },
 ];
 
@@ -909,6 +919,18 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
     lanUrl: string;
     restartRequired: boolean;
   } | null>(null);
+  const [feedbackCategory, setFeedbackCategory] = useState<'feedback' | 'bug' | 'feature'>('feedback');
+  const [feedbackTitle, setFeedbackTitle] = useState('');
+  const [feedbackMessage, setFeedbackMessage] = useState('');
+  const [feedbackContact, setFeedbackContact] = useState('');
+  const [feedbackIncludeEnv, setFeedbackIncludeEnv] = useState(true);
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackSuccess, setFeedbackSuccess] = useState<{
+    issueNumber?: number;
+    issueUrl?: string;
+  } | null>(null);
+  const [feedbackConfigured, setFeedbackConfigured] = useState<boolean | null>(null);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const importShowInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -939,6 +961,24 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
       setRebindingId(null);
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open || tab !== 'feedback') return;
+    let active = true;
+    void fetch('/api/feedback/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { configured?: boolean } | null) => {
+        if (active && data && typeof data.configured === 'boolean') {
+          setFeedbackConfigured(data.configured);
+        }
+      })
+      .catch(() => {
+        if (active) setFeedbackConfigured(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, tab]);
 
   useEffect(() => {
     if (!open || !rebindingId) return;
@@ -3635,15 +3675,276 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
               </div>
             )}
 
-            {/* 16. ABOUT */}
-            {tab === 'about' && (
+            {/* 16. FEEDBACK */}
+            {tab === 'feedback' && (() => {
+              const appVersion =
+                typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.5';
+              const runtimeLabel = window.switchboardDesktop?.isDesktop
+                ? `Desktop (${window.switchboardDesktop.platform || 'unknown'} ${window.switchboardDesktop.arch || ''})`.trim()
+                : 'Web';
+              const trimmedTitle = feedbackTitle.trim();
+              const trimmedMessage = feedbackMessage.trim();
+              const canSubmit =
+                !feedbackSubmitting &&
+                trimmedTitle.length >= 3 &&
+                trimmedMessage.length >= 10;
+
+              const handleSubmitFeedback = async (e: React.FormEvent) => {
+                e.preventDefault();
+                if (!canSubmit) return;
+                setFeedbackSubmitting(true);
+                setFeedbackError(null);
+                setFeedbackSuccess(null);
+                try {
+                  const res = await fetch('/api/feedback', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      category: feedbackCategory,
+                      title: trimmedTitle,
+                      message: trimmedMessage,
+                      contact: feedbackContact.trim(),
+                      includeSystemInfo: feedbackIncludeEnv,
+                      env: {
+                        version: appVersion,
+                        runtime: runtimeLabel,
+                        canvas: `${preferences.outputSize} (${preferences.masterFrameRate})`,
+                      },
+                    }),
+                  });
+                  const data = (await res.json().catch(() => ({}))) as {
+                    ok?: boolean;
+                    configured?: boolean;
+                    issueNumber?: number;
+                    issueUrl?: string;
+                    error?: string;
+                  };
+                  if (data.configured === false) {
+                    setFeedbackConfigured(false);
+                  }
+                  if (!res.ok || !data.ok) {
+                    setFeedbackError(
+                      data.error || 'Could not send feedback right now. Please try again.'
+                    );
+                    return;
+                  }
+                  setFeedbackSuccess({
+                    issueNumber: data.issueNumber,
+                    issueUrl: data.issueUrl,
+                  });
+                  setFeedbackTitle('');
+                  setFeedbackMessage('');
+                } catch {
+                  setFeedbackError('Network error while sending feedback. Please try again.');
+                } finally {
+                  setFeedbackSubmitting(false);
+                }
+              };
+
+              return (
+                <div className="max-w-xl mx-auto space-y-4 text-xs">
+                  <div className="p-4 bg-studio-bg border border-white/[0.08] rounded-lg space-y-1.5">
+                    <div className="flex items-center gap-2 text-sm font-display font-semibold text-white">
+                      <Github className="w-4 h-4 text-studio-pri-hi" />
+                      <span>Send Feedback</span>
+                    </div>
+                    <p className="text-zinc-400 leading-relaxed">
+                      Submit a bug report, feature request, or general note straight from Switchboard. Your submission is sent directly to the repository&apos;s GitHub Issues tab.
+                    </p>
+                  </div>
+
+                  {feedbackConfigured === false && (
+                    <div className="p-3 rounded-lg bg-amber-950/40 border border-amber-500/35 text-amber-200 flex items-start gap-2 leading-relaxed">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                      <span>
+                        Direct GitHub sending isn&apos;t connected yet on this server. Add{' '}
+                        <span className="font-mono-tabular text-white">GITHUB_FEEDBACK_TOKEN</span>{' '}
+                        in server Secrets so submissions post straight to your GitHub Issues tab.
+                      </span>
+                    </div>
+                  )}
+
+                  {feedbackSuccess && (
+                    <div className="p-3.5 rounded-lg bg-emerald-950/45 border border-emerald-500/40 text-emerald-100 flex items-start gap-2.5">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
+                      <div className="space-y-1">
+                        <div className="font-semibold text-white">
+                          Feedback received
+                          {feedbackSuccess.issueNumber ? ` (#${feedbackSuccess.issueNumber})` : ''}
+                        </div>
+                        <p className="text-[11px] text-emerald-200/90 leading-relaxed">
+                          Thank you! Your feedback has been posted directly to the GitHub Issues tab.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {feedbackError && (
+                    <div className="p-3 rounded-lg bg-rose-950/45 border border-rose-500/40 text-rose-200 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                      <span>{feedbackError}</span>
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={handleSubmitFeedback}
+                    className="p-4 bg-studio-bg border border-white/[0.08] rounded-lg space-y-3.5"
+                  >
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-medium text-zinc-300">
+                        Category
+                      </label>
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFeedbackCategory('feedback')}
+                          className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-md border font-medium transition-colors ${
+                            feedbackCategory === 'feedback'
+                              ? 'bg-studio-sec/85 border-studio-pri/65 text-white'
+                              : 'bg-studio-elev border-white/10 text-zinc-300 hover:text-white hover:bg-zinc-800'
+                          }`}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                          <span>Feedback</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFeedbackCategory('bug')}
+                          className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-md border font-medium transition-colors ${
+                            feedbackCategory === 'bug'
+                              ? 'bg-amber-600/25 border-amber-400/60 text-amber-100'
+                              : 'bg-studio-elev border-white/10 text-zinc-300 hover:text-white hover:bg-zinc-800'
+                          }`}
+                        >
+                          <Bug className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <span>Bug Report</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFeedbackCategory('feature')}
+                          className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-md border font-medium transition-colors ${
+                            feedbackCategory === 'feature'
+                              ? 'bg-sky-600/25 border-sky-400/60 text-sky-100'
+                              : 'bg-studio-elev border-white/10 text-zinc-300 hover:text-white hover:bg-zinc-800'
+                          }`}
+                        >
+                          <Lightbulb className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <span>Feature</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="feedback-subject" className="block text-[11px] font-medium text-zinc-300">
+                        Subject
+                      </label>
+                      <input
+                        id="feedback-subject"
+                        type="text"
+                        maxLength={120}
+                        value={feedbackTitle}
+                        onChange={(e) => setFeedbackTitle(e.target.value)}
+                        placeholder={
+                          feedbackCategory === 'bug'
+                            ? 'Short summary of the bug...'
+                            : feedbackCategory === 'feature'
+                            ? 'Idea or feature title...'
+                            : 'What is your feedback about?'
+                        }
+                        className={inputClass}
+                        required
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="feedback-message" className="block text-[11px] font-medium text-zinc-300">
+                          Message
+                        </label>
+                        <span className="text-[10px] font-mono-tabular text-zinc-500">
+                          {feedbackMessage.length} / 4000
+                        </span>
+                      </div>
+                      <textarea
+                        id="feedback-message"
+                        rows={5}
+                        maxLength={4000}
+                        value={feedbackMessage}
+                        onChange={(e) => setFeedbackMessage(e.target.value)}
+                        placeholder={
+                          feedbackCategory === 'bug'
+                            ? 'Describe what happened and steps to reproduce...'
+                            : feedbackCategory === 'feature'
+                            ? 'Describe the feature and how it would help your production...'
+                            : 'Write your message here...'
+                        }
+                        className={`${inputClass} resize-y min-h-[110px] leading-relaxed`}
+                        required
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="feedback-contact" className="block text-[11px] font-medium text-zinc-300">
+                        Your Name or Email <span className="text-zinc-500">(optional)</span>
+                      </label>
+                      <input
+                        id="feedback-contact"
+                        type="text"
+                        maxLength={120}
+                        value={feedbackContact}
+                        onChange={(e) => setFeedbackContact(e.target.value)}
+                        placeholder="Optional contact for follow-up"
+                        className={inputClass}
+                      />
+                    </div>
+
+                    <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={feedbackIncludeEnv}
+                        onChange={(e) => setFeedbackIncludeEnv(e.target.checked)}
+                        className={checkboxClass}
+                      />
+                      <span>
+                        Include basic studio info (v{appVersion} · {runtimeLabel} · {preferences.outputSize})
+                      </span>
+                    </label>
+
+                    <div className="pt-1 flex items-center justify-between gap-3">
+                      <span className="text-[10.5px] text-zinc-500">
+                        Delivered directly to GitHub Issues without leaving Switchboard.
+                      </span>
+                      <button
+                        type="submit"
+                        disabled={!canSubmit}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-studio-sec/85 hover:bg-studio-sec-hover disabled:opacity-45 disabled:cursor-not-allowed border border-studio-pri/60 text-white font-semibold transition-all shrink-0"
+                      >
+                        {feedbackSubmitting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>{feedbackSubmitting ? 'Sending...' : 'Send Feedback'}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              );
+            })()}
+
+            {/* 17. ABOUT */}
+            {tab === 'about' && (() => {
+              const appVersion =
+                typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.5';
+
+              return (
               <div className="max-w-xl mx-auto space-y-4 text-xs">
                 <div className="p-4 bg-studio-bg border border-studio-pri/30 rounded-lg space-y-2">
                   <div className="text-sm font-display font-semibold text-white">
                     Switchboard — Live Production Studio
                   </div>
                   <div className="text-[11px] text-studio-pri-hi font-mono-tabular">
-                    Broadcast Suite v2.4 · 16:9 + Vertical 9:16 Simulcast Engine
+                    v{appVersion} · 16:9 + Vertical 9:16 Simulcast Engine
                   </div>
                   <p className="text-zinc-400 leading-relaxed">
                     Multi-input live video switcher, vertical console audio mixer with Master + Buses A–D, Bible Scripture &amp; Songs Lyrics studio, chroma keyer, instant replay, and live RTMP/WHIP streaming.
@@ -3674,7 +3975,8 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                   </button>
                 </div>
               </div>
-            )}
+              );
+            })()}
           </div>
         </div>
 

@@ -150,7 +150,6 @@ export const FloatingStudioWindow: React.FC<FloatingStudioWindowProps> = ({
       }
     }
     if (dir.includes('n')) {
-      const proposedH = op.origH - dy;
       const clampedY = Math.max(0, op.origY + dy);
       const actualDy = clampedY - op.origY;
       if (op.origH - actualDy >= minHeight) {

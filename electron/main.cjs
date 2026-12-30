@@ -23,7 +23,8 @@ let studioServer = null;
 let omtManager = null;
 let localOrigin = '';
 let activeHost = '127.0.0.1';
-let confirmOnClose = false;
+let confirmOnClose = true;
+let forceClosing = false;
 let pendingCaptureSourceId = null;
 let lastKnownCaptureSourceIds = new Set();
 
@@ -45,6 +46,8 @@ if (!gotSingleInstanceLock) {
   });
 }
 
+const DEFAULT_DESKTOP_PORT = 47321;
+
 function getDesktopConfigPath() {
   return path.join(app.getPath('userData'), 'desktop-config.json');
 }
@@ -53,22 +56,32 @@ function readDesktopConfig() {
   try {
     const raw = fs.readFileSync(getDesktopConfigPath(), 'utf8');
     const parsed = JSON.parse(raw);
+    const savedPort = Number(parsed && parsed.localPort);
     return {
       lanEnabled: Boolean(parsed && parsed.lanEnabled),
+      localPort:
+        Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535
+          ? savedPort
+          : DEFAULT_DESKTOP_PORT,
     };
   } catch {
-    return { lanEnabled: false };
+    return { lanEnabled: false, localPort: DEFAULT_DESKTOP_PORT };
   }
 }
 
 function writeDesktopConfig(cfg) {
   try {
+    const prev = readDesktopConfig();
+    const nextPort = Number(cfg && cfg.localPort);
+    const merged = {
+      lanEnabled: cfg && typeof cfg.lanEnabled === 'boolean' ? cfg.lanEnabled : prev.lanEnabled,
+      localPort:
+        Number.isInteger(nextPort) && nextPort >= 1024 && nextPort <= 65535
+          ? nextPort
+          : prev.localPort,
+    };
     fs.mkdirSync(path.dirname(getDesktopConfigPath()), { recursive: true });
-    fs.writeFileSync(
-      getDesktopConfigPath(),
-      JSON.stringify({ lanEnabled: Boolean(cfg.lanEnabled) }, null, 2),
-      'utf8'
-    );
+    fs.writeFileSync(getDesktopConfigPath(), JSON.stringify(merged, null, 2), 'utf8');
   } catch {
     // ignore disk config write errors
   }
@@ -162,17 +175,46 @@ async function startBundledStudioServer() {
   const host =
     process.env.SWITCHBOARD_HOST === '0.0.0.0' || cfg.lanEnabled ? '0.0.0.0' : '127.0.0.1';
   activeHost = host;
-  const requestedPort = Number.parseInt(process.env.SWITCHBOARD_PORT || '0', 10);
-  const port = Number.isInteger(requestedPort) && requestedPort >= 0 && requestedPort <= 65535
-    ? requestedPort
-    : 0;
 
-  studioServer = await serverModule.startServer({
-    host,
-    port,
-    staticDir: distDir,
-    desktop: true,
-  });
+  // Use a stable fixed localhost port so Chromium localStorage (Welcome Setup, resolution,
+  // preferences, presets, show profiles, dock layout) persists across every app restart.
+  const envPort = Number.parseInt(process.env.SWITCHBOARD_PORT || '', 10);
+  const candidatePorts = [];
+  if (Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535) {
+    candidatePorts.push(envPort);
+  } else {
+    candidatePorts.push(cfg.localPort);
+    for (let p = DEFAULT_DESKTOP_PORT; p <= DEFAULT_DESKTOP_PORT + 15; p++) {
+      if (!candidatePorts.includes(p)) candidatePorts.push(p);
+    }
+    candidatePorts.push(0);
+  }
+
+  let lastBindErr = null;
+  for (const candidate of candidatePorts) {
+    try {
+      studioServer = await serverModule.startServer({
+        host,
+        port: candidate,
+        staticDir: distDir,
+        desktop: true,
+      });
+      if (studioServer && studioServer.port && candidate !== 0 && studioServer.port !== cfg.localPort) {
+        writeDesktopConfig({ localPort: studioServer.port });
+      }
+      lastBindErr = null;
+      break;
+    } catch (err) {
+      lastBindErr = err;
+      const code = err && err.code;
+      if (code !== 'EADDRINUSE' && code !== 'EACCES') {
+        throw err;
+      }
+    }
+  }
+  if (!studioServer) {
+    throw lastBindErr || new Error('Failed to bind local Switchboard server port.');
+  }
 
   localOrigin = `http://127.0.0.1:${studioServer.port}`;
   return localOrigin;
@@ -501,18 +543,31 @@ function createMainWindow(origin) {
   });
 
   mainWindow.on('close', (event) => {
-    if (!confirmOnClose || !mainWindow || mainWindow.isDestroyed()) return;
-    const choice = dialog.showMessageBoxSync(mainWindow, {
-      type: 'question',
-      buttons: ['Cancel', 'Close Switchboard'],
-      defaultId: 0,
-      cancelId: 0,
-      title: 'Confirm Exit',
-      message: 'Close Switchboard Studio?',
-      detail: 'Any active streams or recordings will be stopped.',
-    });
-    if (choice === 0) {
-      event.preventDefault();
+    if (forceClosing || shuttingDown) return;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const choice = dialog.showMessageBoxSync(mainWindow, {
+        type: 'question',
+        buttons: ['Cancel', 'Close Switchboard'],
+        defaultId: 0,
+        cancelId: 0,
+        title: 'Confirm Exit',
+        message: 'Close Switchboard Studio?',
+        detail: 'Any active streams or recordings will be stopped.',
+      });
+      if (choice === 0) {
+        event.preventDefault();
+        return;
+      }
+    }
+    event.preventDefault();
+    forceClosing = true;
+    triggerCleanExit();
+  });
+
+  // Never let a web beforeunload handler hang the app after the user confirmed exit
+  mainWindow.webContents.on('will-prevent-unload', (unloadEvent) => {
+    if (forceClosing || shuttingDown) {
+      unloadEvent.preventDefault();
     }
   });
 
@@ -644,28 +699,55 @@ if (gotSingleInstanceLock) {
 }
 
 let shuttingDown = false;
-app.on('before-quit', (event) => {
-  if ((!studioServer && !omtManager) || shuttingDown) return;
-  event.preventDefault();
+function triggerCleanExit() {
+  if (shuttingDown) return;
   shuttingDown = true;
+  forceClosing = true;
+
   if (externalWindow && !externalWindow.isDestroyed()) {
-    externalWindow.close();
+    try {
+      externalWindow.destroy();
+    } catch {
+      // ignore
+    }
     externalWindow = null;
   }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.destroy();
+    } catch {
+      // ignore
+    }
+    mainWindow = null;
+  }
+
   const srv = studioServer;
   studioServer = null;
   const omt = omtManager;
   omtManager = null;
+
+  const hardExitTimer = setTimeout(() => {
+    app.exit(0);
+  }, 1500);
+  if (typeof hardExitTimer.unref === 'function') hardExitTimer.unref();
+
   Promise.allSettled([
     omt ? Promise.resolve(omt.shutdown()) : Promise.resolve(),
     srv ? Promise.resolve(srv.close()) : Promise.resolve(),
   ]).finally(() => {
-    app.quit();
+    clearTimeout(hardExitTimer);
+    app.exit(0);
   });
+}
+
+app.on('before-quit', (event) => {
+  if (shuttingDown) return;
+  event.preventDefault();
+  triggerCleanExit();
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
+  if (process.platform !== 'darwin' || forceClosing) {
+    triggerCleanExit();
   }
 });

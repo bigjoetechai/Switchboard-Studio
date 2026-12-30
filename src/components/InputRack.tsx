@@ -705,7 +705,6 @@ export const InputRack: React.FC<InputRackProps> = ({
   const contextInput = contextMenu
     ? inputs.find((i) => i.id === contextMenu.inputId) || null
     : null;
-  const contextIndex = contextInput ? inputs.findIndex((i) => i.id === contextInput.id) : -1;
 
   const commitGroupCaptionEdit = () => {
     if (editingGroupId && editingGroupCaption.trim()) {

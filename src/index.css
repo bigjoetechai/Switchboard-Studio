@@ -730,4 +730,8 @@ input[type="range"].studio-slider:hover::-webkit-slider-thumb {
   margin-top: 0.48em;
 }
 
-
+/* Disable continuous GPU backdrop Gaussian blur over 30-60fps video canvases to reduce CPU/GPU usage */
+[class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}

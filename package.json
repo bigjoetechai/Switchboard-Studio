@@ -1,7 +1,7 @@
 {
   "name": "switchboard-studio",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Switchboard — Live multi-camera video production studio with bundled local media server and FFmpeg",
   "type": "module",
   "main": "electron/main.cjs",

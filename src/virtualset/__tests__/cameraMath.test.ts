@@ -17,6 +17,7 @@ import {
   OVERVIEW_RECT,
   VIRTUAL_SET_TEMPLATES,
   createVirtualSetInputFromTemplate,
+  getVirtualSetTemplate,
   resetVirtualSetPositions,
 } from '../templates';
 import { parseImportedVirtualSet, serializeVirtualSet } from '../serialization';
@@ -29,8 +30,10 @@ function runTests(): void {
   assert.ok(easeInOutCubic(0.25) < 0.25, 'ease-in should be slower than linear at start');
   assert.ok(easeInOutCubic(0.75) > 0.75, 'ease-out should be ahead of linear near end');
 
-  // 2. Round-trip zoom from Overview -> Box N -> Overview for EVERY template and box
-  for (const template of VIRTUAL_SET_TEMPLATES) {
+  // 2. Round-trip zoom from Overview -> Box N -> Overview for all active templates (or fallback DoubleBox)
+  const testTemplates =
+    VIRTUAL_SET_TEMPLATES.length > 0 ? VIRTUAL_SET_TEMPLATES : [getVirtualSetTemplate('DoubleBox')];
+  for (const template of testTemplates) {
     const vs = createVirtualSetInputFromTemplate(`test-${template.id}`, 6, template.id);
     const boxLayers = vs.layers.filter((l) => l.kind === 'box');
     assert.ok(boxLayers.length >= 2, `${template.name} should have at least 2 boxes`);

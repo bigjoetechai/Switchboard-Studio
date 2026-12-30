@@ -5627,6 +5627,12 @@ export async function startServer(
     }
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
+      if (typeof server.closeIdleConnections === 'function') {
+        server.closeIdleConnections();
+      }
+      if (typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections();
+      }
     });
   };
 

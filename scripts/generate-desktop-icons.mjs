@@ -33,91 +33,157 @@ function pngChunk(type, data) {
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpColor(c0, c1, t) {
+  return [
+    lerp(c0[0], c1[0], t),
+    lerp(c0[1], c1[1], t),
+    lerp(c0[2], c1[2], t),
+  ];
+}
+
+// Evaluate cubic Bezier curve at t in [0, 1]
+function cubicBezier(p0, p1, p2, p3, t) {
+  const mt = 1 - t;
+  const mt2 = mt * mt;
+  const t2 = t * t;
+  return [
+    mt2 * mt * p0[0] + 3 * mt2 * t * p1[0] + 3 * mt * t2 * p2[0] + t2 * t * p3[0],
+    mt2 * mt * p0[1] + 3 * mt2 * t * p1[1] + 3 * mt * t2 * p2[1] + t2 * t * p3[1],
+  ];
+}
+
+function distToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - ax, py - ay);
+  let t = ((px - ax) * dx + (py - ay) * dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+// Build a dense smooth centerline polyline for the bold geometric lowercase "s"
+// matching the in-app Inter ExtraBold Switchboard header logo badge.
+function buildLowercaseSSpine() {
+  const segs = [
+    // Upper hook sweeping right -> top -> left
+    [[0.665, 0.355], [0.645, 0.255], [0.575, 0.232], [0.495, 0.232]],
+    // Upper left bowl sweeping down into the diagonal spine
+    [[0.495, 0.232], [0.390, 0.232], [0.335, 0.295], [0.335, 0.365]],
+    // Smooth S-curve crossing the center
+    [[0.335, 0.365], [0.335, 0.455], [0.425, 0.478], [0.515, 0.502]],
+    // Lower right belly
+    [[0.515, 0.502], [0.618, 0.530], [0.680, 0.572], [0.680, 0.655]],
+    // Bottom curve sweeping right -> bottom -> left
+    [[0.680, 0.655], [0.680, 0.745], [0.605, 0.785], [0.500, 0.785]],
+    // Lower left hook tail
+    [[0.500, 0.785], [0.405, 0.785], [0.335, 0.748], [0.318, 0.665]],
+  ];
+  const pts = [];
+  const stepsPerSeg = 22;
+  for (let i = 0; i < segs.length; i++) {
+    const [p0, p1, p2, p3] = segs[i];
+    const start = i === 0 ? 0 : 1;
+    for (let k = start; k <= stepsPerSeg; k++) {
+      pts.push(cubicBezier(p0, p1, p2, p3, k / stepsPerSeg));
+    }
+  }
+  return pts;
+}
+
+const S_SPINE = buildLowercaseSSpine();
+
+function distanceToSSpine(nx, ny) {
+  let minD = Infinity;
+  for (let i = 0; i < S_SPINE.length - 1; i++) {
+    const a = S_SPINE[i];
+    const b = S_SPINE[i + 1];
+    const d = distToSegment(nx, ny, a[0], a[1], b[0], b[1]);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
+// Rounded-square SDF (centered at 0.5, 0.5)
+function roundedSquareSdf(nx, ny, halfSize, radius) {
+  const qx = Math.abs(nx - 0.5) - (halfSize - radius);
+  const qy = Math.abs(ny - 0.5) - (halfSize - radius);
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;
+}
+
+// Exact Switchboard in-app header logo badge colors (default twitter-dark theme from src/index.css)
+// bg-gradient-to-b from-studio-pri-hi via-studio-pri to-studio-sec
+const COL_TOP = [255, 136, 94]; // --t-pri-hi: oklch(0.7500 0.1550 40)
+const COL_MID = [224, 93, 56];  // --t-pri:    oklch(0.6397 0.1720 36.4421)
+const COL_BOT = [45, 56, 84];   // --t-sec:    oklch(0.3450 0.0520 267.5)
+const STROKE_RADIUS = 0.068;
+
 function renderSwitchboardIconRGBA(size) {
   const rgba = Buffer.alloc(size * size * 4);
-  const s = size;
-  const radius = s * 0.21;
+  const halfSize = 0.48;
+  const cornerRadius = 0.105; // matches Tailwind rounded-md on w-7 h-7 badge (~22% corner)
+  const borderWidth = 0.022;
+  const aa = 1.0 / size;
 
-  for (let y = 0; y < s; y++) {
-    for (let x = 0; x < s; x++) {
-      const idx = (y * s + x) * 4;
-      const nx = x / s;
-      const ny = y / s;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const nx = (x + 0.5) / size;
+      const ny = (y + 0.5) / size;
 
-      // Rounded square mask with smooth antialiasing
-      const cx = Math.max(radius, Math.min(s - 1 - radius, x));
-      const cy = Math.max(radius, Math.min(s - 1 - radius, y));
-      const dist = Math.hypot(x - cx, y - cy);
-      if (dist > radius + 1.2) {
+      const sd = roundedSquareSdf(nx, ny, halfSize, cornerRadius);
+      if (sd > aa * 1.5) {
         rgba[idx + 3] = 0;
         continue;
       }
-      const edgeAlpha = dist <= radius - 0.5 ? 1 : Math.max(0, Math.min(1, (radius + 1.0 - dist) / 1.5));
+      const badgeAlpha = Math.max(0, Math.min(1, 0.5 - sd / aa));
 
-      // Deep studio slate gradient background
-      let r = Math.round(9 + nx * 12 + ny * 10);
-      let g = Math.round(14 + nx * 16 + ny * 14);
-      let b = Math.round(28 + nx * 24 + ny * 26);
+      // 3-stop vertical gradient matching bg-gradient-to-b from-studio-pri-hi via-studio-pri to-studio-sec
+      const gy = Math.max(0, Math.min(1, (ny - (0.5 - halfSize)) / (halfSize * 2)));
+      const bg = gy < 0.5
+        ? lerpColor(COL_TOP, COL_MID, gy * 2)
+        : lerpColor(COL_MID, COL_BOT, (gy - 0.5) * 2);
+      let r = bg[0];
+      let g = bg[1];
+      let b = bg[2];
 
-      // Subtle inner border glow
-      if (dist >= radius - s * 0.025) {
-        r = Math.min(255, r + 26);
-        g = Math.min(255, g + 56);
-        b = Math.min(255, b + 88);
+      // Subtle rim border (border-studio-pri-hi/55)
+      if (sd >= -borderWidth) {
+        const rimT = Math.max(0, Math.min(1, (sd + borderWidth) / borderWidth)) * 0.55;
+        r = lerp(r, COL_TOP[0], rimT);
+        g = lerp(g, COL_TOP[1], rimT);
+        b = lerp(b, COL_TOP[2], rimT);
       }
 
-      // Broadcast Preview (left monitor, emerald) & Program (right monitor, crimson)
-      const inLeftMon = nx >= 0.14 && nx <= 0.46 && ny >= 0.22 && ny <= 0.48;
-      const inRightMon = nx >= 0.54 && nx <= 0.86 && ny >= 0.22 && ny <= 0.48;
-      if (inLeftMon) {
-        const border = nx < 0.165 || nx > 0.435 || ny < 0.245 || ny > 0.455;
-        r = border ? 16 : 15;
-        g = border ? 185 : 35;
-        b = border ? 129 : 52;
-      } else if (inRightMon) {
-        const border = nx < 0.565 || nx > 0.835 || ny < 0.245 || ny > 0.455;
-        r = border ? 239 : 48;
-        g = border ? 68 : 20;
-        b = border ? 68 : 34;
+      // Subtle top inner glass highlight (shadow-[inset_0_1px_0_rgba(255,255,255,0.3)])
+      if (sd < -borderWidth * 0.5 && ny < 0.085) {
+        const hi = Math.max(0, Math.min(1, (0.085 - ny) / 0.045)) * 0.28;
+        r = lerp(r, 255, hi);
+        g = lerp(g, 255, hi);
+        b = lerp(b, 255, hi);
       }
 
-      // Center T-bar vertical track & glowing sky-blue handle
-      const inTrack = nx >= 0.48 && nx <= 0.52 && ny >= 0.55 && ny <= 0.83;
-      const inHandle = nx >= 0.37 && nx <= 0.63 && ny >= 0.63 && ny <= 0.72;
-      if (inTrack) {
-        r = 56;
-        g = 74;
-        b = 104;
-      }
-      if (inHandle) {
-        r = 29;
-        g = 161;
-        b = 242;
-      }
+      // Crisp centered white bold lowercase "s" with slight soft shadow
+      const dShadow = distanceToSSpine(nx, ny - 0.016);
+      const shadowCov = Math.max(0, Math.min(1, (STROKE_RADIUS + 0.025 - dShadow) / 0.055)) * 0.24;
+      r = lerp(r, 15, shadowCov);
+      g = lerp(g, 18, shadowCov);
+      b = lerp(b, 30, shadowCov);
 
-      // Bottom switcher bus buttons (4 pads left, 4 pads right)
-      if (ny >= 0.57 && ny <= 0.81) {
-        const colLeft = nx >= 0.14 && nx <= 0.31;
-        const colRight = nx >= 0.69 && nx <= 0.86;
-        if (colLeft || colRight) {
-          const row1 = ny >= 0.57 && ny <= 0.66;
-          const row2 = ny >= 0.72 && ny <= 0.81;
-          if (row1 || row2) {
-            if (colLeft && row1) {
-              r = 16; g = 185; b = 129; // Emerald tally
-            } else if (colRight && row1) {
-              r = 239; g = 68; b = 68; // Red PGM tally
-            } else {
-              r = 44; g = 62; b = 92; // Switcher keycap
-            }
-          }
-        }
-      }
+      const dS = distanceToSSpine(nx, ny);
+      const sAlpha = Math.max(0, Math.min(1, (STROKE_RADIUS + aa * 0.75 - dS) / (aa * 1.5)));
+      r = lerp(r, 255, sAlpha);
+      g = lerp(g, 255, sAlpha);
+      b = lerp(b, 255, sAlpha);
 
-      rgba[idx] = r;
-      rgba[idx + 1] = g;
-      rgba[idx + 2] = b;
-      rgba[idx + 3] = Math.round(edgeAlpha * 255);
+      rgba[idx] = Math.round(Math.max(0, Math.min(255, r)));
+      rgba[idx + 1] = Math.round(Math.max(0, Math.min(255, g)));
+      rgba[idx + 2] = Math.round(Math.max(0, Math.min(255, b)));
+      rgba[idx + 3] = Math.round(badgeAlpha * 255);
     }
   }
   return rgba;
@@ -137,7 +203,7 @@ function encodePng(size, rgba) {
   const stride = size * 4;
   const raw = Buffer.alloc((stride + 1) * size);
   for (let y = 0; y < size; y++) {
-    raw[y * (stride + 1)] = 0; // filter type None
+    raw[y * (stride + 1)] = 0;
     rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
   }
   const idat = zlib.deflateSync(raw, { level: 9 });
@@ -150,11 +216,10 @@ function encodePng(size, rgba) {
 }
 
 function encodeIco(pngEntries) {
-  // Modern Windows ICO supports PNG-encoded images directly (Vista+)
   const count = pngEntries.length;
   const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // type = ICO
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
   header.writeUInt16LE(count, 4);
 
   const dirEntries = [];
@@ -165,8 +230,8 @@ function encodeIco(pngEntries) {
     entry[1] = size >= 256 ? 0 : size;
     entry[2] = 0;
     entry[3] = 0;
-    entry.writeUInt16LE(1, 4); // color planes
-    entry.writeUInt16LE(32, 6); // bpp
+    entry.writeUInt16LE(1, 4);
+    entry.writeUInt16LE(32, 6);
     entry.writeUInt32LE(png.length, 8);
     entry.writeUInt32LE(offset, 12);
     dirEntries.push(entry);

@@ -1,4 +1,4 @@
-import React, { Component, Suspense, lazy, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Suspense, lazy, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource/inter/700.css';
 import App from './App.tsx';

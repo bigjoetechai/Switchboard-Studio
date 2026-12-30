@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  X,
   Film,
   Disc,
   ListVideo,
@@ -66,6 +65,7 @@ import {
 } from '../engine/virtualSetEngine';
 import {
   VirtualSetAddTab,
+  VIRTUAL_SET_TEMPLATES,
   createVirtualSetInputFromTemplate,
   loadPresetDurationsFromStorage,
   type VirtualSetInput,
@@ -410,7 +410,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
   const [pptxBusy, setPptxBusy] = useState(false);
 
   // Virtual Set Multi-Box template & legacy 3D studio desk state
-  const [vsMode, setVsMode] = useState<'multibox' | 'studio'>('multibox');
+  const [vsMode, setVsMode] = useState<'multibox' | 'studio'>('studio');
   const [vsTemplateId, setVsTemplateId] = useState<string>('DoubleBox');
   const [vsPresetId, setVsPresetId] = useState<VirtualSetPresetId>('news-desk');
   const [vsAccentColor, setVsAccentColor] = useState<string>('#0EA5E9');
@@ -937,6 +937,7 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
         }
         case 'virtual_set': {
           if (vsMode === 'multibox') {
+            if (VIRTUAL_SET_TEMPLATES.length === 0) return;
             const vsId = `inp-vs-${Date.now()}`;
             const baseVs = createVirtualSetInputFromTemplate(vsId, inputNumber, vsTemplateId);
             const savedDurations = loadPresetDurationsFromStorage();
@@ -3046,7 +3047,12 @@ export const AddInputModal: React.FC<AddInputModalProps> = ({
                 {selectedKind !== 'videocall' && (
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={
+                      busy ||
+                      (selectedKind === 'virtual_set' &&
+                        vsMode === 'multibox' &&
+                        VIRTUAL_SET_TEMPLATES.length === 0)
+                    }
                     onClick={handleConfirm}
                     className="px-5 py-1.5 text-xs bg-studio-sec/75 hover:bg-studio-sec-hover/85 backdrop-blur-md disabled:opacity-50 text-white rounded-lg border border-studio-pri/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_2px_8px_rgba(0,0,0,0.4)] transition-all"
                   >

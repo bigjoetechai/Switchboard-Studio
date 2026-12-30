@@ -1958,6 +1958,10 @@ export default function App() {
     targetFps,
     previewFpsCap: studioPreferences.previewFpsCap,
     audienceOutputSource: studioPreferences.audienceOutputSource || 'program',
+    isRecording,
+    isStreaming,
+    isVerticalRecording,
+    isVerticalStreaming,
   });
 
   stateRef.current = {
@@ -1982,6 +1986,10 @@ export default function App() {
     targetFps,
     previewFpsCap: studioPreferences.previewFpsCap,
     audienceOutputSource: studioPreferences.audienceOutputSource || 'program',
+    isRecording,
+    isStreaming,
+    isVerticalRecording,
+    isVerticalStreaming,
   };
 
   const triggerAlertToast = useCallback(
@@ -2653,7 +2661,7 @@ export default function App() {
           // ignore
         }
       }
-      if (studioPreferences.confirmOnClose) {
+      if (studioPreferences.confirmOnClose && !window.switchboardDesktop?.isDesktop) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -2969,7 +2977,7 @@ export default function App() {
             d[i] = d[i + 2];
             d[i + 2] = tmp;
           }
-          omtClient.sendOutputFrame(senderId, outW, outH, img.data.buffer.slice(0), fps);
+          omtClient.sendOutputFrame(senderId, outW, outH, img.data.buffer, fps);
         }
       };
       timer = window.setInterval(sendTick, Math.round(1000 / Math.min(30, fps)));
@@ -3658,15 +3666,62 @@ export default function App() {
         }
       }
 
-      setDuckingActive(ducking);
-      setLimiterReductionDb(reductionDb);
-      setChannelLevels(levels);
-      setBusLevels(computedBusLevels);
-      setMasterLevels(nextMasterLevels);
-      setBufferFrameCount(replayBufferRef.current.length);
-      setVerticalBacktrackCount(verticalBufferRef.current.length);
-      setMediaTimes(times);
-    }, 85);
+      setDuckingActive((prev) => (prev === ducking ? prev : ducking));
+      setLimiterReductionDb((prev) => (Math.abs(prev - reductionDb) < 0.05 ? prev : reductionDb));
+      setChannelLevels((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(levels);
+        if (prevKeys.length === nextKeys.length) {
+          let changed = false;
+          for (const k of nextKeys) {
+            if (Math.abs((prev[k] ?? 0) - (levels[k] ?? 0)) > 0.008) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) return prev;
+        }
+        return levels;
+      });
+      setBusLevels((prev) => {
+        for (const k of ['A', 'B', 'C', 'D'] as AudioBusId[]) {
+          if (Math.abs((prev[k] ?? 0) - (computedBusLevels[k] ?? 0)) > 0.008) {
+            return computedBusLevels;
+          }
+        }
+        return prev;
+      });
+      setMasterLevels((prev) => {
+        if (
+          Math.abs(prev.left - nextMasterLevels.left) <= 0.006 &&
+          Math.abs(prev.right - nextMasterLevels.right) <= 0.006
+        ) {
+          return prev;
+        }
+        return nextMasterLevels;
+      });
+      const rLen = replayBufferRef.current.length;
+      const vLen = verticalBufferRef.current.length;
+      setBufferFrameCount((prev) => (prev === rLen ? prev : rLen));
+      setVerticalBacktrackCount((prev) => (prev === vLen ? prev : vLen));
+      setMediaTimes((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(times);
+        if (prevKeys.length === nextKeys.length) {
+          let changed = false;
+          for (const k of nextKeys) {
+            const p = prev[k];
+            const n = times[k];
+            if (!p || !n || Math.abs(p.currentTime - n.currentTime) >= 0.2 || Math.abs(p.duration - n.duration) >= 0.2) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) return prev;
+        }
+        return times;
+      });
+    }, 140);
     return () => window.clearInterval(timer);
   }, [
     inputs,
@@ -3681,8 +3736,12 @@ export default function App() {
     triggerAlertToast,
   ]);
 
-  // Overlay animation progress ticker
+  // Overlay animation progress ticker (runs only while an overlay is actively fading)
+  const hasFadingOverlay = overlays.some(
+    (o) => Math.abs(o.progress - (o.active ? 1 : 0)) >= 0.01
+  );
   useEffect(() => {
+    if (!hasFadingOverlay) return;
     const timer = window.setInterval(() => {
       setOverlays((prev) => {
         let changed = false;
@@ -3690,7 +3749,7 @@ export default function App() {
           const target = o.active ? 1 : 0;
           if (Math.abs(o.progress - target) < 0.01) return o;
           changed = true;
-          const step = o.transition === 'cut' ? 1 : 0.16;
+          const step = o.transition === 'cut' ? 1 : 0.2;
           const np =
             target > o.progress
               ? Math.min(1, o.progress + step)
@@ -3699,18 +3758,29 @@ export default function App() {
         });
         return changed ? next : prev;
       });
-    }, 24);
+    }, 33);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [hasFadingOverlay]);
 
   // Main Broadcast Video Compositor Loop (respects Settings -> Display Master Frame Rate)
   useEffect(() => {
     let raf = 0;
-    let frameIndex = 0;
     let lastRenderMs = 0;
+    let lastThumbRenderMs = 0;
+    let lastMvRenderMs = 0;
 
     const tick = (timeMs: number) => {
       const s = stateRef.current;
+      const isLiveOutput =
+        s.isStreaming ||
+        s.isRecording ||
+        s.isVerticalStreaming ||
+        s.isVerticalRecording ||
+        Boolean(externalCanvasRef.current);
+      if (document.hidden && !isLiveOutput) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
       const minIntervalMs = 1000 / Math.max(15, s.targetFps || 30);
       if (lastRenderMs > 0 && timeMs - lastRenderMs < minIntervalMs * 0.92) {
         raf = requestAnimationFrame(tick);
@@ -3718,7 +3788,6 @@ export default function App() {
       }
       lastRenderMs = timeMs;
       const frameStart = performance.now();
-      frameIndex++;
       const reg = registryRef.current;
 
       const previewInput = s.inputs.find((i) => i.id === s.previewId);
@@ -3923,17 +3992,22 @@ export default function App() {
             }
           }
 
-          // Snapshot into Replay Ring Buffer at 5fps (reusing pooled canvases to prevent GC stutters)
-          if (!s.activeReplay && timeMs - lastReplaySnapRef.current >= 200) {
+          // Snapshot into Replay Ring Buffer only while live/recording to save ~40MB idle RAM & CPU
+          if (
+            (s.isStreaming || s.isRecording) &&
+            !s.activeReplay &&
+            !document.hidden &&
+            timeMs - lastReplaySnapRef.current >= 333
+          ) {
             lastReplaySnapRef.current = timeMs;
             const buf = replayBufferRef.current;
             const snap =
-              buf.length >= 75
+              buf.length >= 30
                 ? buf.shift()!
                 : (() => {
                     const c = document.createElement('canvas');
-                    c.width = 480;
-                    c.height = 270;
+                    c.width = 384;
+                    c.height = 216;
                     return c;
                   })();
             const sctx = snap.getContext('2d');
@@ -4019,17 +4093,20 @@ export default function App() {
             }
           }
 
-          // Snapshot into Vertical Backtrack Ring Buffer at 4fps (reusing pooled canvases to avoid GC stutter)
-          if (timeMs - lastVerticalSnapRef.current >= 250) {
+          // Snapshot into Vertical Backtrack Ring Buffer only while vertical stream/record is active
+          if (
+            (s.isVerticalStreaming || s.isVerticalRecording) &&
+            timeMs - lastVerticalSnapRef.current >= 400
+          ) {
             lastVerticalSnapRef.current = timeMs;
             const vbuf = verticalBufferRef.current;
             const vsnap =
-              vbuf.length >= 40
+              vbuf.length >= 20
                 ? vbuf.shift()!
                 : (() => {
                     const c = document.createElement('canvas');
-                    c.width = 270;
-                    c.height = 480;
+                    c.width = 216;
+                    c.height = 384;
                     return c;
                   })();
             const vsctx = vsnap.getContext('2d');
@@ -4045,8 +4122,11 @@ export default function App() {
         }
       }
 
-      // 3. Render Input Rack Thumbnails & MultiViewer Canvases at ~20fps (every 2nd frame)
-      if (frameIndex % 2 === 0) {
+      // 3. Render Input Rack Thumbnails (~5.5fps) & MultiViewer/VS Previews (~8fps) to keep CPU low
+      const shouldRenderThumbs = !document.hidden && timeMs - lastThumbRenderMs >= 180;
+      const shouldRenderMv = !document.hidden && timeMs - lastMvRenderMs >= 120;
+      if (shouldRenderThumbs) {
+        lastThumbRenderMs = timeMs;
         thumbCanvasesRef.current.forEach((canvas, id) => {
           const inp = s.inputs.find((i) => i.id === id);
           if (!inp) return;
@@ -4056,7 +4136,10 @@ export default function App() {
           tctx.fillRect(0, 0, canvas.width, canvas.height);
           renderInputToContext(tctx, canvas.width, canvas.height, inp, s.inputs, reg, timeMs);
         });
+      }
 
+      if (shouldRenderMv) {
+        lastMvRenderMs = timeMs;
         mvCanvasesRef.current.forEach((canvas, slot) => {
           const mctx = canvas.getContext('2d');
           if (!mctx) return;
@@ -7420,7 +7503,7 @@ export default function App() {
         showToast('Replay buffer needs a moment to fill');
         return;
       }
-      const count = Math.min(buf.length, seconds * 10);
+      const count = Math.min(buf.length, seconds * 3);
       const frames = buf.slice(-count).map((c) => {
         const clone = document.createElement('canvas');
         clone.width = c.width;
@@ -7432,9 +7515,9 @@ export default function App() {
         id: `rep-${Date.now()}`,
         label: `Replay Clip · Last ${seconds}s`,
         frames,
-        fps: 10,
+        fps: 3,
         createdAt: new Date().toLocaleTimeString(),
-        durationSec: frames.length / 10,
+        durationSec: frames.length / 3,
       };
       setReplayClips((prev) => [clip, ...prev]);
       showToast(`Captured ${clip.durationSec.toFixed(1)}s Replay Clip`);

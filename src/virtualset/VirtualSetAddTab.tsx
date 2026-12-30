@@ -140,16 +140,25 @@ export const VirtualSetAddTab: React.FC<VirtualSetAddTabProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5">
-        {VIRTUAL_SET_TEMPLATES.map((tpl) => (
-          <TemplateCard
-            key={tpl.id}
-            template={tpl}
-            selected={selectedTemplateId === tpl.id}
-            onSelect={onSelectTemplateId}
-          />
-        ))}
-      </div>
+      {VIRTUAL_SET_TEMPLATES.length === 0 ? (
+        <div className="px-4 py-7 rounded-lg border border-dashed border-white/15 bg-zinc-950/60 text-center space-y-1">
+          <div className="text-xs font-semibold text-zinc-200">No Multiview samples loaded</div>
+          <div className="text-[11px] text-zinc-400">
+            Use <span className="text-zinc-200 font-medium">Import JSON</span> above to add a custom layout, or switch to <span className="text-zinc-200 font-medium">Studio Desk Sets</span>.
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5">
+          {VIRTUAL_SET_TEMPLATES.map((tpl) => (
+            <TemplateCard
+              key={tpl.id}
+              template={tpl}
+              selected={selectedTemplateId === tpl.id}
+              onSelect={onSelectTemplateId}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 };
